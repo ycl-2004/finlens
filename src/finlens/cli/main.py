@@ -272,3 +272,63 @@ def serve(
     from finlens.api.app import create_app
 
     uvicorn.run(create_app(), host=host, port=port)
+
+
+@app.command("eval")
+def run_eval(
+    modes: str = typer.Option(
+        "baseline,tools_parallel,full_verified",
+        "--modes",
+        help="Comma-separated ablation modes.",
+    ),
+    limit: int = typer.Option(100, "--limit", min=1, max=200, help="Number of questions to run."),
+    concurrency: int = typer.Option(8, "--concurrency", "-c", min=1, max=20),
+    rebuild_dataset: bool = typer.Option(
+        False, "--rebuild-dataset", help="Refetch live SEC/market data and regenerate dataset."
+    ),
+) -> None:
+    """Run the reproducible 100-question S&P 500 3-way ablation benchmark."""
+    from pathlib import Path
+    from typing import cast
+
+    from finlens.evals.build_dataset import build_live_dataset_and_snapshot
+    from finlens.evals.run_eval import run_ablation_suite
+    from finlens.evals.schemas import EvalMode
+
+    valid_modes = {"baseline", "tools_parallel", "full_verified"}
+    parsed_modes: list[EvalMode] = []
+    for m in [x.strip() for x in modes.split(",") if x.strip()]:
+        if m not in valid_modes:
+            console.print(f"[red]Invalid mode '{m}'. Choose from {sorted(valid_modes)}.[/red]")
+            raise typer.Exit(code=1)
+        parsed_modes.append(cast(EvalMode, m))
+
+    root = Path.cwd()
+    dataset_path = root / "evals" / "dataset" / "sp500_golden_100.jsonl"
+    snapshot_path = root / "data" / "eval_snapshot_15.json"
+    output_dir = root / "evals" / "results"
+
+    async def _exec() -> None:
+        if rebuild_dataset or not dataset_path.exists() or not snapshot_path.exists():
+            console.print(
+                "[cyan]Building 100-question S&P 500 dataset from live SEC + market data...[/cyan]"
+            )
+            await build_live_dataset_and_snapshot(
+                dataset_path=dataset_path, snapshot_path=snapshot_path
+            )
+        report = await run_ablation_suite(
+            dataset_path=dataset_path,
+            snapshot_path=snapshot_path,
+            output_dir=output_dir,
+            modes=tuple(parsed_modes),
+            limit=limit,
+            concurrency=concurrency,
+        )
+        console.print(
+            f"\n[bold green]Saved ablation report to[/bold green] {output_dir / 'latest_ablation.md'}"
+        )
+        console.print(
+            f"Questions: {report.question_count} | Parallel speedup: {report.parallel_speedup_x:.2f}x"
+        )
+
+    asyncio.run(_exec())

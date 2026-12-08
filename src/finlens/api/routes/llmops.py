@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from typing import Any
 
 import numpy as np
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 
 from finlens.api.deps import AppRuntime
 
@@ -46,3 +48,17 @@ async def get_llmops_metrics(
         "summary": summary,
         "recent_calls": [r.model_dump(mode="json") for r in mem_records[-30:]],
     }
+
+
+@router.get("/evals")
+async def get_latest_ablation_eval() -> dict[str, Any]:
+    """Return the latest 3-way ablation benchmark JSON summary for the Phase 4 dashboard."""
+    report_path = Path.cwd() / "evals" / "results" / "latest_ablation.json"
+    if not report_path.exists():
+        raise HTTPException(
+            status_code=404,
+            detail="No ablation report found yet. Run `uv run finlens eval` first.",
+        )
+    data: dict[str, Any] = json.loads(report_path.read_text(encoding="utf-8"))
+    # Omit bulky per-question outcome list by default? Keep summary + lightweight stats
+    return data
