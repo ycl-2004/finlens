@@ -58,6 +58,11 @@ def extract_json_object(raw_text: str) -> str:
     return text
 
 
+# One output cap with or without thinking: the JSON retry disables thinking because a long answer
+# exhausted the budget, so a smaller cap there truncates the very memo it is meant to recover.
+MAX_OUTPUT_TOKENS = 16384
+
+
 class LLMClient(Protocol):
     """Protocol for structured and free-text LLM calls with telemetry capture."""
 
@@ -134,7 +139,7 @@ class OpenAICompatLLMClient:
 
         kwargs: dict[str, Any] = {
             "model": model,
-            "max_tokens": 16384 if thinking_enabled else 4096,
+            "max_tokens": MAX_OUTPUT_TOKENS,
             "messages": [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt},

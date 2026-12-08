@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import json
 from datetime import date, timedelta
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import BaseModel
 
 from finlens.agents.graph import FinLensOrchestrator
-from finlens.agents.llm_client import ModelTier, ReplayLLMClient
+from finlens.agents.llm_client import ModelTier, OpenAICompatLLMClient, ReplayLLMClient
 from finlens.api.app import create_app
 from finlens.api.deps import AppRuntime
 from finlens.config import Settings
@@ -385,3 +388,52 @@ async def test_failed_revision_keeps_previous_draft_and_flags_it() -> None:
     assert report.verification.status == "flagged"
     assert report.executive_summary == "NVDA generated $137.02B in FY2025 revenue."
     assert any("strong-tier timeout" in e for e in state["errors"])
+
+
+class _TokenCappedChat:
+    """Fake OpenAI chat endpoint: thinking burns the whole budget, otherwise ~3 chars/token."""
+
+    def __init__(self, answer: str) -> None:
+        self.answer = answer
+        self.calls: list[dict[str, Any]] = []
+        self.completions = self
+
+    async def create(self, **kwargs: Any) -> SimpleNamespace:
+        self.calls.append(kwargs)
+        thinking = kwargs.get("extra_body", {}).get("thinking", {}).get("type") == "enabled"
+        content = "" if thinking else self.answer[: kwargs["max_tokens"] * 3]
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content=content))],
+            usage=SimpleNamespace(prompt_tokens=10, completion_tokens=kwargs["max_tokens"]),
+        )
+
+
+class _LongMemo(BaseModel):
+    items: list[str]
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_json_retry_without_thinking_recovers_a_memo_longer_than_4096_tokens() -> None:
+    settings = Settings().model_copy(
+        update={
+            "llm_base_url": "https://api.deepseek.com/v1",
+            "llm_strong_reasoning_effort": "high",
+        }
+    )
+    client = OpenAICompatLLMClient(settings=settings, llmops_repo=None)
+    answer = json.dumps({"items": ["x" * 50] * 350})  # ~19k chars, more than 4096 * 3
+    chat = _TokenCappedChat(answer)
+    client._client = cast(Any, SimpleNamespace(chat=chat))
+
+    memo = await client.complete_json(
+        run_id="r",
+        node_name="synthesizer",
+        tier="strong",
+        system_prompt="s",
+        user_prompt="u",
+        response_model=_LongMemo,
+    )
+
+    assert len(memo.items) == 350
+    assert [c["extra_body"]["thinking"]["type"] for c in chat.calls] == ["enabled", "disabled"]
