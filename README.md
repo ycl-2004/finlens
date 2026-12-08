@@ -8,19 +8,19 @@ Evaluated across **100 ground-truth questions spanning 15 S&P 500 leaders** (`NV
 
 | Ablation Mode | Numerical Accuracy | Numeric Hallucination | Citation ID Validity | Filing Keyword Recall | Run Success | P95 Latency | Verifier Repairs |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| `baseline` (RAG-only, no XBRL/risk tools) | **2.49%** | 96.94% | 100.00% | 42.22% | 100.00% | 3,980 ms | 0 |
-| `tools_parallel` (+ XBRL/Risk Engine + Parallel Graph) | **100.00%** | 0.00% | 100.00% | 71.11% | 99.00% | 35,184 ms | 0 |
-| `full_verified` (+ Dual-Layer Verifier Loop) | **100.00%** | 0.04% | 100.00% | 86.67% | 100.00% | 70,797 ms | **36** (83 verified, 17 flagged) |
+| `baseline` (RAG-only, no XBRL/risk tools) | **1.99%** | 97.14% | 100.00% | 42.22% | 100.00% | 3,955 ms | 0 |
+| `tools_parallel` (+ XBRL/Risk Engine + Parallel Graph) | **100.00%** | 0.00% | 100.00% | 77.78% | 100.00% | 42,689 ms | 0 |
+| `full_verified` (+ Dual-Layer Verifier Loop) | **100.00%** | 0.00% | 100.00% | 80.00% | 100.00% | 49,499 ms | **22** (97 verified, 3 flagged) |
 
-- **Category Breakdown (`full_verified` vs `baseline`)**: Fundamentals & TTM (40Q): `100.00%` vs `4.88%` | Quant Risk (25Q): `100.00%` vs `0.00%` | Peer Compare (20Q): `100.00%` vs `1.45%` | Filing RAG Recall (15Q): `86.67%` vs `42.22%`.
-- **40-Case Adversarial Verifier Stress Suite** (`$0.00` LLM cost, `0.016 ms` avg latency): **`40/40 (100.0%)` catch recall** across `10/10` numeric drift (1%–15%), `8/8` unit/scale errors, `6/6` sign flips, `8/8` **unlisted prose-only hallucinations**, `6/6` fabricated structured & inline citations, and `2/2` empty-claims evasions (vs `0/40` when Verifier is disabled).
-- Full report: [`evals/results/latest_ablation.md`](evals/results/latest_ablation.md).
+- **Category Breakdown (`full_verified` vs `baseline`)**: Fundamentals & TTM (40Q): `100.00%` vs `3.66%` | Quant Risk (25Q): `100.00%` vs `0.00%` | Peer Compare (20Q): `100.00%` vs `1.45%` | Filing RAG Recall (15Q): `80.00%` vs `42.22%`.
+- **40-Case Adversarial Verifier Stress Suite** (`$0.00` LLM cost, `0.02 ms` avg latency): **`40/40 (100.0%)` catch recall** across `10/10` numeric drift (1%–15%), `8/8` unit/scale errors, `6/6` sign flips, `8/8` **unlisted prose-only hallucinations**, `6/6` fabricated structured & inline citations, and `2/2` empty-claims evasions (vs `0/40` when Verifier is disabled).
+- Full report: [`evals/results/latest_ablation.md`](evals/results/latest_ablation.md), which also lists every graph-mode failed run and each verifier finding behind a flag.
 
 ## Architecture Highlights
 
 - **100% Real Authoritative US Data**: Official SEC EDGAR XBRL (`10-K` annual, `10-Q` standalone, 6M/9M cash-flow de-accumulation, derived `Q4`, and `TTM`), SEC `10-K`/`10-Q`/`8-K` text filings, `yfinance` market OHLCV & `SPY` benchmark, and Federal Reserve FRED `DGS10` risk-free rate.
 - **Zero LLM Arithmetic**: Ratios, 5Y DCF + 25-cell WACC × Terminal Growth sensitivity grid, Annualized Volatility, 95% Historical/Parametric VaR, Max Drawdown, date-aligned Beta, Sharpe Ratio, and AST-whitelisted expression evaluation execute in pure Python (`domain/`), enforced by CI AST boundary tests.
-- **Dual-Layer Deterministic Verifier**: Audits every numeric claim (`<=0.5%` / `<=0.05pp` with `USD`↔`USD_B` normalization) and SEC `chunk_id` citation at `$0` LLM cost, auto-revising up to 2 times and explicitly flagging unverified claims.
+- **Dual-Layer Deterministic Verifier**: Audits every numeric claim (`<=0.5%` / `<=0.05pp` with `USD`↔`USD_B` normalization), every prose figure (against the verified ledger, or the retrieved filing text read at its table's declared scale) and SEC `chunk_id` citation at `$0` LLM cost, auto-revising up to 2 times and explicitly flagging unverified claims.
 - **Single-DB Lean Stack**: PostgreSQL 16 + `pgvector` (`localhost:5433` via Docker Compose) storing hybrid HNSW vector + GIN `tsvector` filing indexes and LLMOps call logs.
 
 ## Quickstart
