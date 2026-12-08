@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping, Sequence
-from typing import Literal
+from typing import Literal, NamedTuple
 
 from finlens.domain.schemas import (
     CitationClaim,
@@ -25,15 +25,67 @@ _USD_SCALE: dict[MetricUnit, float] = {
 _INLINE_CHUNK_RE = re.compile(r"\[([A-Z0-9.\-]+:(?:10-K|10-Q|8-K|FAKE):[^\]]+)\]")
 
 # Financial figures in prose: dollar amounts ($215.94B, $120.0M, $68.85), percentages (71.07%), multiples (26.32x)
+# A minus may be a hyphen, en dash or U+2212, but not one joining a range such as "2%-3%";
+# numbers glued to letters ("MI350X", "FY2026") are names, not figures
 _PROSE_FIN_NUM_RE = re.compile(
-    r"(?P<sign>-?)(?P<dollar>\$)(?P<dnum>\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)\s*(?P<dsuf>trillion|billion|million|[TBMK])?\b"
-    r"|(?P<psign>-?)(?P<pnum>\d+(?:\.\d+)?)%"
-    r"|(?P<xnum>\d+(?:\.\d+)?)x\b",
+    r"(?:(?<![\w%)])(?P<sign>[-\u2013\u2212]))?(?P<dollar>\$)(?P<dnum>\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)\s*(?P<dsuf>trillion|billion|million|thousand|[TBMK])?\b"
+    r"|(?:(?<![\w%)])(?P<psign>[-\u2013\u2212]))?(?<![\w.,])(?P<pnum>\d+(?:\.\d+)?)%"
+    r"|(?:(?<![\w%)])(?P<xsign>[-\u2013\u2212]))?(?<![\w.,])(?P<xnum>\d+(?:\.\d+)?)x\b",
     re.IGNORECASE,
 )
 
 # Standard domain constants in prose that are NOT company metrics (e.g. 95% VaR, 100%, 50%, 0%)
 _BENIGN_PCT_CONSTANTS = {0.0, 5.0, 50.0, 95.0, 99.0, 100.0}
+
+_SCALE_BY_SUFFIX = {
+    "k": "thousand",
+    "m": "million",
+    "b": "billion",
+    "t": "trillion",
+    "thousand": "thousand",
+    "million": "million",
+    "billion": "billion",
+    "trillion": "trillion",
+}
+_SCALE_FACTOR = {
+    "thousand": 1_000.0,
+    "million": 1_000_000.0,
+    "billion": 1_000_000_000.0,
+    "trillion": 1_000_000_000_000.0,
+}
+# A scale printed right after a figure in filing text: "$1.3 billion", "$1.3B"
+_STATED_SCALE_RE = re.compile(
+    r"\s*(thousand|million|billion|trillion|[KMBT](?![A-Za-z]))\b", re.IGNORECASE
+)
+# A number as filings print it: "304,344", "1.3", "2025"
+_FILING_NUMBER_RE = re.compile(r"(?<![\w.,])(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?!\d|[.,]\d)")
+# A statement table's unit declaration: "(In millions, except per share data)"
+_TABLE_SCALE_RE = re.compile(r"\bin (thousand|million|billion)s\b", re.IGNORECASE)
+
+
+class ProseFigure(NamedTuple):
+    """A financial figure found in report prose."""
+
+    snippet: str
+    value: float
+    unit: MetricUnit
+    number: str  # digits exactly as written, e.g. "304,344"
+    scale: str | None  # dollar scale word ("million", ...) or None when printed unscaled
+    start: int  # position of the figure in the prose
+    end: int
+
+
+# Direction words that let prose state a negative metric as a magnitude ("52.22% below")
+_DECLINE_CUES = (
+    r"below|beneath|under|lower|down|downside|drawdowns?|declines?|declined|decreases?|decreased"
+    r"|loss|losses|lose|loses|losing|lost|fell|drops?|dropped|negative|shortfall|c?var|net cash"
+)
+_RISE_CUES = r"above|higher|up|upside|gains?|rose|rises?|increases?|increased"
+_DIRECTION_CUE_RE = re.compile(
+    rf"\b(?:(?P<decline>{_DECLINE_CUES})|(?P<rise>{_RISE_CUES}))\b", re.IGNORECASE
+)
+# A direction word only describes figures in its own sentence
+_SENTENCE_END_RE = re.compile(r"[.;!?](?=\s)|\n")
 
 
 def normalize_and_compare_metric(
@@ -80,48 +132,136 @@ def normalize_and_compare_metric(
     return ok, rel_diff, abs_diff, common_unit
 
 
-def _extract_prose_financial_figures(text: str) -> list[tuple[str, float, MetricUnit]]:
-    found: list[tuple[str, float, MetricUnit]] = []
+def _extract_prose_financial_figures(text: str) -> list[ProseFigure]:
+    found: list[ProseFigure] = []
     for m in _PROSE_FIN_NUM_RE.finditer(text):
         snippet = m.group(0).strip()
         if m.group("dnum"):
-            val = float(m.group("dnum").replace(",", ""))
-            if m.group("sign") == "-":
+            number = m.group("dnum")
+            scale = _SCALE_BY_SUFFIX.get((m.group("dsuf") or "").lower())
+            val = float(number.replace(",", "")) * (_SCALE_FACTOR[scale] if scale else 1.0)
+            if m.group("sign"):
                 val = -val
-            suf = (m.group("dsuf") or "").lower()
-            if suf in {"t", "trillion"}:
-                val *= 1_000_000_000_000.0
-            elif suf in {"b", "billion"}:
-                val *= 1_000_000_000.0
-            elif suf in {"m", "million"}:
-                val *= 1_000_000.0
-            elif suf == "k":
-                val *= 1_000.0
-            found.append((snippet, val, "USD"))
+            found.append(ProseFigure(snippet, val, "USD", number, scale, m.start(), m.end()))
         elif m.group("pnum"):
             val = float(m.group("pnum"))
-            if m.group("psign") == "-":
+            if m.group("psign"):
                 val = -val
             if abs(val) in _BENIGN_PCT_CONSTANTS:
                 continue
-            found.append((snippet, val, "pct"))
+            found.append(ProseFigure(snippet, val, "pct", m.group("pnum"), None, *m.span()))
         elif m.group("xnum"):
             val = float(m.group("xnum"))
-            found.append((snippet, val, "multiple"))
+            if m.group("xsign"):
+                val = -val
+            found.append(ProseFigure(snippet, val, "multiple", m.group("xnum"), None, *m.span()))
     return found
 
 
-def _figure_matches_ledger_or_chunks(
-    *,
-    snippet: str,
+def _half_unit(number: str) -> float:
+    """Half of the last printed digit: the display rounding a figure written as `number` allows."""
+    return 0.5 * 10.0 ** -len(number.partition(".")[2])
+
+
+def _significant_digits(number: str) -> int:
+    return len(number.replace(",", "").replace(".", "").lstrip("0"))
+
+
+def _states_decline(text: str, fig: ProseFigure) -> bool:
+    """Prose gives a negative metric as a magnitude plus a direction word: "52.22% below the
+    current price", "an 88.07% downside", "VaR of 2.01%". Within the figure's sentence the
+    nearest cue decides: the first one right after it, else the last one before it."""
+    after_end = fig.end + 25
+    sentence_end = _SENTENCE_END_RE.search(text, fig.end, after_end)
+    if sentence_end:
+        after_end = sentence_end.start()
+    after = _DIRECTION_CUE_RE.search(text, fig.end, after_end)
+    if after:
+        return after.group("decline") is not None
+    before_start = max(0, fig.start - 60)
+    sentence_starts = list(_SENTENCE_END_RE.finditer(text, before_start, fig.start))
+    if sentence_starts:
+        before_start = sentence_starts[-1].end()
+    before = list(_DIRECTION_CUE_RE.finditer(text, before_start, fig.start))
+    return bool(before) and before[-1].group("decline") is not None
+
+
+def _table_scale(chunk: FilingChunk, pos: int, chunks: Sequence[FilingChunk]) -> str | None:
+    """Unit declared for the table holding a figure: in its own chunk before it, or else in the
+    nearest earlier retrieved chunk of the same filing section (tables split across chunks)."""
+    before = list(_TABLE_SCALE_RE.finditer(chunk.content, 0, pos))
+    if before:
+        return before[-1].group(1).lower()
+    earlier = sorted(
+        (
+            c
+            for c in chunks
+            if (c.ticker, c.filing_type, c.filing_date, c.section)
+            == (chunk.ticker, chunk.filing_type, chunk.filing_date, chunk.section)
+            and c.chunk_index < chunk.chunk_index
+        ),
+        key=lambda c: c.chunk_index,
+        reverse=True,
+    )
+    for c in earlier:
+        found = list(_TABLE_SCALE_RE.finditer(c.content))
+        if found:
+            return found[-1].group(1).lower()
+    return None
+
+
+def _figure_in_filings(fig: ProseFigure, chunks: Sequence[FilingChunk]) -> bool:
+    """True when the retrieved filing text prints the same amount.
+
+    Filings print "304,344" under an "(In millions)" header where prose says "$304,344 million" or
+    "$304.344B", so each filed number is read at its own scale (a scale word right after it, else
+    the table's declared unit). The prose figure must match it exactly, or, when it has at least
+    three significant digits, to within its last printed digit. A wrong scale stays unbacked.
+    """
+    if fig.unit != "USD":
+        symbol = "%" if fig.unit == "pct" else "x"
+        pattern = re.compile(rf"(?<![\d.,]){re.escape(fig.number)}\s?{re.escape(symbol)}")
+        return any(pattern.search(c.content) for c in chunks)
+    precise = fig.scale is not None and _significant_digits(fig.number) >= 3
+    tolerance = _half_unit(fig.number) * _SCALE_FACTOR.get(fig.scale or "", 1.0)
+    for chunk in chunks:
+        text = chunk.content
+        for m in _FILING_NUMBER_RE.finditer(text):
+            same_digits = m.group(0) == fig.number
+            stated = _STATED_SCALE_RE.match(text, m.end())
+            if fig.scale is None:
+                # Unscaled prose dollars ("$68.85") must be printed as dollars ("$ 68.85")
+                if same_digits and not stated and text[: m.start()].rstrip().endswith("$"):
+                    return True
+                continue
+            if not (same_digits or precise):
+                continue
+            scale = (
+                _SCALE_BY_SUFFIX[stated.group(1).lower()]
+                if stated
+                else _table_scale(chunk, m.start(), chunks)
+            )
+            if scale is None:
+                continue
+            if same_digits and scale == fig.scale:
+                return True
+            filed = float(m.group(0).replace(",", "")) * _SCALE_FACTOR[scale]
+            if precise and abs(abs(fig.value) - filed) <= tolerance:
+                return True
+    return False
+
+
+def _value_in_ledger(
     val: float,
-    unit: MetricUnit,
+    fig: ProseFigure,
     ledger_values: Sequence[MetricValue],
-    chunks_corpus: str,
     rel_tolerance: float,
     pct_abs_tolerance: float,
 ) -> bool:
-    # 1. Check against any verified MetricValue in ground-truth ledger
+    unit = fig.unit
+    # Display rounding of a ratio or percentage: "0.24x" for 0.2438, "18%" for 17.79. One
+    # significant digit ("1x", "6%") is too coarse to identify a metric.
+    rounding = _half_unit(fig.number) if _significant_digits(fig.number) >= 2 else 0.0
     for mv in ledger_values:
         # Allow prose "2.47x" to match ratio metrics too (e.g. OCF/NI or interest coverage)
         target_unit: MetricUnit = unit
@@ -137,12 +277,33 @@ def _figure_matches_ledger_or_chunks(
             ),  # allow 1% display rounding in prose (e.g. $215.9B)
             pct_abs_tolerance=max(pct_abs_tolerance, 0.10),
         )
-        if cmp is not None and cmp[0]:
+        if cmp is None:
+            continue
+        if cmp[0] or (unit != "USD" and abs(val - mv.value) <= rounding + 1e-9):
+            return True
+    return False
+
+
+def _figure_matches_ledger_or_chunks(
+    *,
+    fig: ProseFigure,
+    text: str,
+    ledger_values: Sequence[MetricValue],
+    chunks: Sequence[FilingChunk],
+    rel_tolerance: float,
+    pct_abs_tolerance: float,
+) -> bool:
+    # 1. A verified MetricValue in the ground-truth ledger; a stated decline ("52.22% below")
+    # is compared as the negative value it describes. Structured claims keep the strict sign check.
+    candidates = [fig.value]
+    if fig.value > 0 and _states_decline(text, fig):
+        candidates.append(-fig.value)
+    for val in candidates:
+        if _value_in_ledger(val, fig, ledger_values, rel_tolerance, pct_abs_tolerance):
             return True
 
-    # 2. Check if the exact figure appears verbatim in retrieved SEC filing chunks
-    norm_snip = snippet.lstrip("-").strip()
-    return bool(norm_snip and norm_snip in chunks_corpus)
+    # 2. The same number at the same scale in the retrieved SEC filing text
+    return _figure_in_filings(fig, chunks)
 
 
 def verify_report_claims(
@@ -217,23 +378,21 @@ def verify_report_claims(
     full_prose = f"{executive_summary}\n{report_markdown}".strip()
     if full_prose and ground_truth_metrics:
         ledger_vals = list(ground_truth_metrics.values())
-        chunks_corpus = "\n".join(c.content for c in retrieved_chunks)
         seen_prose: set[str] = set()
-        for snippet, val, unit in _extract_prose_financial_figures(full_prose):
-            if snippet in seen_prose:
+        for fig in _extract_prose_financial_figures(full_prose):
+            if fig.snippet in seen_prose:
                 continue
-            seen_prose.add(snippet)
+            seen_prose.add(fig.snippet)
             if not _figure_matches_ledger_or_chunks(
-                snippet=snippet,
-                val=val,
-                unit=unit,
+                fig=fig,
+                text=full_prose,
                 ledger_values=ledger_vals,
-                chunks_corpus=chunks_corpus,
+                chunks=retrieved_chunks,
                 rel_tolerance=rel_tolerance,
                 pct_abs_tolerance=pct_abs_tolerance,
             ):
                 unverified_prose_numeric.append(
-                    f"Unbacked prose figure '{snippet}' not matched to verified ledger or retrieved SEC filings."
+                    f"Unbacked prose figure '{fig.snippet}' not matched to verified ledger or retrieved SEC filings."
                 )
 
     # Layer 2: Structured + inline prose citation audit
