@@ -5,11 +5,15 @@ from __future__ import annotations
 import asyncio
 import time
 from datetime import date
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 
-from finlens.domain.schemas import AnnualFinancialStatement, CompanyIdentity
+from finlens.domain.schemas import (
+    AnnualFinancialStatement,
+    CompanyIdentity,
+    QuarterlyFinancialStatement,
+)
 
 SEC_TICKERS_URL = "https://www.sec.gov/files/company_tickers.json"
 SEC_COMPANYFACTS_URL = "https://data.sec.gov/api/xbrl/companyfacts/CIK{cik}.json"
@@ -241,6 +245,276 @@ def parse_companyfacts_to_annual_statements(
     return statements[-years:] if years > 0 else statements
 
 
+def _infer_fiscal_year_and_quarter(
+    period_end: date,
+    *,
+    fy_end_month: int,
+    annual_by_end: dict[date, AnnualFinancialStatement],
+) -> tuple[int, Literal["Q1", "Q2", "Q3", "Q4"]]:
+    """Map a quarter end date onto the issuer's true (fiscal_year, Q1..Q4) calendar."""
+    for ann_end, ann_stmt in annual_by_end.items():
+        if abs((period_end - ann_end).days) <= 7:
+            return ann_stmt.fiscal_year, "Q4"
+
+    months_after_fy_end = (period_end.month - fy_end_month) % 12
+    if months_after_fy_end == 0 or months_after_fy_end == 11:
+        quarter: Literal["Q1", "Q2", "Q3", "Q4"] = "Q4"
+    elif 1 <= months_after_fy_end <= 4:
+        quarter = "Q1"
+    elif 5 <= months_after_fy_end <= 7:
+        quarter = "Q2"
+    else:
+        quarter = "Q3"
+
+    fy = period_end.year + 1 if period_end.month > fy_end_month else period_end.year
+    return fy, quarter
+
+
+def parse_companyfacts_to_quarterly_statements(
+    *,
+    ticker: str,
+    cik: str,
+    payload: dict[str, Any],
+    annual_statements: list[AnnualFinancialStatement] | None = None,
+    quarters: int = 8,
+) -> list[QuarterlyFinancialStatement]:
+    """Normalize SEC EDGAR `companyfacts` JSON into single-quarter US-GAAP statements.
+
+    - Isolates standalone single-quarter flow facts (70-110 day windows), rejecting 6M/9M YTD traps.
+    - De-cumulative-derives Q2/Q3 cash flows from 6M/9M YTD when companies omit standalone 3M cash flow.
+    - Derives Q4 flow metrics via `FY - (Q1 + Q2 + Q3)` when a company does not report standalone Q4.
+    """
+    us_gaap = payload.get("facts", {}).get("us-gaap", {})
+    if not isinstance(us_gaap, dict):
+        return []
+
+    annuals = (
+        annual_statements
+        if annual_statements is not None
+        else parse_companyfacts_to_annual_statements(
+            ticker=ticker, cik=cik, payload=payload, years=10
+        )
+    )
+    annual_by_end = {s.period_end: s for s in annuals}
+    annual_by_fy = {s.fiscal_year: s for s in annuals}
+    fy_end_month = annuals[-1].period_end.month if annuals else 12
+
+    quarterly_fields = {
+        "revenue",
+        "gross_profit",
+        "operating_income",
+        "net_income",
+        "operating_cash_flow",
+        "capex",
+        "cash_and_equivalents",
+        "total_debt",
+        "shareholders_equity",
+        "eps_diluted",
+    }
+
+    # Standalone single-quarter buckets keyed by exact period_end date:
+    # period_end -> field -> (filed_date, value, tag)
+    q_buckets: dict[date, dict[str, tuple[date, float, str]]] = {}
+    # YTD cumulative buckets for cash-flow de-accumulation:
+    # (period_end, ytd_bucket_months) -> field -> (filed_date, value, tag)
+    ytd_buckets: dict[tuple[date, int], dict[str, tuple[date, float, str]]] = {}
+
+    for field_name, expected_unit, is_flow, tag_chain in _GAAP_TAG_SPECS:
+        if field_name not in quarterly_fields:
+            continue
+        for tag in tag_chain:
+            tag_obj = us_gaap.get(tag)
+            if not isinstance(tag_obj, dict):
+                continue
+            units_map = tag_obj.get("units", {})
+            if not isinstance(units_map, dict):
+                continue
+            entries = units_map.get(expected_unit, [])
+            if not isinstance(entries, list):
+                continue
+
+            for item in entries:
+                if not isinstance(item, dict):
+                    continue
+                form = str(item.get("form", ""))
+                if form not in {"10-Q", "10-Q/A", "10-K", "10-K/A"}:
+                    continue
+                val = item.get("val")
+                filed_dt = _parse_iso_date(item.get("filed"))
+                end_dt = _parse_iso_date(item.get("end"))
+                if not isinstance(val, int | float) or filed_dt is None or end_dt is None:
+                    continue
+
+                if not is_flow:
+                    bucket = q_buckets.setdefault(end_dt, {})
+                    existing = bucket.get(field_name)
+                    if existing is None or (existing[2] == tag and filed_dt > existing[0]):
+                        bucket[field_name] = (filed_dt, float(val), tag)
+                    continue
+
+                start_dt = _parse_iso_date(item.get("start"))
+                if start_dt is None:
+                    continue
+                days = (end_dt - start_dt).days
+
+                if 70 <= days <= 110:
+                    bucket = q_buckets.setdefault(end_dt, {})
+                    existing = bucket.get(field_name)
+                    if existing is None or (existing[2] == tag and filed_dt > existing[0]):
+                        bucket[field_name] = (filed_dt, float(val), tag)
+                elif field_name in {"operating_cash_flow", "capex"}:
+                    ytd_months: int | None = None
+                    if 160 <= days <= 200:
+                        ytd_months = 6
+                    elif 250 <= days <= 290:
+                        ytd_months = 9
+                    if ytd_months is not None:
+                        y_bucket = ytd_buckets.setdefault((end_dt, ytd_months), {})
+                        existing = y_bucket.get(field_name)
+                        if existing is None or (existing[2] == tag and filed_dt > existing[0]):
+                            y_bucket[field_name] = (filed_dt, float(val), tag)
+
+    # Build direct quarterly records (skipping sparse balance-sheet-only dates without revenue)
+    built_by_fy_q: dict[
+        tuple[int, Literal["Q1", "Q2", "Q3", "Q4"]], QuarterlyFinancialStatement
+    ] = {}
+    for end_dt in sorted(q_buckets.keys()):
+        bucket = q_buckets[end_dt]
+        if "revenue" not in bucket:
+            continue
+        fy, q_label = _infer_fiscal_year_and_quarter(
+            end_dt, fy_end_month=fy_end_month, annual_by_end=annual_by_end
+        )
+        latest_filed = max(entry[0] for entry in bucket.values())
+        vals = {f: bucket[f][1] if f in bucket else None for f in quarterly_fields}
+        tags = {f: bucket[f][2] for f in quarterly_fields if f in bucket}
+
+        ocf = vals["operating_cash_flow"]
+        capex = vals["capex"]
+        fcf = ocf - abs(capex) if ocf is not None and capex is not None else None
+
+        built_by_fy_q[(fy, q_label)] = QuarterlyFinancialStatement(
+            ticker=ticker.upper(),
+            cik=cik,
+            fiscal_year=fy,
+            fiscal_quarter=q_label,
+            period_end=end_dt,
+            filed_date=latest_filed,
+            is_derived_q4=False,
+            revenue=vals["revenue"],
+            gross_profit=vals["gross_profit"],
+            operating_income=vals["operating_income"],
+            net_income=vals["net_income"],
+            operating_cash_flow=ocf,
+            capex=capex,
+            free_cash_flow=fcf,
+            cash_and_equivalents=vals["cash_and_equivalents"],
+            total_debt=vals["total_debt"],
+            shareholders_equity=vals["shareholders_equity"],
+            eps_diluted=vals["eps_diluted"],
+            source_tags=tags,
+        )
+
+    # De-accumulate Q2 (6M YTD - Q1) and Q3 (9M YTD - 6M YTD) cash flows when 3M standalone omitted
+    for (fy, q_label), stmt in list(built_by_fy_q.items()):
+        if q_label not in {"Q2", "Q3"}:
+            continue
+        updated_fields: dict[str, Any] = {}
+        updated_tags = dict(stmt.source_tags)
+
+        for cf_field in ("operating_cash_flow", "capex"):
+            if getattr(stmt, cf_field) is not None:
+                continue
+            if q_label == "Q2":
+                ytd6 = ytd_buckets.get((stmt.period_end, 6), {}).get(cf_field)
+                q1_stmt = built_by_fy_q.get((fy, "Q1"))
+                q1_val = getattr(q1_stmt, cf_field) if q1_stmt is not None else None
+                if ytd6 is not None and q1_val is not None:
+                    updated_fields[cf_field] = ytd6[1] - q1_val
+                    updated_tags[cf_field] = f"{ytd6[2]}(6M-Q1)"
+            elif q_label == "Q3":
+                ytd9 = ytd_buckets.get((stmt.period_end, 9), {}).get(cf_field)
+                q2_stmt = built_by_fy_q.get((fy, "Q2"))
+                ytd6 = (
+                    ytd_buckets.get((q2_stmt.period_end, 6), {}).get(cf_field)
+                    if q2_stmt is not None
+                    else None
+                )
+                if ytd9 is not None and ytd6 is not None:
+                    updated_fields[cf_field] = ytd9[1] - ytd6[1]
+                    updated_tags[cf_field] = f"{ytd9[2]}(9M-6M)"
+
+        if updated_fields:
+            new_ocf = updated_fields.get("operating_cash_flow", stmt.operating_cash_flow)
+            new_capex = updated_fields.get("capex", stmt.capex)
+            if new_ocf is not None and new_capex is not None:
+                updated_fields["free_cash_flow"] = new_ocf - abs(new_capex)
+            updated_fields["source_tags"] = updated_tags
+            built_by_fy_q[(fy, q_label)] = stmt.model_copy(update=updated_fields)
+
+    # Derive Q4 = FY - (Q1 + Q2 + Q3) when standalone Q4 was not reported directly
+    flow_fields = (
+        "revenue",
+        "gross_profit",
+        "operating_income",
+        "net_income",
+        "operating_cash_flow",
+        "capex",
+    )
+    for fy, ann in annual_by_fy.items():
+        if (fy, "Q4") in built_by_fy_q:
+            continue
+        q1 = built_by_fy_q.get((fy, "Q1"))
+        q2 = built_by_fy_q.get((fy, "Q2"))
+        q3 = built_by_fy_q.get((fy, "Q3"))
+        if q1 is None or q2 is None or q3 is None:
+            continue
+
+        derived_vals: dict[str, float | None] = {}
+        derived_tags: dict[str, str] = {}
+        for f in flow_fields:
+            ann_v = getattr(ann, f)
+            q_vs = [getattr(q1, f), getattr(q2, f), getattr(q3, f)]
+            if ann_v is not None and all(v is not None for v in q_vs):
+                derived_vals[f] = ann_v - sum(v for v in q_vs if v is not None)
+                if f in ann.source_tags:
+                    derived_tags[f] = f"{ann.source_tags[f]}(derived_Q4)"
+            else:
+                derived_vals[f] = None
+
+        if derived_vals.get("revenue") is None:
+            continue
+
+        d_ocf = derived_vals.get("operating_cash_flow")
+        d_capex = derived_vals.get("capex")
+        d_fcf = d_ocf - abs(d_capex) if d_ocf is not None and d_capex is not None else None
+
+        built_by_fy_q[(fy, "Q4")] = QuarterlyFinancialStatement(
+            ticker=ticker.upper(),
+            cik=cik,
+            fiscal_year=fy,
+            fiscal_quarter="Q4",
+            period_end=ann.period_end,
+            filed_date=ann.filed_date,
+            is_derived_q4=True,
+            revenue=derived_vals["revenue"],
+            gross_profit=derived_vals["gross_profit"],
+            operating_income=derived_vals["operating_income"],
+            net_income=derived_vals["net_income"],
+            operating_cash_flow=d_ocf,
+            capex=d_capex,
+            free_cash_flow=d_fcf,
+            cash_and_equivalents=ann.cash_and_equivalents,
+            total_debt=ann.total_debt,
+            shareholders_equity=ann.shareholders_equity,
+            eps_diluted=None,
+            source_tags=derived_tags,
+        )
+
+    ordered = sorted(built_by_fy_q.values(), key=lambda q: q.period_end)
+    return ordered[-quarters:] if quarters > 0 else ordered
+
+
 class SecEdgarProvider:
     """Async SEC EDGAR client enforcing fair-access rate limiting and User-Agent headers."""
 
@@ -338,3 +612,49 @@ class SecEdgarProvider:
             years=years,
         )
         return identity, statements
+
+    async def fetch_quarterly_statements(
+        self, ticker: str, *, quarters: int = 8
+    ) -> tuple[CompanyIdentity, list[QuarterlyFinancialStatement]]:
+        """Resolve ticker and return normalized single-quarter statements (10-Q + derived Q4)."""
+        identity = await self.resolve_company(ticker)
+        raw = await self.fetch_companyfacts_raw(identity.cik)
+        annuals = parse_companyfacts_to_annual_statements(
+            ticker=identity.ticker,
+            cik=identity.cik,
+            payload=raw,
+            years=10,
+        )
+        q_statements = parse_companyfacts_to_quarterly_statements(
+            ticker=identity.ticker,
+            cik=identity.cik,
+            payload=raw,
+            annual_statements=annuals,
+            quarters=quarters,
+        )
+        return identity, q_statements
+
+    async def fetch_all_statements(
+        self, ticker: str, *, years: int = 5, quarters: int = 8
+    ) -> tuple[
+        CompanyIdentity,
+        list[AnnualFinancialStatement],
+        list[QuarterlyFinancialStatement],
+    ]:
+        """Fetch SEC XBRL companyfacts once and return both annual and quarterly statements."""
+        identity = await self.resolve_company(ticker)
+        raw = await self.fetch_companyfacts_raw(identity.cik)
+        annual_all = parse_companyfacts_to_annual_statements(
+            ticker=identity.ticker,
+            cik=identity.cik,
+            payload=raw,
+            years=max(years, 10),
+        )
+        q_statements = parse_companyfacts_to_quarterly_statements(
+            ticker=identity.ticker,
+            cik=identity.cik,
+            payload=raw,
+            annual_statements=annual_all,
+            quarters=quarters,
+        )
+        return identity, annual_all[-years:] if years > 0 else annual_all, q_statements

@@ -72,6 +72,44 @@ class AnnualFinancialStatement(BaseModel):
     source_tags: dict[str, str] = Field(default_factory=dict)
 
 
+class QuarterlyFinancialStatement(BaseModel):
+    """Normalized single-quarter US-GAAP financial facts (from 10-Q or derived Q4)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    ticker: str
+    cik: str = Field(pattern=r"^\d{10}$")
+    fiscal_year: int = Field(ge=1990, le=2100)
+    fiscal_quarter: Literal["Q1", "Q2", "Q3", "Q4"]
+    period_end: date
+    filed_date: date
+    is_derived_q4: bool = False
+    revenue: float | None = None
+    gross_profit: float | None = None
+    operating_income: float | None = None
+    net_income: float | None = None
+    operating_cash_flow: float | None = None
+    capex: float | None = None
+    free_cash_flow: float | None = None
+    cash_and_equivalents: float | None = None
+    total_debt: float | None = None
+    shareholders_equity: float | None = None
+    eps_diluted: float | None = None
+    source_tags: dict[str, str] = Field(default_factory=dict)
+
+
+class TTMSummary(BaseModel):
+    """Trailing Twelve Months (4-quarter) and latest quarterly growth summary."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    ticker: str
+    as_of_date: date
+    quarters_included: list[str] = Field(default_factory=list)
+    metrics: dict[str, MetricValue] = Field(default_factory=dict)
+    warnings: list[str] = Field(default_factory=list)
+
+
 class PriceBar(BaseModel):
     """Single daily OHLCV market bar."""
 

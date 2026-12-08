@@ -9,7 +9,11 @@ import httpx
 import pytest
 
 from finlens.providers.fred import FredMacroProvider
-from finlens.providers.sec_edgar import SecEdgarProvider, parse_companyfacts_to_annual_statements
+from finlens.providers.sec_edgar import (
+    SecEdgarProvider,
+    parse_companyfacts_to_annual_statements,
+    parse_companyfacts_to_quarterly_statements,
+)
 
 FIXTURES_DIR = Path(__file__).resolve().parents[1] / "fixtures"
 
@@ -33,6 +37,40 @@ def test_sec_companyfacts_parser_prefers_latest_amendment_and_ignores_quarterly(
     assert fy25.free_cash_flow == pytest.approx(60_853_000_000.0)
     assert fy25.source_tags["revenue"] == "Revenues"
     assert fy25.source_tags["total_debt"] == "LongTermDebtNoncurrent"
+
+
+@pytest.mark.unit
+def test_sec_quarterly_parser_rejects_ytd_deaccumulates_cf_and_derives_q4() -> None:
+    payload = json.loads(
+        (FIXTURES_DIR / "nvda_companyfacts_sample.json").read_text(encoding="utf-8")
+    )
+    quarters = parse_companyfacts_to_quarterly_statements(
+        ticker="nvda",
+        cik="0001045810",
+        payload=payload,
+        quarters=8,
+    )
+
+    assert [(q.fiscal_year, q.fiscal_quarter) for q in quarters] == [
+        (2025, "Q1"),
+        (2025, "Q2"),
+        (2025, "Q3"),
+        (2025, "Q4"),
+    ]
+    q1, q2, q3, q4 = quarters
+    # Q2 must use standalone 30.04B, NOT the 6M YTD trap (56.084B)
+    assert q2.revenue == pytest.approx(30_040_000_000.0)
+    # Q2 OCF must be de-accumulated from 6M YTD (29.834B) - Q1 (15.345B) = 14.489B
+    assert q2.operating_cash_flow == pytest.approx(14_489_000_000.0)
+    # Q3 OCF must be de-accumulated from 9M YTD (47.461B) - 6M YTD (29.834B) = 17.627B
+    assert q3.operating_cash_flow == pytest.approx(17_627_000_000.0)
+    # Q4 must be derived as FY2025 (130.497B) - (26.044B + 30.040B + 35.082B) = 39.331B
+    assert q4.is_derived_q4 is True
+    assert q4.revenue == pytest.approx(39_331_000_000.0)
+    assert q4.free_cash_flow is not None
+    # Sum of all 4 quarters' FCF must exactly equal FY2025 FCF (60.853B)
+    total_q_fcf = sum(q.free_cash_flow or 0.0 for q in (q1, q2, q3, q4))
+    assert total_q_fcf == pytest.approx(60_853_000_000.0)
 
 
 @pytest.mark.unit

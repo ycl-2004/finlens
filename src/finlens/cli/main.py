@@ -9,7 +9,7 @@ from rich.console import Console
 from rich.table import Table
 
 from finlens.config import get_settings
-from finlens.domain.ratios import compute_financial_ratios
+from finlens.domain.ratios import compute_financial_ratios, compute_ttm_and_quarterly_metrics
 from finlens.domain.risk import compute_risk_metrics
 from finlens.domain.schemas import DCFInputs
 from finlens.domain.valuation import compute_dcf_valuation, compute_valuation_multiples
@@ -44,8 +44,8 @@ async def _run_snapshot(ticker: str, years: int) -> None:
     market = YFinanceMarketProvider()
     fred = FredMacroProvider(api_key=settings.fred_api_key)
 
-    (identity, statements), snapshot, spy_bars, rf = await asyncio.gather(
-        sec.fetch_annual_statements(ticker, years=years),
+    (identity, statements, quarterly_statements), snapshot, spy_bars, rf = await asyncio.gather(
+        sec.fetch_all_statements(ticker, years=years, quarters=8),
         market.fetch_market_snapshot(ticker, period="1y"),
         market.fetch_price_bars("SPY", period="1y"),
         fred.fetch_risk_free_rate(),
@@ -121,6 +121,28 @@ async def _run_snapshot(ticker: str, years: int) -> None:
             f"Implied Share Price [bold green]${dcf.implied_share_price:.2f}[/bold green]{upside_str} "
             f"| Grid cells: {len(dcf.sensitivity_grid)}"
         )
+
+    if quarterly_statements:
+        ttm = compute_ttm_and_quarterly_metrics(quarterly_statements)
+        q_table = Table(
+            title=f"Recent Quarterly & TTM Summary ({', '.join(ttm.quarters_included) or 'Partial'})"
+        )
+        q_table.add_column("Metric", style="cyan")
+        q_table.add_column("Value", justify="right", style="bold")
+        q_table.add_column("Period")
+        q_table.add_column("Provenance", style="dim")
+        for key, mv in ttm.metrics.items():
+            if mv.unit == "USD":
+                formatted = (
+                    f"${mv.value / 1e9:,.2f}B" if abs(mv.value) >= 1e9 else f"${mv.value:,.2f}"
+                )
+            elif mv.unit == "pct":
+                formatted = f"{mv.value:.2f}%"
+            else:
+                formatted = f"{mv.value:.3f}"
+            q_table.add_row(key, formatted, mv.period, mv.provenance.identifier)
+        console.print("")
+        console.print(q_table)
 
 
 @app.command("snapshot")

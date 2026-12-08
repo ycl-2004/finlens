@@ -7,7 +7,11 @@ from finlens.providers.protocols import (
     MacroProvider,
     MarketDataProvider,
 )
-from finlens.providers.sec_edgar import SecEdgarProvider, parse_companyfacts_to_annual_statements
+from finlens.providers.sec_edgar import (
+    SecEdgarProvider,
+    parse_companyfacts_to_annual_statements,
+    parse_companyfacts_to_quarterly_statements,
+)
 
 __all__ = [
     "FinancialDataProvider",
@@ -17,4 +21,5 @@ __all__ = [
     "SecEdgarProvider",
     "YFinanceMarketProvider",
     "parse_companyfacts_to_annual_statements",
+    "parse_companyfacts_to_quarterly_statements",
 ]

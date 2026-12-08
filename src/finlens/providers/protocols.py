@@ -9,18 +9,23 @@ from finlens.domain.schemas import (
     CompanyIdentity,
     MarketSnapshot,
     PriceBar,
+    QuarterlyFinancialStatement,
     RiskFreeRateQuote,
 )
 
 
 class FinancialDataProvider(Protocol):
-    """Contract for resolving US public issuer identity and SEC annual statements."""
+    """Contract for resolving US public issuer identity and SEC annual/quarterly statements."""
 
     async def resolve_company(self, ticker: str) -> CompanyIdentity: ...
 
     async def fetch_annual_statements(
         self, ticker: str, *, years: int = 5
     ) -> tuple[CompanyIdentity, list[AnnualFinancialStatement]]: ...
+
+    async def fetch_quarterly_statements(
+        self, ticker: str, *, quarters: int = 8
+    ) -> tuple[CompanyIdentity, list[QuarterlyFinancialStatement]]: ...
 
 
 class MarketDataProvider(Protocol):

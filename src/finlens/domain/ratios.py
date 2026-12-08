@@ -7,7 +7,9 @@ from finlens.domain.schemas import (
     MetricUnit,
     MetricValue,
     Provenance,
+    QuarterlyFinancialStatement,
     RatioSummary,
+    TTMSummary,
 )
 
 
@@ -230,6 +232,199 @@ def compute_financial_ratios(statements: list[AnnualFinancialStatement]) -> Rati
         ticker=latest.ticker,
         fiscal_year=latest.fiscal_year,
         as_of_date=latest.period_end,
+        metrics=metrics,
+        warnings=warnings,
+    )
+
+
+def _sum_if_all_present(values: list[float | None]) -> float | None:
+    if not values or any(v is None for v in values):
+        return None
+    return float(sum(v for v in values if v is not None))
+
+
+def compute_ttm_and_quarterly_metrics(
+    quarters: list[QuarterlyFinancialStatement],
+) -> TTMSummary:
+    """Compute Trailing Twelve Months (4-quarter) metrics plus latest QoQ and YoY quarterly growth."""
+    if not quarters:
+        raise ValueError("At least one QuarterlyFinancialStatement is required.")
+
+    ordered = sorted(quarters, key=lambda q: q.period_end)
+    latest = ordered[-1]
+    latest_label = f"FY{latest.fiscal_year}{latest.fiscal_quarter}"
+    metrics: dict[str, MetricValue] = {}
+    warnings: list[str] = []
+
+    def add_metric(
+        name: str, val: float | None, unit: MetricUnit, period: str, formula: str, warn_msg: str
+    ) -> None:
+        if val is None:
+            if warn_msg:
+                warnings.append(warn_msg)
+            return
+        metrics[name] = MetricValue(
+            name=name,
+            value=round(val, 6),
+            unit=unit,
+            period=period,
+            provenance=Provenance(
+                source="computed",
+                identifier=f"computed:{latest.ticker}:{name}:{period}",
+                as_of_date=latest.period_end,
+                formula=formula,
+            ),
+        )
+
+    # Latest single-quarter anchor + QoQ / YoY growth
+    if latest.revenue is not None:
+        metrics["latest_quarter_revenue_usd"] = MetricValue(
+            name="latest_quarter_revenue_usd",
+            value=latest.revenue,
+            unit="USD",
+            period=latest_label,
+            provenance=Provenance(
+                source="computed" if latest.is_derived_q4 else "sec_xbrl",
+                identifier=f"CIK{latest.cik}:{latest.source_tags.get('revenue', 'Revenues')}:{latest_label}",
+                as_of_date=latest.period_end,
+                formula="FY - (Q1 + Q2 + Q3)" if latest.is_derived_q4 else None,
+            ),
+        )
+
+    if len(ordered) >= 2:
+        prev_q = ordered[-2]
+        if latest.revenue is not None and prev_q.revenue is not None and prev_q.revenue > 0.0:
+            qoq = ((latest.revenue - prev_q.revenue) / prev_q.revenue) * 100.0
+            add_metric(
+                "revenue_qoq_pct",
+                qoq,
+                "pct",
+                latest_label,
+                "((rev_q - rev_q_1) / rev_q_1) * 100",
+                "",
+            )
+        else:
+            warnings.append(f"Insufficient revenue history for {latest_label} QoQ growth.")
+
+    # Same quarter one fiscal year ago (e.g. FY2026Q3 vs FY2025Q3)
+    same_q_prior = next(
+        (
+            q
+            for q in ordered[:-1]
+            if q.fiscal_year == latest.fiscal_year - 1 and q.fiscal_quarter == latest.fiscal_quarter
+        ),
+        None,
+    )
+    if (
+        same_q_prior is not None
+        and latest.revenue is not None
+        and same_q_prior.revenue is not None
+        and same_q_prior.revenue > 0.0
+    ):
+        q_yoy = ((latest.revenue - same_q_prior.revenue) / same_q_prior.revenue) * 100.0
+        add_metric(
+            "quarterly_revenue_yoy_pct",
+            q_yoy,
+            "pct",
+            latest_label,
+            "((rev_q - rev_same_q_prior_year) / rev_same_q_prior_year) * 100",
+            "",
+        )
+
+    # Trailing Twelve Months (requires at least 4 quarters)
+    quarters_included: list[str] = []
+    if len(ordered) >= 4:
+        window = ordered[-4:]
+        quarters_included = [f"FY{q.fiscal_year}{q.fiscal_quarter}" for q in window]
+        ttm_period = f"TTM_{latest_label}"
+
+        ttm_rev = _sum_if_all_present([q.revenue for q in window])
+        ttm_gp = _sum_if_all_present([q.gross_profit for q in window])
+        ttm_opinc = _sum_if_all_present([q.operating_income for q in window])
+        ttm_ni = _sum_if_all_present([q.net_income for q in window])
+        ttm_fcf = _sum_if_all_present(
+            [
+                q.free_cash_flow
+                if q.free_cash_flow is not None
+                else (
+                    q.operating_cash_flow - abs(q.capex)
+                    if q.operating_cash_flow is not None and q.capex is not None
+                    else None
+                )
+                for q in window
+            ]
+        )
+
+        add_metric(
+            "ttm_revenue_usd",
+            ttm_rev,
+            "USD",
+            ttm_period,
+            "sum(last_4_quarters.revenue)",
+            "Missing revenue in one of the last 4 quarters; TTM revenue omitted.",
+        )
+        add_metric(
+            "ttm_net_income_usd",
+            ttm_ni,
+            "USD",
+            ttm_period,
+            "sum(last_4_quarters.net_income)",
+            "Missing net_income in one of the last 4 quarters; TTM net income omitted.",
+        )
+        add_metric(
+            "ttm_free_cash_flow_usd",
+            ttm_fcf,
+            "USD",
+            ttm_period,
+            "sum(last_4_quarters.free_cash_flow)",
+            "Missing FCF in one of the last 4 quarters; TTM FCF omitted.",
+        )
+
+        ttm_gm = _safe_div(ttm_gp, ttm_rev)
+        add_metric(
+            "ttm_gross_margin_pct",
+            None if ttm_gm is None else ttm_gm * 100.0,
+            "pct",
+            ttm_period,
+            "(ttm_gross_profit / ttm_revenue) * 100",
+            "",
+        )
+        ttm_om = _safe_div(ttm_opinc, ttm_rev)
+        add_metric(
+            "ttm_operating_margin_pct",
+            None if ttm_om is None else ttm_om * 100.0,
+            "pct",
+            ttm_period,
+            "(ttm_operating_income / ttm_revenue) * 100",
+            "",
+        )
+        ttm_nm = _safe_div(ttm_ni, ttm_rev)
+        add_metric(
+            "ttm_net_margin_pct",
+            None if ttm_nm is None else ttm_nm * 100.0,
+            "pct",
+            ttm_period,
+            "(ttm_net_income / ttm_revenue) * 100",
+            "",
+        )
+        ttm_fcfm = _safe_div(ttm_fcf, ttm_rev)
+        add_metric(
+            "ttm_fcf_margin_pct",
+            None if ttm_fcfm is None else ttm_fcfm * 100.0,
+            "pct",
+            ttm_period,
+            "(ttm_free_cash_flow / ttm_revenue) * 100",
+            "",
+        )
+    else:
+        warnings.append(
+            f"Only {len(ordered)} quarterly statement(s) available; need 4 quarters for TTM."
+        )
+
+    return TTMSummary(
+        ticker=latest.ticker,
+        as_of_date=latest.period_end,
+        quarters_included=quarters_included,
         metrics=metrics,
         warnings=warnings,
     )
