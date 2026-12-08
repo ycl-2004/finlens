@@ -7,9 +7,9 @@ This file is the single source of truth for how code is organized, typed, tested
 ```text
 src/finlens/
 ├── config.py          # Typed Pydantic Settings (env loading)
-├── domain/            # PURE PYTHON ONLY: schemas, ratios, DCF valuation, risk, safe_expr
+├── domain/            # PURE PYTHON ONLY: schemas, ratios, DCF valuation, risk, safe_expr, verifier, tickers
 ├── providers/         # External I/O adapters behind Protocols (SEC EDGAR, yfinance, FRED)
-├── storage/           # PostgreSQL + pgvector persistence (cache, filings, llmops)
+├── storage/           # PostgreSQL + pgvector persistence (filings, llmops)
 ├── rag/               # Hybrid pgvector + BM25 + RRF retrieval (Phase 2)
 ├── agents/            # LangGraph multi-agent orchestration + Verifier (Phase 2)
 ├── api/               # FastAPI REST + SSE routes (Phase 2)

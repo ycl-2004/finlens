@@ -20,6 +20,8 @@ async def run_verifier_node(
     plan = state["plan"]
     revision_count = state.get("revision_count", 0)
     enable_verifier = state.get("enable_verifier", True)
+    # After a failed revision the kept draft is final: verify it as the last attempt (verified or flagged)
+    verify_attempt = max_revisions if state.get("synthesis_failed") else revision_count
 
     numeric_claims = state.get("numeric_claims") or []
     citation_claims = state.get("citation_claims") or []
@@ -34,7 +36,7 @@ async def run_verifier_node(
             retrieved_chunks=retrieved_chunks,
             report_markdown=state.get("report_markdown", ""),
             executive_summary=state.get("executive_summary", ""),
-            revision_count=revision_count,
+            revision_count=verify_attempt,
             max_revisions=max_revisions,
             require_claims_when_evidence_present=True,
         )

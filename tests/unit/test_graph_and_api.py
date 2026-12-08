@@ -31,11 +31,15 @@ class _FakeSecProvider:
     async def resolve_company(self, ticker: str) -> CompanyIdentity:
         return CompanyIdentity(ticker=ticker.upper(), cik="0001045810", company_name="NVIDIA CORP")
 
-    async def fetch_annual_statements(
-        self, ticker: str, *, years: int = 5
-    ) -> tuple[CompanyIdentity, list[AnnualFinancialStatement]]:
+    async def fetch_all_statements(
+        self, ticker: str, *, years: int = 5, quarters: int = 8
+    ) -> tuple[
+        CompanyIdentity,
+        list[AnnualFinancialStatement],
+        list[QuarterlyFinancialStatement],
+    ]:
         identity = await self.resolve_company(ticker)
-        return identity, [
+        annual = [
             AnnualFinancialStatement(
                 ticker=identity.ticker,
                 cik=identity.cik,
@@ -57,22 +61,7 @@ class _FakeSecProvider:
                 source_tags={"revenue": "Revenues", "net_income": "NetIncomeLoss"},
             )
         ]
-
-    async def fetch_quarterly_statements(
-        self, ticker: str, *, quarters: int = 8
-    ) -> tuple[CompanyIdentity, list[QuarterlyFinancialStatement]]:
-        identity = await self.resolve_company(ticker)
-        return identity, []
-
-    async def fetch_all_statements(
-        self, ticker: str, *, years: int = 5, quarters: int = 8
-    ) -> tuple[
-        CompanyIdentity,
-        list[AnnualFinancialStatement],
-        list[QuarterlyFinancialStatement],
-    ]:
-        identity, anns = await self.fetch_annual_statements(ticker, years=years)
-        return identity, anns, []
+        return identity, annual, []
 
 
 class _FakeMarketProvider:
@@ -327,3 +316,72 @@ def test_fastapi_analyze_sse_stream_and_llmops_metrics() -> None:
     )
     assert dcf_resp.status_code == 200
     assert len(dcf_resp.json()["sensitivity_grid"]) == 25
+
+
+@pytest.mark.unit
+async def test_planner_canonicalizes_share_class_tickers() -> None:
+    from finlens.agents.nodes.planner import run_planner_node
+    from finlens.domain.schemas import AnalysisPlan
+
+    def responder(node_name: str, tier: ModelTier, user_prompt: str) -> str:
+        return json.dumps(
+            {
+                "mode": "peer_compare",
+                "tickers": ["brk.b", "BRK-B", "BF.B"],
+                "focus_questions": [],
+                "rag_queries": [],
+            }
+        )
+
+    out = await run_planner_node(
+        {"run_id": "r1", "query": "Compare BRK.B and BF.B"},
+        llm_client=ReplayLLMClient(responder),
+    )
+    plan = out["plan"]
+    assert isinstance(plan, AnalysisPlan)
+    assert plan.tickers == ["BRK-B", "BF-B"]
+
+
+@pytest.mark.unit
+async def test_failed_revision_keeps_previous_draft_and_flags_it() -> None:
+    def responder(node_name: str, tier: ModelTier, user_prompt: str) -> str:
+        if node_name == "planner":
+            return json.dumps(
+                {
+                    "mode": "single_stock",
+                    "tickers": ["NVDA"],
+                    "focus_questions": [],
+                    "rag_queries": ["TSMC supply chain export controls risk"],
+                }
+            )
+        if "VERIFIER REVISION FEEDBACK" in user_prompt:
+            raise RuntimeError("strong-tier timeout")
+        return json.dumps(
+            {
+                "executive_summary": "NVDA generated $137.02B in FY2025 revenue.",
+                "report_markdown": "## Summary\nRevenue was $137.02B.",
+                "numeric_claims": [
+                    {
+                        "claim_text": "Revenue $137.02B",
+                        "metric_name": "revenue_usd",
+                        "reported_value": 137.02,
+                        "unit": "USD_B",
+                        "source_metric_id": "NVDA:revenue_usd",
+                    }
+                ],
+                "citation_claims": [],
+            }
+        )
+
+    orch = FinLensOrchestrator(
+        llm_client=ReplayLLMClient(responder),
+        sec_provider=_FakeSecProvider(),
+        market_provider=_FakeMarketProvider(),
+        macro_provider=_FakeMacroProvider(),
+        retriever=_seeded_retriever(),
+    )
+    state = await orch.run(query="Analyze NVDA", tickers=["NVDA"], mode="single_stock")
+    report = state["final_report"]
+    assert report.verification.status == "flagged"
+    assert report.executive_summary == "NVDA generated $137.02B in FY2025 revenue."
+    assert any("strong-tier timeout" in e for e in state["errors"])

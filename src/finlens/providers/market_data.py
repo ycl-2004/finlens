@@ -71,7 +71,8 @@ class YFinanceMarketProvider:
         hist = tk.history(period=period, auto_adjust=False)
         return _dataframe_to_price_bars(hist)
 
-    def _fetch_snapshot_sync(self, ticker: str, period: str) -> MarketSnapshot:
+    def _fetch_snapshot_sync(self, ticker: str, period: str) -> tuple[MarketSnapshot, bool]:
+        """Return the snapshot and whether it is complete (price history and info both fetched)."""
         norm = ticker.upper()
         tk = yf.Ticker(norm)
         hist = tk.history(period=period, auto_adjust=False)
@@ -92,7 +93,7 @@ class YFinanceMarketProvider:
             or (bars[-1].close if bars else None)
         )
 
-        return MarketSnapshot(
+        snapshot = MarketSnapshot(
             ticker=norm,
             as_of_date=as_of,
             current_price=current_price,
@@ -103,6 +104,7 @@ class YFinanceMarketProvider:
             industry=info.get("industry") if isinstance(info.get("industry"), str) else None,
             bars=bars,
         )
+        return snapshot, bool(bars) and bool(info)
 
     async def fetch_price_bars(self, ticker: str, *, period: str = "1y") -> list[PriceBar]:
         """Fetch historical daily OHLCV bars asynchronously with concurrency lock & cache."""
@@ -119,7 +121,9 @@ class YFinanceMarketProvider:
             bars = await asyncio.wait_for(
                 asyncio.to_thread(self._fetch_bars_sync, ticker, period), timeout=20.0
             )
-            self._bars_cache[key] = (time.monotonic(), bars)
+            # An empty history is usually a transient Yahoo failure: serve it once, never cache it
+            if bars:
+                self._bars_cache[key] = (time.monotonic(), bars)
             return bars
 
     async def fetch_market_snapshot(self, ticker: str, *, period: str = "1y") -> MarketSnapshot:
@@ -134,11 +138,12 @@ class YFinanceMarketProvider:
             cached = self._snapshot_cache.get(key)
             if cached is not None and (time.monotonic() - cached[0]) <= self._cache_ttl:
                 return cached[1]
-            snap = await asyncio.wait_for(
+            snap, complete = await asyncio.wait_for(
                 asyncio.to_thread(self._fetch_snapshot_sync, ticker, period), timeout=20.0
             )
-            ts = time.monotonic()
-            self._snapshot_cache[key] = (ts, snap)
-            if snap.bars:
+            # A degraded snapshot (no history or failed info) is served once, never cached
+            if complete:
+                ts = time.monotonic()
+                self._snapshot_cache[key] = (ts, snap)
                 self._bars_cache[key] = (ts, snap.bars)
             return snap

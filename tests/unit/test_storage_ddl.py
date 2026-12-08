@@ -15,7 +15,7 @@ def test_build_schema_sql_contains_pgvector_hnsw_and_gin_indexes() -> None:
     assert "USING GIN (content_tsv)" in ddl
     assert "USING hnsw (embedding vector_cosine_ops)" in ddl
     assert "CREATE TABLE IF NOT EXISTS llm_call_logs" in ddl
-    assert "CREATE TABLE IF NOT EXISTS provider_cache" in ddl
+    assert "provider_cache" not in ddl
 
 
 @pytest.mark.unit

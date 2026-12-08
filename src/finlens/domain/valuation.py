@@ -274,9 +274,10 @@ def compute_valuation_multiples(
         ev is None
         and market_cap is not None
         and statement.cash_and_equivalents is not None
-        and (statement.total_debt is not None or statement.total_assets is not None)
+        and statement.total_debt is not None
     ):
-        ev = market_cap + (statement.total_debt or 0.0) - statement.cash_and_equivalents
+        # Unknown debt is never coerced to 0: an issuer with debt under an untracked tag would get an understated EV
+        ev = market_cap + statement.total_debt - statement.cash_and_equivalents
 
     if ev is not None:
         metrics["enterprise_value_usd"] = MetricValue(

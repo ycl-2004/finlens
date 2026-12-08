@@ -13,6 +13,7 @@ from finlens.config import get_settings
 from finlens.domain.ratios import compute_financial_ratios, compute_ttm_and_quarterly_metrics
 from finlens.domain.risk import compute_risk_metrics
 from finlens.domain.schemas import DCFInputs
+from finlens.domain.tickers import canonical_ticker
 from finlens.domain.valuation import compute_dcf_valuation, compute_valuation_multiples
 from finlens.providers.fred import FredMacroProvider
 from finlens.providers.market_data import YFinanceMarketProvider
@@ -37,6 +38,7 @@ def db_init() -> None:
 
 
 async def _run_snapshot(ticker: str, years: int) -> None:
+    ticker = canonical_ticker(ticker)
     settings = get_settings()
     sec = SecEdgarProvider(
         user_agent=settings.sec_user_agent,
@@ -98,7 +100,11 @@ async def _run_snapshot(ticker: str, years: int) -> None:
     # Optional illustrative DCF when positive FCF & diluted shares exist
     base_fcf = latest.free_cash_flow
     shares = latest.diluted_shares or snapshot.shares_outstanding
-    if base_fcf is not None and base_fcf > 0 and shares is not None and shares > 0:
+    if latest.total_debt is None or latest.cash_and_equivalents is None:
+        console.print(
+            "\n[yellow]Illustrative DCF skipped: total debt or cash is missing from the latest 10-K XBRL.[/yellow]"
+        )
+    elif base_fcf is not None and base_fcf > 0 and shares is not None and shares > 0:
         beta_val = risk.beta if risk.beta is not None else 1.1
         # Illustrative CAPM cost of equity proxy (rf + beta * 5.0% ERP) clamped to [7%, 15%]
         wacc = min(max(rf.rate + beta_val * 0.05, 0.07), 0.15)
@@ -110,8 +116,8 @@ async def _run_snapshot(ticker: str, years: int) -> None:
                 fcf_growth_rate=0.10,
                 wacc=round(wacc, 4),
                 terminal_growth_rate=0.025,
-                cash_and_equivalents=latest.cash_and_equivalents or 0.0,
-                total_debt=latest.total_debt or 0.0,
+                cash_and_equivalents=latest.cash_and_equivalents,
+                total_debt=latest.total_debt,
                 diluted_shares=shares,
                 current_price=snapshot.current_price,
             )
@@ -286,12 +292,22 @@ def run_eval(
     rebuild_dataset: bool = typer.Option(
         False, "--rebuild-dataset", help="Refetch live SEC/market data and regenerate dataset."
     ),
+    refresh_dataset: bool = typer.Option(
+        False,
+        "--refresh-dataset",
+        help="Offline: recompute expected values from the frozen snapshot (after a formula change).",
+    ),
 ) -> None:
     """Run the reproducible 100-question S&P 500 3-way ablation benchmark."""
     from pathlib import Path
     from typing import cast
 
-    from finlens.evals.build_dataset import build_live_dataset_and_snapshot
+    from finlens.evals.build_dataset import (
+        EVAL_DATASET_PATH,
+        EVAL_SNAPSHOT_PATH,
+        build_live_dataset_and_snapshot,
+        write_dataset_from_snapshot,
+    )
     from finlens.evals.run_eval import run_ablation_suite
     from finlens.evals.schemas import EvalMode
 
@@ -304,12 +320,27 @@ def run_eval(
         parsed_modes.append(cast(EvalMode, m))
 
     root = Path.cwd()
-    dataset_path = root / "evals" / "dataset" / "sp500_golden_100.jsonl"
-    snapshot_path = root / "data" / "eval_snapshot_15.json"
+    dataset_path = root / EVAL_DATASET_PATH
+    snapshot_path = root / EVAL_SNAPSHOT_PATH
     output_dir = root / "evals" / "results"
 
+    # Never rebuild implicitly: a rebuild needs the network and rewrites the committed golden dataset
+    missing = [p for p in (dataset_path, snapshot_path) if not p.exists()]
+    if missing and not rebuild_dataset:
+        console.print(
+            "[red]Missing frozen eval input(s): "
+            f"{', '.join(str(p.relative_to(root)) for p in missing)}. "
+            "Pass --rebuild-dataset to rebuild them from live SEC + market data "
+            "(this rewrites the golden dataset).[/red]"
+        )
+        raise typer.Exit(code=1)
+
+    if refresh_dataset and not rebuild_dataset:
+        write_dataset_from_snapshot(snapshot_path=snapshot_path, dataset_path=dataset_path)
+        console.print(f"[cyan]Recomputed expected values in {EVAL_DATASET_PATH}.[/cyan]")
+
     async def _exec() -> None:
-        if rebuild_dataset or not dataset_path.exists() or not snapshot_path.exists():
+        if rebuild_dataset:
             console.print(
                 "[cyan]Building 100-question S&P 500 dataset from live SEC + market data...[/cyan]"
             )

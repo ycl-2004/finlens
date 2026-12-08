@@ -6,10 +6,53 @@ import asyncio
 import time
 
 from finlens.agents.state import FinLensState
-from finlens.domain.schemas import NodeTraceEvent, RetrievedChunk
-from finlens.providers.sec_filings import SecFilingTextProvider
+from finlens.domain.schemas import FilingChunk, NodeTraceEvent, RetrievedChunk
+from finlens.providers.sec_filings import FilingForm, SecFilingTextProvider
 from finlens.rag.chunker import chunk_filing_document
 from finlens.rag.retriever import HybridFilingRetriever
+
+_FORMS: tuple[FilingForm, ...] = ("10-K", "10-Q", "8-K")
+_LIMIT_PER_FORM: dict[FilingForm, int] = {"10-K": 1, "10-Q": 1, "8-K": 1}
+
+# Excerpts the synthesizer sees; the verifier accepts citations only from this same set
+MAX_PROMPT_EXCERPTS = 10
+
+
+async def _ingest_if_stale(
+    ticker: str,
+    *,
+    retriever: HybridFilingRetriever,
+    filing_provider: SecFilingTextProvider,
+) -> None:
+    """Index the latest filings when none are indexed or SEC lists one newer than the newest indexed."""
+    latest_indexed = await asyncio.to_thread(retriever.latest_filing_date, ticker)
+    identity, metadata_list = await filing_provider.fetch_recent_filing_metadata(
+        ticker, forms=_FORMS, limit_per_form=_LIMIT_PER_FORM
+    )
+    if latest_indexed is not None and all(
+        m["filing_date"] <= latest_indexed for m in metadata_list
+    ):
+        return
+    docs = await filing_provider.fetch_filing_documents(identity, metadata_list)
+    chunks: list[FilingChunk] = []
+    for doc in docs:
+        # Cap per-form so 10-K never starves 10-Q / 8-K chunks
+        chunks.extend(chunk_filing_document(doc, max_chunks_per_section=5)[:25])
+    if chunks:
+        # Superseded filings of the same form are replaced, not left competing in retrieval
+        await asyncio.to_thread(retriever.index_chunks, chunks, replace_existing=True)
+
+
+def _round_robin(per_ticker: list[list[RetrievedChunk]], limit: int) -> list[RetrievedChunk]:
+    """Interleave tickers by rank so every ticker gets excerpts inside the prompt budget."""
+    out: list[RetrievedChunk] = []
+    for rank in range(max((len(hits) for hits in per_ticker), default=0)):
+        for hits in per_ticker:
+            if rank < len(hits):
+                out.append(hits[rank])
+                if len(out) == limit:
+                    return out
+    return out
 
 
 async def run_filing_rag_node(
@@ -27,30 +70,18 @@ async def run_filing_rag_node(
         "Item 1A key risk factors competition supply chain",
     ]
 
-    collected: list[RetrievedChunk] = []
+    per_ticker: list[list[RetrievedChunk]] = []
     seen_ids: set[str] = set()
     errors: list[str] = []
 
     for ticker in plan.tickers:
-        # Use non-caching has_chunks() check to avoid 300s empty-result cache poisoning
-        already_indexed = await asyncio.to_thread(retriever.has_chunks, ticker)
-        if not already_indexed and filing_provider is not None:
+        if filing_provider is not None:
             try:
-                _, docs = await filing_provider.fetch_recent_filings(
-                    ticker,
-                    forms=("10-K", "10-Q", "8-K"),
-                    limit_per_form={"10-K": 1, "10-Q": 1, "8-K": 1},
-                )
-                chunks = []
-                for doc in docs:
-                    doc_chunks = chunk_filing_document(doc, max_chunks_per_section=5)
-                    # Cap per-form so 10-K never starves 10-Q / 8-K chunks
-                    chunks.extend(doc_chunks[:25])
-                if chunks:
-                    await asyncio.to_thread(retriever.index_chunks, chunks)
+                await _ingest_if_stale(ticker, retriever=retriever, filing_provider=filing_provider)
             except Exception as exc:
                 errors.append(f"filing_ingest({ticker}): {exc}")
 
+        ticker_hits: list[RetrievedChunk] = []
         for q in queries:
             try:
                 hits = await asyncio.to_thread(
@@ -59,9 +90,12 @@ async def run_filing_rag_node(
                 for hit in hits:
                     if hit.chunk.chunk_id not in seen_ids:
                         seen_ids.add(hit.chunk.chunk_id)
-                        collected.append(hit)
+                        ticker_hits.append(hit)
             except Exception as exc:
                 errors.append(f"filing_rag({ticker}): {exc}")
+        per_ticker.append(ticker_hits)
+
+    collected = _round_robin(per_ticker, MAX_PROMPT_EXCERPTS)
 
     latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
     return {

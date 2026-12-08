@@ -92,18 +92,6 @@ class FrozenSnapshotProviders:
     async def resolve_company(self, ticker: str) -> CompanyIdentity:
         return self._identities[ticker.upper()]
 
-    async def fetch_annual_statements(
-        self, ticker: str, *, years: int = 5
-    ) -> tuple[CompanyIdentity, list[AnnualFinancialStatement]]:
-        tk = ticker.upper()
-        return self._identities[tk], self._annuals.get(tk, [])[-years:]
-
-    async def fetch_quarterly_statements(
-        self, ticker: str, *, quarters: int = 8
-    ) -> tuple[CompanyIdentity, list[QuarterlyFinancialStatement]]:
-        tk = ticker.upper()
-        return self._identities[tk], self._quarters.get(tk, [])[-quarters:]
-
     async def fetch_all_statements(
         self, ticker: str, *, years: int = 5, quarters: int = 8
     ) -> tuple[

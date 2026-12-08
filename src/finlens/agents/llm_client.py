@@ -75,16 +75,6 @@ class LLMClient(Protocol):
         response_model: type[T],
     ) -> T: ...
 
-    async def complete_text(
-        self,
-        *,
-        run_id: str,
-        node_name: str,
-        tier: ModelTier,
-        system_prompt: str,
-        user_prompt: str,
-    ) -> str: ...
-
 
 class OpenAICompatLLMClient:
     """Async OpenAI-compatible client supporting DeepSeek V4.1 thinking controls and LLMOps logging."""
@@ -134,7 +124,6 @@ class OpenAICompatLLMClient:
         tier: ModelTier,
         system_prompt: str,
         user_prompt: str,
-        json_mode: bool,
         force_disable_thinking: bool = False,
     ) -> str:
         model, effort = self._resolve_model_and_effort(tier)
@@ -161,12 +150,10 @@ class OpenAICompatLLMClient:
                 kwargs["reasoning_effort"] = effort
             else:
                 kwargs["temperature"] = 0.1
-                if json_mode:
-                    kwargs["response_format"] = {"type": "json_object"}
+                kwargs["response_format"] = {"type": "json_object"}
         else:
             kwargs["temperature"] = 0.1
-            if json_mode:
-                kwargs["response_format"] = {"type": "json_object"}
+            kwargs["response_format"] = {"type": "json_object"}
 
         t0 = time.perf_counter()
         try:
@@ -212,24 +199,6 @@ class OpenAICompatLLMClient:
             )
             raise
 
-    async def complete_text(
-        self,
-        *,
-        run_id: str,
-        node_name: str,
-        tier: ModelTier,
-        system_prompt: str,
-        user_prompt: str,
-    ) -> str:
-        return await self._invoke(
-            run_id=run_id,
-            node_name=node_name,
-            tier=tier,
-            system_prompt=system_prompt,
-            user_prompt=user_prompt,
-            json_mode=False,
-        )
-
     async def complete_json(
         self,
         *,
@@ -253,7 +222,6 @@ class OpenAICompatLLMClient:
             tier=tier,
             system_prompt=augmented_system,
             user_prompt=user_prompt,
-            json_mode=True,
         )
         cleaned = extract_json_object(raw)
         try:
@@ -266,7 +234,6 @@ class OpenAICompatLLMClient:
                 tier="fast",
                 system_prompt=augmented_system,
                 user_prompt=user_prompt,
-                json_mode=True,
                 force_disable_thinking=True,
             )
             return response_model.model_validate_json(extract_json_object(retry_raw))
@@ -305,18 +272,6 @@ class ReplayLLMClient:
                 created_at=datetime.now(UTC),
             )
         )
-
-    async def complete_text(
-        self,
-        *,
-        run_id: str,
-        node_name: str,
-        tier: ModelTier,
-        system_prompt: str,
-        user_prompt: str,
-    ) -> str:
-        self._log(run_id, node_name, tier)
-        return self._responder(node_name, tier, user_prompt)
 
     async def complete_json(
         self,

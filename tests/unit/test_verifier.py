@@ -139,6 +139,17 @@ def test_verifier_catches_5pct_hallucination_and_fabricated_citation_then_flags(
 
 
 @pytest.mark.unit
+def test_prose_figure_keeps_decimals_after_thousands_separator() -> None:
+    from finlens.domain.verifier import _extract_prose_financial_figures
+
+    figures = _extract_prose_financial_figures("revenue of $1,234.5 million and $2,150.75 cash")
+    assert figures == [
+        ("$1,234.5 million", 1_234_500_000.0, "USD"),
+        ("$2,150.75", 2150.75, "USD"),
+    ]
+
+
+@pytest.mark.unit
 def test_adversarial_verifier_40_cases_100pct_catch() -> None:
     from finlens.evals.adversarial_verifier import run_adversarial_verifier_benchmark
 

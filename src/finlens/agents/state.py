@@ -73,6 +73,8 @@ class FinLensState(TypedDict, total=False):
 
     # Verifier & loop control
     revision_count: int
+    # Set when a revision attempt failed: the previous draft is kept and finalized, never re-revised
+    synthesis_failed: bool
     verification: VerificationResult
     final_report: EquityResearchReport
 

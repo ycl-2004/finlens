@@ -19,14 +19,6 @@ class FinancialDataProvider(Protocol):
 
     async def resolve_company(self, ticker: str) -> CompanyIdentity: ...
 
-    async def fetch_annual_statements(
-        self, ticker: str, *, years: int = 5
-    ) -> tuple[CompanyIdentity, list[AnnualFinancialStatement]]: ...
-
-    async def fetch_quarterly_statements(
-        self, ticker: str, *, quarters: int = 8
-    ) -> tuple[CompanyIdentity, list[QuarterlyFinancialStatement]]: ...
-
     async def fetch_all_statements(
         self, ticker: str, *, years: int = 5, quarters: int = 8
     ) -> tuple[

@@ -115,6 +115,11 @@ async def _analyze_one_ticker_fundamentals(
         is_financial = (snapshot.sector or "").lower() in {"financial services", "financials"}
         if is_financial:
             notes.append("FCFF DCF skipped for Financial Services issuer (use P/E, P/B, ROE).")
+        elif latest.total_debt is None or latest.cash_and_equivalents is None:
+            # Unknown debt/cash is never coerced to 0: it would silently overstate the implied price
+            notes.append(
+                "FCFF DCF skipped because total debt or cash is missing from the latest 10-K XBRL."
+            )
         elif base_fcf is not None and base_fcf > 0.0 and shares is not None and shares > 0.0:
             # CAPM WACC using Blume-adjusted beta from live SPY alignment when bars available
             blume_beta = 1.1
@@ -149,8 +154,8 @@ async def _analyze_one_ticker_fundamentals(
                     fcf_growth_rate=fcf_growth,
                     wacc=wacc,
                     terminal_growth_rate=0.025,
-                    cash_and_equivalents=latest.cash_and_equivalents or 0.0,
-                    total_debt=latest.total_debt or 0.0,
+                    cash_and_equivalents=latest.cash_and_equivalents,
+                    total_debt=latest.total_debt,
                     diluted_shares=shares,
                     current_price=snapshot.current_price,
                 )

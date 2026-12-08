@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import json
+from datetime import date
 from pathlib import Path
 
 import httpx
 import pytest
 
+from finlens.domain.schemas import AnnualFinancialStatement
 from finlens.providers.fred import FredMacroProvider
 from finlens.providers.sec_edgar import (
     SecEdgarProvider,
+    _fiscal_period_anchor,
+    _infer_fiscal_year_and_quarter,
     parse_companyfacts_to_annual_statements,
     parse_companyfacts_to_quarterly_statements,
 )
@@ -74,6 +78,31 @@ def test_sec_quarterly_parser_rejects_ytd_deaccumulates_cf_and_derives_q4() -> N
 
 
 @pytest.mark.unit
+def test_quarters_of_52_53_week_year_ending_early_january_keep_annual_fiscal_year() -> None:
+    # FY2025 of a Saturday-nearest-Dec-31 filer ends 2026-01-03 and is labelled FY2025
+    annual = AnnualFinancialStatement(
+        ticker="SNA",
+        cik="0000091440",
+        fiscal_year=2025,
+        period_end=date(2026, 1, 3),
+        filed_date=date(2026, 2, 12),
+    )
+    fy_end_month = _fiscal_period_anchor(annual.period_end)[1]
+    annual_by_end = {annual.period_end: annual}
+
+    def infer(d: date) -> tuple[int, str]:
+        return _infer_fiscal_year_and_quarter(
+            d, fy_end_month=fy_end_month, annual_by_end=annual_by_end
+        )
+
+    assert infer(date(2025, 3, 29)) == (2025, "Q1")
+    assert infer(date(2025, 6, 28)) == (2025, "Q2")
+    assert infer(date(2025, 9, 27)) == (2025, "Q3")
+    assert infer(date(2026, 1, 3)) == (2025, "Q4")
+    assert infer(date(2026, 4, 4)) == (2026, "Q1")
+
+
+@pytest.mark.unit
 async def test_sec_resolve_company_with_mock_transport() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         assert "FinLens" in request.headers.get("User-Agent", "")
@@ -118,3 +147,45 @@ async def test_fred_provider_returns_live_value_and_clean_fallback() -> None:
         assert quote.is_fallback is False
         assert quote.rate == pytest.approx(0.0447)
         assert quote.as_of_date.isoformat() == "2025-02-14"
+
+
+@pytest.mark.unit
+async def test_market_provider_never_caches_degraded_yfinance_results() -> None:
+    from finlens.domain.schemas import MarketSnapshot, PriceBar
+    from finlens.providers.market_data import YFinanceMarketProvider
+
+    bar = PriceBar(
+        trade_date=date(2026, 1, 2),
+        open=1.0,
+        high=1.0,
+        low=1.0,
+        close=1.0,
+        adj_close=1.0,
+        volume=1,
+    )
+
+    class _Flaky(YFinanceMarketProvider):
+        def __init__(self) -> None:
+            super().__init__()
+            self.bar_calls = 0
+            self.snap_calls = 0
+
+        def _fetch_bars_sync(self, ticker: str, period: str) -> list[PriceBar]:
+            self.bar_calls += 1
+            return [] if self.bar_calls == 1 else [bar]
+
+        def _fetch_snapshot_sync(self, ticker: str, period: str) -> tuple[MarketSnapshot, bool]:
+            self.snap_calls += 1
+            snap = MarketSnapshot(ticker="SPY", as_of_date=date(2026, 1, 2), bars=[bar])
+            return snap, self.snap_calls > 1
+
+    provider = _Flaky()
+    assert await provider.fetch_price_bars("SPY") == []
+    assert await provider.fetch_price_bars("SPY") == [bar]
+    assert await provider.fetch_price_bars("SPY") == [bar]
+    assert provider.bar_calls == 2
+
+    await provider.fetch_market_snapshot("SPY")
+    await provider.fetch_market_snapshot("SPY")
+    await provider.fetch_market_snapshot("SPY")
+    assert provider.snap_calls == 2

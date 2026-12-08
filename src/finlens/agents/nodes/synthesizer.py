@@ -43,9 +43,10 @@ def _format_metrics_ledger(state: FinLensState) -> str:
 
 
 def _format_filing_excerpts(state: FinLensState) -> str:
+    # filing_rag already caps and balances these across tickers; the verifier checks the same set
     chunks = state.get("retrieved_chunks") or []
     blocks: list[str] = []
-    for hit in chunks[:10]:
+    for hit in chunks:
         c = hit.chunk
         snippet = c.content[:900].replace("\n", " ")
         blocks.append(
@@ -81,14 +82,32 @@ async def run_synthesizer_node(
             f"{prev_verification.revision_feedback}"
         )
 
-    draft = await llm_client.complete_json(
-        run_id=state["run_id"],
-        node_name="synthesizer",
-        tier="strong",
-        system_prompt=SYNTHESIZER_SYSTEM_PROMPT,
-        user_prompt="\n".join(prompt_parts),
-        response_model=_DraftMemoPayload,
-    )
+    try:
+        draft = await llm_client.complete_json(
+            run_id=state["run_id"],
+            node_name="synthesizer",
+            tier="strong",
+            system_prompt=SYNTHESIZER_SYSTEM_PROMPT,
+            user_prompt="\n".join(prompt_parts),
+            response_model=_DraftMemoPayload,
+        )
+    except Exception as exc:
+        if revision_count == 0:
+            raise
+        # A failed revision must not discard the existing draft: keep it for the verifier to finalize
+        return {
+            "synthesis_failed": True,
+            "errors": [f"synthesizer(attempt {revision_count + 1}): {exc}"],
+            "trace_events": [
+                NodeTraceEvent(
+                    node="synthesizer",
+                    status="error",
+                    latency_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+                    summary=f"Revision attempt {revision_count + 1} failed; keeping previous draft",
+                    details={"attempt": revision_count + 1, "error": str(exc)},
+                )
+            ],
+        }
 
     latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
     return {

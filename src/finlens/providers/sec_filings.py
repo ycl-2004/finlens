@@ -137,15 +137,14 @@ class SecFilingTextProvider:
             resp.raise_for_status()
             return resp
 
-    async def fetch_recent_filings(
+    async def fetch_recent_filing_metadata(
         self,
         ticker: str,
         *,
         forms: tuple[FilingForm, ...] = ("10-K", "10-Q", "8-K"),
         limit_per_form: dict[FilingForm, int] | None = None,
-        max_chars_per_doc: int = 350_000,
-    ) -> tuple[CompanyIdentity, list[FilingDocument]]:
-        """Download and clean recent 10-K/10-Q/8-K filings for a US equity ticker."""
+    ) -> tuple[CompanyIdentity, list[dict[str, Any]]]:
+        """Resolve the issuer and list its newest filing pointers (one request, no documents)."""
         identity = await self._sec_provider.resolve_company(ticker)
         sub_resp = await self._get(SEC_SUBMISSIONS_URL.format(cik=identity.cik))
         metadata_list = extract_recent_filing_metadata(
@@ -153,7 +152,16 @@ class SecFilingTextProvider:
             forms=forms,
             limit_per_form=limit_per_form,
         )
+        return identity, metadata_list
 
+    async def fetch_filing_documents(
+        self,
+        identity: CompanyIdentity,
+        metadata_list: list[dict[str, Any]],
+        *,
+        max_chars_per_doc: int = 350_000,
+    ) -> list[FilingDocument]:
+        """Download and clean the primary documents behind already-listed filing pointers."""
         cik_int = str(int(identity.cik))
         docs: list[FilingDocument] = []
         for meta in metadata_list:
@@ -186,5 +194,21 @@ class SecFilingTextProvider:
                     text=cleaned,
                 )
             )
+        return docs
 
+    async def fetch_recent_filings(
+        self,
+        ticker: str,
+        *,
+        forms: tuple[FilingForm, ...] = ("10-K", "10-Q", "8-K"),
+        limit_per_form: dict[FilingForm, int] | None = None,
+        max_chars_per_doc: int = 350_000,
+    ) -> tuple[CompanyIdentity, list[FilingDocument]]:
+        """Download and clean recent 10-K/10-Q/8-K filings for a US equity ticker."""
+        identity, metadata_list = await self.fetch_recent_filing_metadata(
+            ticker, forms=forms, limit_per_form=limit_per_form
+        )
+        docs = await self.fetch_filing_documents(
+            identity, metadata_list, max_chars_per_doc=max_chars_per_doc
+        )
         return identity, docs

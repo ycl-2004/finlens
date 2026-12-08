@@ -27,8 +27,14 @@ class FilingRepository:
         self,
         chunks: Sequence[FilingChunk],
         embeddings: Sequence[Sequence[float]] | None = None,
+        *,
+        replace_existing: bool = False,
     ) -> int:
-        """Upsert filing chunks (with optional embeddings) into `filing_chunks`."""
+        """Upsert filing chunks (with optional embeddings) into `filing_chunks`.
+
+        With `replace_existing`, rows of every (ticker, filing_type) in the batch are deleted in
+        the same transaction first, so a superseded filing stops competing in retrieval.
+        """
         if not chunks:
             return 0
         if embeddings is not None and len(embeddings) != len(chunks):
@@ -47,6 +53,12 @@ class FilingRepository:
         """
         with self._db.connection() as conn:
             with conn.cursor() as cur:
+                if replace_existing:
+                    for tk, form in sorted({(c.ticker.upper(), c.filing_type) for c in chunks}):
+                        cur.execute(
+                            "DELETE FROM filing_chunks WHERE ticker = %s AND filing_type = %s",
+                            (tk, form),
+                        )
                 for idx, chunk in enumerate(chunks):
                     vec_str = _format_pgvector(embeddings[idx]) if embeddings is not None else None
                     cur.execute(
@@ -67,18 +79,16 @@ class FilingRepository:
             conn.commit()
         return len(chunks)
 
-    def count_chunks(self, ticker: str | None = None) -> int:
-        """Count stored filing chunks globally or for a specific ticker."""
+    def latest_filing_date(self, ticker: str) -> date | None:
+        """Newest stored filing date for a ticker, or None when nothing is indexed."""
         with self._db.connection() as conn, conn.cursor() as cur:
-            if ticker:
-                cur.execute(
-                    "SELECT COUNT(*) AS cnt FROM filing_chunks WHERE ticker = %s",
-                    (ticker.upper(),),
-                )
-            else:
-                cur.execute("SELECT COUNT(*) AS cnt FROM filing_chunks")
+            cur.execute(
+                "SELECT MAX(filing_date) AS latest FROM filing_chunks WHERE ticker = %s",
+                (ticker.upper(),),
+            )
             row = cur.fetchone()
-            return int(row["cnt"]) if row and isinstance(row["cnt"], int) else 0
+            latest = row["latest"] if row else None
+            return latest if isinstance(latest, date) else None
 
     @staticmethod
     def _row_to_chunk(row: dict[str, object]) -> FilingChunk:
@@ -108,7 +118,12 @@ class FilingRepository:
         filing_types: Sequence[str] | None = None,
         top_k: int = 15,
     ) -> list[FilingChunk]:
-        """Run pgvector HNSW cosine-distance search over stored SEC filing chunks."""
+        """Run pgvector cosine-distance search over stored SEC filing chunks.
+
+        Filtered searches rank an exact scan of the matching rows. Without HNSW iterative scans
+        (pgvector < 0.8, or hnsw.iterative_scan=off) the global index only post-filters its
+        ~ef_search nearest neighbours, which starves one ticker once many share the index.
+        """
         vec_str = _format_pgvector(query_embedding)
         clauses = ["embedding IS NOT NULL"]
         params: list[object] = []
@@ -121,14 +136,25 @@ class FilingRepository:
         where_sql = " AND ".join(clauses)
         params.extend([vec_str, top_k])
 
-        sql = f"""
-        SELECT chunk_id, ticker, cik, filing_type, filing_date, section,
-               chunk_index, content, token_count
-        FROM filing_chunks
-        WHERE {where_sql}
-        ORDER BY embedding <=> %s::vector
-        LIMIT %s
-        """
+        columns = "chunk_id, ticker, cik, filing_type, filing_date, section, chunk_index, content, token_count"
+        if ticker or filing_types:
+            sql = f"""
+            WITH candidates AS MATERIALIZED (
+                SELECT {columns}, embedding FROM filing_chunks WHERE {where_sql}
+            )
+            SELECT {columns}
+            FROM candidates
+            ORDER BY embedding <=> %s::vector
+            LIMIT %s
+            """
+        else:
+            sql = f"""
+            SELECT {columns}
+            FROM filing_chunks
+            WHERE {where_sql}
+            ORDER BY embedding <=> %s::vector
+            LIMIT %s
+            """
         with self._db.connection() as conn, conn.cursor() as cur:
             cur.execute(sql, tuple(params))
             rows = cur.fetchall()

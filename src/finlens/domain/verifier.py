@@ -26,7 +26,7 @@ _INLINE_CHUNK_RE = re.compile(r"\[([A-Z0-9.\-]+:(?:10-K|10-Q|8-K|FAKE):[^\]]+)\]
 
 # Financial figures in prose: dollar amounts ($215.94B, $120.0M, $68.85), percentages (71.07%), multiples (26.32x)
 _PROSE_FIN_NUM_RE = re.compile(
-    r"(?P<sign>-?)(?P<dollar>\$)(?P<dnum>\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)\s*(?P<dsuf>trillion|billion|million|[TBMK])?\b"
+    r"(?P<sign>-?)(?P<dollar>\$)(?P<dnum>\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)\s*(?P<dsuf>trillion|billion|million|[TBMK])?\b"
     r"|(?P<psign>-?)(?P<pnum>\d+(?:\.\d+)?)%"
     r"|(?P<xnum>\d+(?:\.\d+)?)x\b",
     re.IGNORECASE,

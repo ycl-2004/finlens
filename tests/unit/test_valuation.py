@@ -93,3 +93,30 @@ def test_valuation_multiples() -> None:
     assert multiples["p_fcf_ratio"].value == pytest.approx(28.57, abs=0.01)
     # EV = 1,000,000 + 10,000 - 20,000 = 990,000; EBITDA = 50,000 + 10,000 = 60,000 -> 16.5x
     assert multiples["ev_ebitda"].value == pytest.approx(16.5)
+
+
+@pytest.mark.unit
+def test_enterprise_value_omitted_when_debt_unknown() -> None:
+    stmt = AnnualFinancialStatement(
+        ticker="ACME",
+        cik="0000000001",
+        fiscal_year=2025,
+        period_end=date(2025, 12, 31),
+        filed_date=date(2026, 2, 20),
+        revenue=100_000.0,
+        operating_income=50_000.0,
+        free_cash_flow=35_000.0,
+        depreciation_and_amortization=10_000.0,
+        cash_and_equivalents=20_000.0,
+        total_assets=500_000.0,
+        total_debt=None,
+    )
+    market = MarketSnapshot(
+        ticker="ACME",
+        as_of_date=date(2026, 3, 1),
+        current_price=100.0,
+        market_cap=1_000_000.0,
+    )
+    multiples = compute_valuation_multiples(stmt, market)
+    for key in ("enterprise_value_usd", "ev_ebitda", "ev_sales", "ev_fcf"):
+        assert key not in multiples

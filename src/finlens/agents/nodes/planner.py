@@ -9,6 +9,7 @@ from typing import Literal, cast
 from finlens.agents.llm_client import LLMClient
 from finlens.agents.state import FinLensState
 from finlens.domain.schemas import AnalysisPlan, NodeTraceEvent
+from finlens.domain.tickers import canonical_ticker
 
 _TICKER_RE = re.compile(r"\b([A-Z]{1,5}(?:\.[A-Z])?)\b")
 _STOPWORDS = {
@@ -131,6 +132,11 @@ async def run_planner_node(
             )
     except Exception:
         plan = _fallback_plan(query, req_tickers, req_mode)
+
+    # One ticker form for SEC, yfinance, and the RAG index key (BRK.B -> BRK-B)
+    plan = plan.model_copy(
+        update={"tickers": list(dict.fromkeys(canonical_ticker(t) for t in plan.tickers))}
+    )
 
     latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
     return {

@@ -47,6 +47,10 @@ DEFAULT_EVAL_TICKERS: tuple[str, ...] = (
     "CRM",
 )
 
+# Committed eval inputs, relative to the repository root
+EVAL_DATASET_PATH = Path("evals/dataset/sp500_golden_100.jsonl")
+EVAL_SNAPSHOT_PATH = Path("evals/dataset/eval_snapshot_15.json")
+
 PEER_PAIRS: tuple[tuple[str, str], ...] = (
     ("NVDA", "AMD"),
     ("AAPL", "MSFT"),
@@ -288,6 +292,62 @@ def generate_100_questions_from_snapshots(
     return questions
 
 
+def compute_snapshot_metrics(snapshot: dict[str, Any]) -> dict[str, MetricValue]:
+    """Recompute every deterministic metric the golden dataset expects from a frozen snapshot."""
+    rf = RiskFreeRateQuote.model_validate(snapshot["risk_free_rate"])
+    spy_bars = [PriceBar.model_validate(b) for b in snapshot["spy_bars"]]
+    all_metrics: dict[str, MetricValue] = {}
+    for tk in snapshot["identities"]:
+        annuals = [AnnualFinancialStatement.model_validate(s) for s in snapshot["annuals"][tk]]
+        quarters = [QuarterlyFinancialStatement.model_validate(s) for s in snapshot["quarters"][tk]]
+        snap = MarketSnapshot.model_validate(snapshot["market_snapshots"][tk])
+        if annuals:
+            ratios = compute_financial_ratios(annuals)
+            multiples = compute_valuation_multiples(annuals[-1], snap)
+            for k, mv in {**ratios.metrics, **multiples}.items():
+                all_metrics[f"{tk}:{k}"] = mv
+        if quarters:
+            ttm = compute_ttm_and_quarterly_metrics(quarters)
+            for k, mv in ttm.metrics.items():
+                all_metrics[f"{tk}:{k}"] = mv
+        if len(snap.bars) >= 3:
+            risk = compute_risk_metrics(
+                ticker=tk,
+                bars=snap.bars,
+                benchmark_bars=spy_bars,
+                risk_free_rate=rf.rate,
+            )
+            for k, mv in risk.metrics.items():
+                all_metrics[f"{tk}:{k}"] = mv
+    return all_metrics
+
+
+def questions_from_snapshot(snapshot: dict[str, Any]) -> list[EvalQuestion]:
+    """Deterministically derive the 100 golden questions (with expected values) from a snapshot."""
+    return generate_100_questions_from_snapshots(
+        identities={
+            k: CompanyIdentity.model_validate(v) for k, v in snapshot["identities"].items()
+        },
+        all_metrics=compute_snapshot_metrics(snapshot),
+        chunks_by_ticker={
+            k: [FilingChunk.model_validate(c) for c in v]
+            for k, v in snapshot["filing_chunks"].items()
+        },
+        snapshot_date=date.fromisoformat(snapshot["snapshot_date"]),
+    )
+
+
+def write_dataset_from_snapshot(*, snapshot_path: Path, dataset_path: Path) -> list[EvalQuestion]:
+    """Offline: rewrite the golden dataset from the frozen snapshot with the current engine."""
+    snapshot = json.loads(snapshot_path.read_text(encoding="utf-8"))
+    questions = questions_from_snapshot(snapshot)
+    dataset_path.parent.mkdir(parents=True, exist_ok=True)
+    with dataset_path.open("w", encoding="utf-8") as f:
+        for q in questions:
+            f.write(q.model_dump_json() + "\n")
+    return questions
+
+
 async def build_live_dataset_and_snapshot(
     *,
     dataset_path: Path,
@@ -316,7 +376,6 @@ async def build_live_dataset_and_snapshot(
     quarters_map: dict[str, list[QuarterlyFinancialStatement]] = {}
     snapshots_map: dict[str, MarketSnapshot] = {}
     chunks_map: dict[str, list[FilingChunk]] = {}
-    all_metrics: dict[str, MetricValue] = {}
 
     for tk in tickers:
         identity, annuals, quarters = await sec.fetch_all_statements(tk, years=5, quarters=8)
@@ -329,48 +388,15 @@ async def build_live_dataset_and_snapshot(
         chunks: list[FilingChunk] = []
         for doc in docs:
             chunks.extend(chunk_filing_document(doc, max_chunks_per_section=5))
-        chunks = chunks[:30]
 
         identities[tk] = identity
         annuals_map[tk] = annuals
         quarters_map[tk] = quarters
         snapshots_map[tk] = snap
-        chunks_map[tk] = chunks
-
-        if annuals:
-            ratios = compute_financial_ratios(annuals)
-            multiples = compute_valuation_multiples(annuals[-1], snap)
-            for k, mv in {**ratios.metrics, **multiples}.items():
-                all_metrics[f"{tk}:{k}"] = mv
-        if quarters:
-            ttm = compute_ttm_and_quarterly_metrics(quarters)
-            for k, mv in ttm.metrics.items():
-                all_metrics[f"{tk}:{k}"] = mv
-        if len(snap.bars) >= 3:
-            risk = compute_risk_metrics(
-                ticker=tk,
-                bars=snap.bars,
-                benchmark_bars=spy_bars,
-                risk_free_rate=rf.rate,
-            )
-            for k, mv in risk.metrics.items():
-                all_metrics[f"{tk}:{k}"] = mv
-
-    today = date.today()
-    questions = generate_100_questions_from_snapshots(
-        identities=identities,
-        all_metrics=all_metrics,
-        chunks_by_ticker=chunks_map,
-        snapshot_date=today,
-    )
-
-    dataset_path.parent.mkdir(parents=True, exist_ok=True)
-    with dataset_path.open("w", encoding="utf-8") as f:
-        for q in questions:
-            f.write(q.model_dump_json() + "\n")
+        chunks_map[tk] = chunks[:30]
 
     frozen_snapshot: dict[str, Any] = {
-        "snapshot_date": today.isoformat(),
+        "snapshot_date": date.today().isoformat(),
         "risk_free_rate": rf.model_dump(mode="json"),
         "spy_bars": [b.model_dump(mode="json") for b in spy_bars],
         "identities": {k: v.model_dump(mode="json") for k, v in identities.items()},
@@ -381,6 +407,7 @@ async def build_live_dataset_and_snapshot(
     }
     snapshot_path.parent.mkdir(parents=True, exist_ok=True)
     snapshot_path.write_text(json.dumps(frozen_snapshot, ensure_ascii=False), encoding="utf-8")
+    questions = write_dataset_from_snapshot(snapshot_path=snapshot_path, dataset_path=dataset_path)
     return questions, frozen_snapshot
 
 
@@ -388,8 +415,8 @@ if __name__ == "__main__":
     root = Path(__file__).resolve().parents[3]
     qs, _ = asyncio.run(
         build_live_dataset_and_snapshot(
-            dataset_path=root / "evals" / "dataset" / "sp500_golden_100.jsonl",
-            snapshot_path=root / "data" / "eval_snapshot_15.json",
+            dataset_path=root / EVAL_DATASET_PATH,
+            snapshot_path=root / EVAL_SNAPSHOT_PATH,
         )
     )
     print(f"Generated {len(qs)} grounded S&P 500 eval questions.")

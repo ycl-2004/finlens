@@ -287,3 +287,38 @@ async def test_run_ablation_suite_offline_end_to_end(tmp_path: Path) -> None:
     assert report.summaries[1].numerical_accuracy_pct == 100.0
     assert (out_dir / "latest_ablation.md").exists()
     assert (out_dir / "latest_ablation.json").exists()
+
+
+@pytest.mark.unit
+def test_eval_cli_refuses_to_rebuild_missing_snapshot_implicitly(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from typer.testing import CliRunner
+
+    import finlens.evals.build_dataset as build_dataset
+    from finlens.cli.main import app
+
+    async def _must_not_rebuild(**_: object) -> None:
+        raise AssertionError("eval must not rebuild the golden dataset without --rebuild-dataset")
+
+    monkeypatch.setattr(build_dataset, "build_live_dataset_and_snapshot", _must_not_rebuild)
+    monkeypatch.chdir(tmp_path)
+    result = CliRunner().invoke(app, ["eval", "--limit", "1"])
+    assert result.exit_code == 1
+    assert "--rebuild-dataset" in result.output
+
+
+@pytest.mark.unit
+def test_golden_dataset_matches_engine_on_frozen_snapshot() -> None:
+    from finlens.evals.build_dataset import (
+        EVAL_DATASET_PATH,
+        EVAL_SNAPSHOT_PATH,
+        questions_from_snapshot,
+    )
+
+    root = Path(__file__).resolve().parents[2]
+    snapshot = json.loads((root / EVAL_SNAPSHOT_PATH).read_text(encoding="utf-8"))
+    recomputed = [q.model_dump_json() for q in questions_from_snapshot(snapshot)]
+    committed = (root / EVAL_DATASET_PATH).read_text(encoding="utf-8").splitlines()
+    # A formula change without regenerating expectations makes the benchmark silently wrong
+    assert committed == recomputed, "Golden dataset is stale: run `finlens eval --refresh-dataset`"

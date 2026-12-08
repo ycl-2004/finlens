@@ -10,26 +10,12 @@ from psycopg.rows import dict_row
 
 
 def build_schema_sql(embedding_dim: int = 384) -> str:
-    """Return idempotent DDL bootstrapping extensions, cache, filing RAG, and LLMOps tables."""
+    """Return idempotent DDL bootstrapping pgvector, filing RAG, and LLMOps tables."""
     if embedding_dim < 64 or embedding_dim > 4096:
         raise ValueError(f"Unsupported embedding dimension: {embedding_dim}")
 
     return f"""
 CREATE EXTENSION IF NOT EXISTS vector;
-CREATE EXTENSION IF NOT EXISTS pg_trgm;
-
-CREATE TABLE IF NOT EXISTS provider_cache (
-    cache_key TEXT PRIMARY KEY,
-    provider TEXT NOT NULL,
-    ticker TEXT NOT NULL,
-    as_of_date DATE NOT NULL,
-    payload JSONB NOT NULL,
-    expires_at TIMESTAMPTZ NOT NULL,
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
-
-CREATE INDEX IF NOT EXISTS idx_provider_cache_expires
-    ON provider_cache (expires_at);
 
 CREATE TABLE IF NOT EXISTS filing_chunks (
     chunk_id TEXT PRIMARY KEY,

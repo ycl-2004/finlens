@@ -8,6 +8,7 @@ import threading
 import time
 from collections import Counter
 from collections.abc import Sequence
+from datetime import date
 
 import numpy as np
 
@@ -117,26 +118,36 @@ class HybridFilingRetriever:
         self._mem_chunks: list[FilingChunk] = []
         self._mem_vectors: list[np.ndarray] = []
 
-    def has_chunks(self, ticker: str) -> bool:
-        """Check whether SEC filing chunks already exist for a ticker without polluting query cache."""
+    def latest_filing_date(self, ticker: str) -> date | None:
+        """Newest indexed filing date for a ticker, read uncached so fresh ingests are seen at once."""
         norm = ticker.upper()
         if self._repo is not None:
             try:
-                if self._repo.count_chunks(norm) > 0:
-                    return True
+                latest = self._repo.latest_filing_date(norm)
+                if latest is not None:
+                    return latest
             except Exception:
                 pass
         with self._lock:
-            return any(c.ticker.upper() == norm for c in self._mem_chunks)
+            return max(
+                (c.filing_date for c in self._mem_chunks if c.ticker.upper() == norm),
+                default=None,
+            )
 
-    def index_chunks(self, chunks: Sequence[FilingChunk]) -> int:
-        """Embed and index chunks into PostgreSQL + pgvector (or in-memory store), invalidating cache."""
+    def index_chunks(self, chunks: Sequence[FilingChunk], *, replace_existing: bool = False) -> int:
+        """Embed and index chunks into PostgreSQL + pgvector (or in-memory store), invalidating cache.
+
+        With `replace_existing`, chunks of every (ticker, filing_type) in the batch replace the
+        previously indexed ones instead of accumulating next to them.
+        """
         if not chunks:
             return 0
         vectors = self._embedder.embed_texts([c.content for c in chunks])
         if self._repo is not None:
             try:
-                written = self._repo.upsert_chunks(chunks, vectors)
+                written = self._repo.upsert_chunks(
+                    chunks, vectors, replace_existing=replace_existing
+                )
                 with self._lock:
                     self._query_cache.clear()
                 return written
@@ -144,6 +155,15 @@ class HybridFilingRetriever:
                 pass
 
         with self._lock:
+            if replace_existing:
+                replaced = {(c.ticker.upper(), c.filing_type) for c in chunks}
+                kept = [
+                    (c, v)
+                    for c, v in zip(self._mem_chunks, self._mem_vectors, strict=True)
+                    if (c.ticker.upper(), c.filing_type) not in replaced
+                ]
+                self._mem_chunks = [c for c, _ in kept]
+                self._mem_vectors = [v for _, v in kept]
             existing_ids = {c.chunk_id for c in self._mem_chunks}
             added = 0
             for chunk, vec in zip(chunks, vectors, strict=True):

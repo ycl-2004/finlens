@@ -14,6 +14,7 @@ from finlens.domain.schemas import (
     CompanyIdentity,
     QuarterlyFinancialStatement,
 )
+from finlens.domain.tickers import canonical_ticker
 
 SEC_TICKERS_URL = "https://www.sec.gov/files/company_tickers.json"
 SEC_COMPANYFACTS_URL = "https://data.sec.gov/api/xbrl/companyfacts/CIK{cik}.json"
@@ -187,13 +188,21 @@ def _is_full_year_fact(item: dict[str, Any], *, is_flow: bool) -> bool:
     return str(item.get("fp", "")) == "FY"
 
 
+def _fiscal_period_anchor(end_dt: date) -> tuple[int, int]:
+    """(year, month) a period end belongs to.
+
+    52/53-week fiscal periods ending Jan 1-7 belong to the prior December, so annual labels and
+    quarterly fiscal-year inference share one calendar.
+    """
+    if end_dt.month == 1 and end_dt.day <= 7:
+        return end_dt.year - 1, 12
+    return end_dt.year, end_dt.month
+
+
 def _fiscal_year_from_fact(item: dict[str, Any]) -> int | None:
     end_dt = _parse_iso_date(item.get("end"))
     if end_dt is not None:
-        # 52/53-week fiscal years ending Jan 1-7 belong to the prior calendar year (avoids collision)
-        if end_dt.month == 1 and end_dt.day <= 7:
-            return end_dt.year - 1
-        return end_dt.year
+        return _fiscal_period_anchor(end_dt)[0]
     fy = item.get("fy")
     if isinstance(fy, int):
         return fy
@@ -364,7 +373,8 @@ def _infer_fiscal_year_and_quarter(
         if abs((period_end - ann_end).days) <= 7:
             return ann_stmt.fiscal_year, "Q4"
 
-    months_after_fy_end = (period_end.month - fy_end_month) % 12
+    anchor_year, anchor_month = _fiscal_period_anchor(period_end)
+    months_after_fy_end = (anchor_month - fy_end_month) % 12
     if months_after_fy_end == 0 or months_after_fy_end == 11:
         quarter: Literal["Q1", "Q2", "Q3", "Q4"] = "Q4"
     elif 1 <= months_after_fy_end <= 4:
@@ -374,7 +384,7 @@ def _infer_fiscal_year_and_quarter(
     else:
         quarter = "Q3"
 
-    fy = period_end.year + 1 if period_end.month > fy_end_month else period_end.year
+    fy = anchor_year + 1 if anchor_month > fy_end_month else anchor_year
     return fy, quarter
 
 
@@ -405,7 +415,7 @@ def parse_companyfacts_to_quarterly_statements(
     )
     annual_by_end = {s.period_end: s for s in annuals}
     annual_by_fy = {s.fiscal_year: s for s in annuals}
-    fy_end_month = annuals[-1].period_end.month if annuals else 12
+    fy_end_month = _fiscal_period_anchor(annuals[-1].period_end)[1] if annuals else 12
 
     quarterly_fields = {
         "revenue",
@@ -698,7 +708,7 @@ class SecEdgarProvider:
 
     async def resolve_company(self, ticker: str) -> CompanyIdentity:
         """Resolve a US equity ticker symbol into its canonical 10-digit SEC CIK and title."""
-        norm = ticker.strip().upper().replace(".", "-")
+        norm = canonical_ticker(ticker)
         mapping = await self._load_ticker_map()
         if norm in mapping:
             return mapping[norm]
@@ -711,41 +721,6 @@ class SecEdgarProvider:
         """Download raw SEC XBRL companyfacts JSON for a 10-digit CIK."""
         padded = cik.zfill(10)
         return await self._get_json(SEC_COMPANYFACTS_URL.format(cik=padded))
-
-    async def fetch_annual_statements(
-        self, ticker: str, *, years: int = 5
-    ) -> tuple[CompanyIdentity, list[AnnualFinancialStatement]]:
-        """Resolve ticker and return normalized annual US-GAAP statements from SEC XBRL."""
-        identity = await self.resolve_company(ticker)
-        raw = await self.fetch_companyfacts_raw(identity.cik)
-        statements = parse_companyfacts_to_annual_statements(
-            ticker=identity.ticker,
-            cik=identity.cik,
-            payload=raw,
-            years=years,
-        )
-        return identity, statements
-
-    async def fetch_quarterly_statements(
-        self, ticker: str, *, quarters: int = 8
-    ) -> tuple[CompanyIdentity, list[QuarterlyFinancialStatement]]:
-        """Resolve ticker and return normalized single-quarter statements (10-Q + derived Q4)."""
-        identity = await self.resolve_company(ticker)
-        raw = await self.fetch_companyfacts_raw(identity.cik)
-        annuals = parse_companyfacts_to_annual_statements(
-            ticker=identity.ticker,
-            cik=identity.cik,
-            payload=raw,
-            years=10,
-        )
-        q_statements = parse_companyfacts_to_quarterly_statements(
-            ticker=identity.ticker,
-            cik=identity.cik,
-            payload=raw,
-            annual_statements=annuals,
-            quarters=quarters,
-        )
-        return identity, q_statements
 
     async def fetch_all_statements(
         self, ticker: str, *, years: int = 5, quarters: int = 8

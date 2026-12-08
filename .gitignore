@@ -23,7 +23,6 @@ build/
 
 # Local data & eval artifacts
 docs/
-data/
 evals/results/*.tmp.json
 web/node_modules/
 web/dist/
