@@ -6,6 +6,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 
 import psycopg
+from psycopg.conninfo import conninfo_to_dict, make_conninfo
 from psycopg.rows import dict_row
 
 
@@ -84,8 +85,11 @@ class DatabaseManager:
         self._embedding_dim = embedding_dim
 
     @property
-    def database_url(self) -> str:
-        return self._database_url
+    def redacted_url(self) -> str:
+        """Connection target for console and logs: every DSN parameter except the password."""
+        params = conninfo_to_dict(self._database_url)
+        params.pop("password", None)
+        return make_conninfo("", **params)
 
     @contextmanager
     def connection(self) -> Iterator[psycopg.Connection[dict[str, object]]]:

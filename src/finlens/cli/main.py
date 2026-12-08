@@ -34,7 +34,7 @@ def db_init() -> None:
     settings = get_settings()
     db = DatabaseManager(settings.database_url, embedding_dim=settings.embedding_dim)
     db.init_schema()
-    console.print(f"[green]Initialized FinLens schema at[/green] {settings.database_url}")
+    console.print(f"[green]Initialized FinLens schema at[/green] {db.redacted_url}")
 
 
 async def _run_snapshot(ticker: str, years: int) -> None:
