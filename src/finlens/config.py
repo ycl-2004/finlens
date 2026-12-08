@@ -32,11 +32,17 @@ class Settings(BaseSettings):
     # Federal Reserve FRED API (optional; falls back cleanly when unset)
     fred_api_key: str = Field(default="", alias="FRED_API_KEY")
 
-    # OpenAI-compatible LLM provider (DeepSeek default)
+    # OpenAI-compatible LLM provider (DeepSeek V4/V4.1 default)
     llm_base_url: str = Field(default="https://api.deepseek.com/v1", alias="LLM_BASE_URL")
     llm_api_key: str = Field(default="", alias="LLM_API_KEY")
-    llm_fast_model: str = Field(default="deepseek-chat", alias="LLM_FAST_MODEL")
-    llm_strong_model: str = Field(default="deepseek-reasoner", alias="LLM_STRONG_MODEL")
+    llm_fast_model: str = Field(default="deepseek-flash", alias="LLM_FAST_MODEL")
+    llm_strong_model: str = Field(default="deepseek-v4-pro", alias="LLM_STRONG_MODEL")
+    llm_fast_reasoning_effort: Literal["none", "low", "high", "max"] = Field(
+        default="none", alias="LLM_FAST_REASONING_EFFORT"
+    )
+    llm_strong_reasoning_effort: Literal["none", "low", "high", "max"] = Field(
+        default="high", alias="LLM_STRONG_REASONING_EFFORT"
+    )
 
     # Embedding provider (local bge-small-en-v1.5 default because DeepSeek has no /embeddings)
     embedding_provider: Literal["local", "openai"] = Field(
