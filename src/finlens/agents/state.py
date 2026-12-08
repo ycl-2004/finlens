@@ -36,6 +36,15 @@ def _merge_dcf_dicts(
     return merged
 
 
+def _merge_list_dicts(
+    left: dict[str, list[dict[str, object]]],
+    right: dict[str, list[dict[str, object]]],
+) -> dict[str, list[dict[str, object]]]:
+    merged = dict(left)
+    merged.update(right)
+    return merged
+
+
 class FinLensState(TypedDict, total=False):
     """Typed LangGraph state flowing through Planner -> Parallel Workers -> Synthesizer -> Verifier."""
 
@@ -51,6 +60,8 @@ class FinLensState(TypedDict, total=False):
     # Parallel fan-out worker outputs (merged safely across concurrent branches)
     ground_truth_metrics: Annotated[dict[str, MetricValue], _merge_metric_dicts]
     dcf_results: Annotated[dict[str, DCFResult], _merge_dcf_dicts]
+    annual_history: Annotated[dict[str, list[dict[str, object]]], _merge_list_dicts]
+    price_series: Annotated[dict[str, list[dict[str, object]]], _merge_list_dicts]
     retrieved_chunks: Annotated[list[RetrievedChunk], operator.add]
     worker_notes: Annotated[list[str], operator.add]
 

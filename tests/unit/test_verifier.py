@@ -136,3 +136,13 @@ def test_verifier_catches_5pct_hallucination_and_fabricated_citation_then_flags(
     assert res_flagged.status == "flagged"
     assert res_flagged.numeric_pass_rate == 0.0
     assert res_flagged.citation_pass_rate == 0.0
+
+
+@pytest.mark.unit
+def test_adversarial_verifier_40_cases_100pct_catch() -> None:
+    from finlens.evals.adversarial_verifier import run_adversarial_verifier_benchmark
+
+    summary = run_adversarial_verifier_benchmark()
+    assert summary["total_cases"] == 40
+    assert summary["caught"] == 40
+    assert summary["catch_recall_pct"] == 100.0

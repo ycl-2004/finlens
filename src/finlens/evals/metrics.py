@@ -74,6 +74,8 @@ def extract_prose_candidates(text: str) -> list[tuple[float, str]]:
             candidates.append((val, "pct"))
         elif suffix in {"b", "billion"}:
             candidates.append((val * 1_000_000_000.0, "USD"))
+        elif suffix in {"k", "thousand"}:
+            candidates.append((val * 1_000.0, "USD"))
         elif suffix in {"m", "million"}:
             candidates.append((val * 1_000_000.0, "USD"))
         elif suffix in {"trillion"}:
@@ -270,7 +272,7 @@ def render_ablation_markdown(report: AblationReport) -> str:
         "",
         "## Core 3-Way Ablation Results",
         "",
-        "| Ablation Mode | Numerical Accuracy | Numeric Hallucination | Citation Faithfulness | Filing Keyword Recall | Tool Success | P95 Latency | Avg Cost / Query | Verifier Repairs |",
+        "| Ablation Mode | Numerical Accuracy | Numeric Hallucination | Citation ID Validity | Filing Keyword Recall | Run Success | P50 / P95 Latency | Avg Cost / Query | Verifier Repairs |",
         "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
     ]
 
@@ -279,7 +281,7 @@ def render_ablation_markdown(report: AblationReport) -> str:
             f"| `{s.ablation_mode}` | **{s.numerical_accuracy_pct:.2f}%** | "
             f"{s.numeric_hallucination_rate_pct:.2f}% | {s.citation_faithfulness_pct:.2f}% | "
             f"{s.filing_keyword_recall_pct:.2f}% | {s.tool_success_rate_pct:.2f}% | "
-            f"{s.p95_latency_ms:.0f} ms | `${s.avg_cost_usd:.5f}` | {s.verifier_repair_count} |"
+            f"{s.p50_latency_ms:.0f} / {s.p95_latency_ms:.0f} ms | `${s.avg_cost_usd:.5f}` | {s.verifier_repair_count} |"
         )
 
     lines.extend(

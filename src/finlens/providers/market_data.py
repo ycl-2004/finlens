@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 import time
 from datetime import date
 from typing import Any
@@ -20,6 +21,8 @@ def _dataframe_to_price_bars(df: pd.DataFrame) -> list[PriceBar]:
     bars: list[PriceBar] = []
     for idx, row in df.iterrows():
         trade_dt: date = idx.date() if hasattr(idx, "date") else date.fromisoformat(str(idx)[:10])
+        if any(pd.isna(row[c]) for c in ("Open", "High", "Low", "Close")):
+            continue
         open_v = float(row["Open"])
         high_v = float(row["High"])
         low_v = float(row["Low"])
@@ -29,6 +32,8 @@ def _dataframe_to_price_bars(df: pd.DataFrame) -> list[PriceBar]:
             if "Adj Close" in row and pd.notna(row["Adj Close"])
             else close_v
         )
+        if not all(math.isfinite(v) and v > 0.0 for v in (open_v, high_v, low_v, close_v, adj_v)):
+            continue
         vol_raw = row["Volume"]
         vol_v = int(vol_raw) if pd.notna(vol_raw) and float(vol_raw) >= 0 else 0
         bars.append(
@@ -111,7 +116,9 @@ class YFinanceMarketProvider:
             cached = self._bars_cache.get(key)
             if cached is not None and (time.monotonic() - cached[0]) <= self._cache_ttl:
                 return cached[1]
-            bars = await asyncio.to_thread(self._fetch_bars_sync, ticker, period)
+            bars = await asyncio.wait_for(
+                asyncio.to_thread(self._fetch_bars_sync, ticker, period), timeout=20.0
+            )
             self._bars_cache[key] = (time.monotonic(), bars)
             return bars
 
@@ -127,7 +134,9 @@ class YFinanceMarketProvider:
             cached = self._snapshot_cache.get(key)
             if cached is not None and (time.monotonic() - cached[0]) <= self._cache_ttl:
                 return cached[1]
-            snap = await asyncio.to_thread(self._fetch_snapshot_sync, ticker, period)
+            snap = await asyncio.wait_for(
+                asyncio.to_thread(self._fetch_snapshot_sync, ticker, period), timeout=20.0
+            )
             ts = time.monotonic()
             self._snapshot_cache[key] = (ts, snap)
             if snap.bars:

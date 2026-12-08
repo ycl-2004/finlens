@@ -69,6 +69,12 @@ class AnnualFinancialStatement(BaseModel):
     diluted_shares: float | None = None
     eps_diluted: float | None = None
     depreciation_and_amortization: float | None = None
+    cost_of_revenue: float | None = None
+    interest_expense: float | None = None
+    current_assets: float | None = None
+    current_liabilities: float | None = None
+    share_based_compensation: float | None = None
+    rd_expense: float | None = None
     source_tags: dict[str, str] = Field(default_factory=dict)
 
 
@@ -95,6 +101,7 @@ class QuarterlyFinancialStatement(BaseModel):
     total_debt: float | None = None
     shareholders_equity: float | None = None
     eps_diluted: float | None = None
+    depreciation_and_amortization: float | None = None
     source_tags: dict[str, str] = Field(default_factory=dict)
 
 
@@ -113,14 +120,14 @@ class TTMSummary(BaseModel):
 class PriceBar(BaseModel):
     """Single daily OHLCV market bar."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     trade_date: date
-    open: float
-    high: float
-    low: float
-    close: float
-    adj_close: float
+    open: float = Field(gt=0.0)
+    high: float = Field(gt=0.0)
+    low: float = Field(gt=0.0)
+    close: float = Field(gt=0.0)
+    adj_close: float = Field(gt=0.0)
     volume: int = Field(ge=0)
 
 
@@ -269,14 +276,15 @@ class CitationClaim(BaseModel):
 
 
 class VerificationResult(BaseModel):
-    """Dual-layer Verifier output for numeric accuracy and citation integrity."""
+    """Dual-layer Verifier output for numeric accuracy, prose audit, and citation integrity."""
 
     model_config = ConfigDict(extra="forbid")
 
-    status: Literal["verified", "needs_revision", "flagged"]
+    status: Literal["verified", "needs_revision", "flagged", "skipped"]
     numeric_pass_rate: float = Field(ge=0.0, le=1.0)
     citation_pass_rate: float = Field(ge=0.0, le=1.0)
     unverified_numeric: list[str] = Field(default_factory=list)
+    unverified_prose_numeric: list[str] = Field(default_factory=list)
     unverified_citations: list[str] = Field(default_factory=list)
     revision_feedback: str = ""
 

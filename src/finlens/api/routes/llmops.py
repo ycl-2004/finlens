@@ -53,12 +53,17 @@ async def get_llmops_metrics(
 @router.get("/evals")
 async def get_latest_ablation_eval() -> dict[str, Any]:
     """Return the latest 3-way ablation benchmark JSON summary for the Phase 4 dashboard."""
-    report_path = Path.cwd() / "evals" / "results" / "latest_ablation.json"
-    if not report_path.exists():
+    # Resolve relative to package repo root first, falling back to CWD
+    repo_root = Path(__file__).resolve().parents[4]
+    candidates = [
+        repo_root / "evals" / "results" / "latest_ablation.json",
+        Path.cwd() / "evals" / "results" / "latest_ablation.json",
+    ]
+    report_path = next((p for p in candidates if p.exists()), None)
+    if report_path is None:
         raise HTTPException(
             status_code=404,
             detail="No ablation report found yet. Run `uv run finlens eval` first.",
         )
     data: dict[str, Any] = json.loads(report_path.read_text(encoding="utf-8"))
-    # Omit bulky per-question outcome list by default? Keep summary + lightweight stats
     return data

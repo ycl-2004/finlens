@@ -32,9 +32,9 @@ async def run_filing_rag_node(
     errors: list[str] = []
 
     for ticker in plan.tickers:
-        # Check whether chunks already exist; if empty and provider is available, ingest on demand
-        probe = await asyncio.to_thread(retriever.retrieve, queries[0], ticker=ticker, top_k=2)
-        if not probe and filing_provider is not None:
+        # Use non-caching has_chunks() check to avoid 300s empty-result cache poisoning
+        already_indexed = await asyncio.to_thread(retriever.has_chunks, ticker)
+        if not already_indexed and filing_provider is not None:
             try:
                 _, docs = await filing_provider.fetch_recent_filings(
                     ticker,
@@ -43,9 +43,11 @@ async def run_filing_rag_node(
                 )
                 chunks = []
                 for doc in docs:
-                    chunks.extend(chunk_filing_document(doc, max_chunks_per_section=6))
+                    doc_chunks = chunk_filing_document(doc, max_chunks_per_section=5)
+                    # Cap per-form so 10-K never starves 10-Q / 8-K chunks
+                    chunks.extend(doc_chunks[:25])
                 if chunks:
-                    await asyncio.to_thread(retriever.index_chunks, chunks[:60])
+                    await asyncio.to_thread(retriever.index_chunks, chunks)
             except Exception as exc:
                 errors.append(f"filing_ingest({ticker}): {exc}")
 

@@ -10,6 +10,7 @@ from finlens.domain.schemas import (
     MarketSnapshot,
     MetricValue,
     Provenance,
+    TTMSummary,
 )
 
 
@@ -41,7 +42,8 @@ def _dcf_share_price(
     pv_terminal = terminal_value / ((1.0 + wacc) ** projection_years)
 
     enterprise_value = pv_projected + pv_terminal
-    equity_value = enterprise_value + cash_and_equivalents - total_debt
+    # Limited liability: equity value and implied share price cannot fall below $0.00
+    equity_value = max(enterprise_value + cash_and_equivalents - total_debt, 0.0)
     implied_price = equity_value / diluted_shares
     return (
         projected_fcfs,
@@ -181,8 +183,11 @@ def compute_dcf_valuation(
 def compute_valuation_multiples(
     statement: AnnualFinancialStatement,
     market: MarketSnapshot,
+    *,
+    ttm: TTMSummary | None = None,
+    risk_free_rate: float | None = None,
 ) -> dict[str, MetricValue]:
-    """Compute trailing valuation multiples (P/E, P/S, P/FCF, EV/EBITDA) from XBRL + market snapshot."""
+    """Compute FY & TTM valuation multiples, yields, and EV/Sales/FCF/P-B ratios."""
     metrics: dict[str, MetricValue] = {}
     period = f"FY{statement.fiscal_year}"
 
@@ -193,6 +198,31 @@ def compute_valuation_multiples(
         and statement.diluted_shares is not None
     ):
         market_cap = market.current_price * statement.diluted_shares
+
+    if market.current_price is not None:
+        metrics["current_price_usd"] = MetricValue(
+            name="current_price_usd",
+            value=round(market.current_price, 2),
+            unit="USD",
+            period="SPOT",
+            provenance=Provenance(
+                source="yfinance",
+                identifier=f"yfinance:{statement.ticker}:current_price:{market.as_of_date.isoformat()}",
+                as_of_date=market.as_of_date,
+            ),
+        )
+    if market_cap is not None:
+        metrics["market_cap_usd"] = MetricValue(
+            name="market_cap_usd",
+            value=round(market_cap, 2),
+            unit="USD",
+            period="SPOT",
+            provenance=Provenance(
+                source="yfinance",
+                identifier=f"yfinance:{statement.ticker}:market_cap:{market.as_of_date.isoformat()}",
+                as_of_date=market.as_of_date,
+            ),
+        )
 
     if market_cap is not None and statement.net_income is not None and statement.net_income > 0.0:
         metrics["pe_ratio"] = MetricValue(
@@ -243,10 +273,24 @@ def compute_valuation_multiples(
     if (
         ev is None
         and market_cap is not None
-        and statement.total_debt is not None
         and statement.cash_and_equivalents is not None
+        and (statement.total_debt is not None or statement.total_assets is not None)
     ):
-        ev = market_cap + statement.total_debt - statement.cash_and_equivalents
+        ev = market_cap + (statement.total_debt or 0.0) - statement.cash_and_equivalents
+
+    if ev is not None:
+        metrics["enterprise_value_usd"] = MetricValue(
+            name="enterprise_value_usd",
+            value=round(ev, 2),
+            unit="USD",
+            period="SPOT",
+            provenance=Provenance(
+                source="computed",
+                identifier=f"computed:{statement.ticker}:enterprise_value:{market.as_of_date.isoformat()}",
+                as_of_date=market.as_of_date,
+                formula="market_cap + total_debt - cash_and_equivalents",
+            ),
+        )
 
     ebitda: float | None = None
     if (
@@ -268,5 +312,147 @@ def compute_valuation_multiples(
                 formula="enterprise_value / (operating_income + depreciation_and_amortization)",
             ),
         )
+
+    if ev is not None and statement.revenue is not None and statement.revenue > 0.0:
+        metrics["ev_sales"] = MetricValue(
+            name="ev_sales",
+            value=round(ev / statement.revenue, 2),
+            unit="multiple",
+            period=period,
+            provenance=Provenance(
+                source="computed",
+                identifier=f"computed:{statement.ticker}:ev_sales:{period}",
+                as_of_date=market.as_of_date,
+                formula="enterprise_value / revenue",
+            ),
+        )
+
+    if ev is not None and fcf is not None and fcf > 0.0:
+        metrics["ev_fcf"] = MetricValue(
+            name="ev_fcf",
+            value=round(ev / fcf, 2),
+            unit="multiple",
+            period=period,
+            provenance=Provenance(
+                source="computed",
+                identifier=f"computed:{statement.ticker}:ev_fcf:{period}",
+                as_of_date=market.as_of_date,
+                formula="enterprise_value / free_cash_flow",
+            ),
+        )
+
+    if (
+        market_cap is not None
+        and statement.shareholders_equity is not None
+        and statement.shareholders_equity > 0.0
+    ):
+        metrics["pb_ratio"] = MetricValue(
+            name="pb_ratio",
+            value=round(market_cap / statement.shareholders_equity, 2),
+            unit="multiple",
+            period=period,
+            provenance=Provenance(
+                source="computed",
+                identifier=f"computed:{statement.ticker}:pb_ratio:{period}",
+                as_of_date=market.as_of_date,
+                formula="market_cap / shareholders_equity",
+            ),
+        )
+
+    # TTM trailing multiples & FCF/Earnings Yield vs 10Y Treasury spread
+    ttm_rev = (
+        ttm.metrics["ttm_revenue_usd"].value if ttm and "ttm_revenue_usd" in ttm.metrics else None
+    )
+    ttm_ni = (
+        ttm.metrics["ttm_net_income_usd"].value
+        if ttm and "ttm_net_income_usd" in ttm.metrics
+        else None
+    )
+    ttm_fcf = (
+        ttm.metrics["ttm_free_cash_flow_usd"].value
+        if ttm and "ttm_free_cash_flow_usd" in ttm.metrics
+        else None
+    )
+
+    if market_cap is not None and market_cap > 0.0:
+        if ttm_ni is not None and ttm_ni > 0.0:
+            metrics["ttm_pe_ratio"] = MetricValue(
+                name="ttm_pe_ratio",
+                value=round(market_cap / ttm_ni, 2),
+                unit="multiple",
+                period="TTM",
+                provenance=Provenance(
+                    source="computed",
+                    identifier=f"computed:{statement.ticker}:ttm_pe_ratio:TTM",
+                    as_of_date=market.as_of_date,
+                    formula="market_cap / ttm_net_income",
+                ),
+            )
+            earnings_yield_pct = (ttm_ni / market_cap) * 100.0
+            metrics["earnings_yield_pct"] = MetricValue(
+                name="earnings_yield_pct",
+                value=round(earnings_yield_pct, 2),
+                unit="pct",
+                period="TTM",
+                provenance=Provenance(
+                    source="computed",
+                    identifier=f"computed:{statement.ticker}:earnings_yield_pct:TTM",
+                    as_of_date=market.as_of_date,
+                    formula="(ttm_net_income / market_cap) * 100",
+                ),
+            )
+            if risk_free_rate is not None:
+                metrics["equity_yield_spread_vs_10y_pct"] = MetricValue(
+                    name="equity_yield_spread_vs_10y_pct",
+                    value=round(earnings_yield_pct - (risk_free_rate * 100.0), 2),
+                    unit="pct",
+                    period="TTM",
+                    provenance=Provenance(
+                        source="computed",
+                        identifier=f"computed:{statement.ticker}:equity_yield_spread_vs_10y:TTM",
+                        as_of_date=market.as_of_date,
+                        formula="earnings_yield_pct - (risk_free_rate * 100)",
+                    ),
+                )
+        if ttm_rev is not None and ttm_rev > 0.0:
+            metrics["ttm_ps_ratio"] = MetricValue(
+                name="ttm_ps_ratio",
+                value=round(market_cap / ttm_rev, 2),
+                unit="multiple",
+                period="TTM",
+                provenance=Provenance(
+                    source="computed",
+                    identifier=f"computed:{statement.ticker}:ttm_ps_ratio:TTM",
+                    as_of_date=market.as_of_date,
+                    formula="market_cap / ttm_revenue",
+                ),
+            )
+        ref_fcf = ttm_fcf if ttm_fcf is not None else fcf
+        if ref_fcf is not None and ref_fcf > 0.0:
+            if ttm_fcf is not None:
+                metrics["ttm_p_fcf_ratio"] = MetricValue(
+                    name="ttm_p_fcf_ratio",
+                    value=round(market_cap / ttm_fcf, 2),
+                    unit="multiple",
+                    period="TTM",
+                    provenance=Provenance(
+                        source="computed",
+                        identifier=f"computed:{statement.ticker}:ttm_p_fcf_ratio:TTM",
+                        as_of_date=market.as_of_date,
+                        formula="market_cap / ttm_free_cash_flow",
+                    ),
+                )
+            metrics["fcf_yield_pct"] = MetricValue(
+                name="fcf_yield_pct",
+                value=round((ref_fcf / market_cap) * 100.0, 2),
+                unit="pct",
+                period="TTM" if ttm_fcf is not None else period,
+                provenance=Provenance(
+                    source="computed",
+                    identifier=f"computed:{statement.ticker}:fcf_yield_pct:{'TTM' if ttm_fcf is not None else period}",
+                    as_of_date=market.as_of_date,
+                    formula="(free_cash_flow / market_cap) * 100",
+                ),
+            )
 
     return metrics

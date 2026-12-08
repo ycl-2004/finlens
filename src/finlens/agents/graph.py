@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import AsyncIterator
 from typing import Any
 
-from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, StateGraph
 
 from finlens.agents.llm_client import LLMClient
@@ -49,7 +49,6 @@ class FinLensOrchestrator:
         self._retriever = retriever
         self._filing_provider = filing_provider
         self._max_revisions = max_revisions
-        self._checkpointer = MemorySaver()
         self._graph = self._compile_graph()
 
     def _compile_graph(self) -> Any:
@@ -110,7 +109,34 @@ class FinLensOrchestrator:
             {"revise": "synthesizer", "done": END},
         )
 
-        return builder.compile(checkpointer=self._checkpointer)
+        return builder.compile()
+
+    def _build_initial_state(
+        self,
+        *,
+        query: str,
+        tickers: list[str] | None = None,
+        mode: str | None = None,
+        enable_verifier: bool = True,
+        run_id: str | None = None,
+    ) -> FinLensState:
+        rid = run_id or str(uuid.uuid4())
+        return {
+            "run_id": rid,
+            "query": query,
+            "requested_tickers": [t.upper() for t in (tickers or [])],
+            "requested_mode": mode,
+            "enable_verifier": enable_verifier,
+            "ground_truth_metrics": {},
+            "dcf_results": {},
+            "annual_history": {},
+            "price_series": {},
+            "retrieved_chunks": [],
+            "worker_notes": [],
+            "trace_events": [],
+            "errors": [],
+            "revision_count": 0,
+        }
 
     async def run(
         self,
@@ -122,21 +148,50 @@ class FinLensOrchestrator:
         run_id: str | None = None,
     ) -> FinLensState:
         """Execute the full parallel multi-agent workflow and return final state."""
-        rid = run_id or str(uuid.uuid4())
-        initial_state: FinLensState = {
-            "run_id": rid,
-            "query": query,
-            "requested_tickers": [t.upper() for t in (tickers or [])],
-            "requested_mode": mode,
-            "enable_verifier": enable_verifier,
-            "ground_truth_metrics": {},
-            "dcf_results": {},
-            "retrieved_chunks": [],
-            "worker_notes": [],
-            "trace_events": [],
-            "errors": [],
-            "revision_count": 0,
-        }
-        config = {"configurable": {"thread_id": rid}}
-        final_state: FinLensState = await self._graph.ainvoke(initial_state, config=config)
+        initial_state = self._build_initial_state(
+            query=query,
+            tickers=tickers,
+            mode=mode,
+            enable_verifier=enable_verifier,
+            run_id=run_id,
+        )
+        final_state: FinLensState = await self._graph.ainvoke(initial_state)
         return final_state
+
+    async def stream_run(
+        self,
+        *,
+        query: str,
+        tickers: list[str] | None = None,
+        mode: str | None = None,
+        enable_verifier: bool = True,
+        run_id: str | None = None,
+    ) -> AsyncIterator[tuple[str, dict[str, Any], FinLensState]]:
+        """Stream live node-by-node updates as LangGraph executes parallel workers & verifier."""
+        state = self._build_initial_state(
+            query=query,
+            tickers=tickers,
+            mode=mode,
+            enable_verifier=enable_verifier,
+            run_id=run_id,
+        )
+        async for update in self._graph.astream(state, stream_mode="updates"):
+            for node_name, node_out in update.items():
+                if not isinstance(node_out, dict):
+                    continue
+                # Merge reducers into running accumulated state snapshot
+                for k, v in node_out.items():
+                    if k in {
+                        "ground_truth_metrics",
+                        "dcf_results",
+                        "annual_history",
+                        "price_series",
+                    }:
+                        existing = dict(state.get(k, {}))  # type: ignore[call-overload]
+                        existing.update(v)
+                        state[k] = existing  # type: ignore[literal-required]
+                    elif k in {"retrieved_chunks", "worker_notes", "trace_events", "errors"}:
+                        state[k] = list(state.get(k, [])) + list(v)  # type: ignore[literal-required, call-overload]
+                    else:
+                        state[k] = v  # type: ignore[literal-required]
+                yield node_name, node_out, state

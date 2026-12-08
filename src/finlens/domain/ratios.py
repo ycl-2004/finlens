@@ -88,6 +88,18 @@ def compute_financial_ratios(statements: list[AnnualFinancialStatement]) -> Rati
                 as_of_date=latest.period_end,
             ),
         )
+    if latest.operating_income is not None:
+        metrics["operating_income_usd"] = MetricValue(
+            name="operating_income_usd",
+            value=latest.operating_income,
+            unit="USD",
+            period=period,
+            provenance=Provenance(
+                source="sec_xbrl",
+                identifier=f"CIK{latest.cik}:{latest.source_tags.get('operating_income', 'OperatingIncomeLoss')}:{period}",
+                as_of_date=latest.period_end,
+            ),
+        )
     if latest.net_income is not None:
         metrics["net_income_usd"] = MetricValue(
             name="net_income_usd",
@@ -97,6 +109,30 @@ def compute_financial_ratios(statements: list[AnnualFinancialStatement]) -> Rati
             provenance=Provenance(
                 source="sec_xbrl",
                 identifier=f"CIK{latest.cik}:{latest.source_tags.get('net_income', 'NetIncomeLoss')}:{period}",
+                as_of_date=latest.period_end,
+            ),
+        )
+    if latest.cash_and_equivalents is not None:
+        metrics["cash_and_equivalents_usd"] = MetricValue(
+            name="cash_and_equivalents_usd",
+            value=latest.cash_and_equivalents,
+            unit="USD",
+            period=period,
+            provenance=Provenance(
+                source="sec_xbrl",
+                identifier=f"CIK{latest.cik}:{latest.source_tags.get('cash_and_equivalents', 'CashAndShortTermInvestments')}:{period}",
+                as_of_date=latest.period_end,
+            ),
+        )
+    if latest.total_debt is not None:
+        metrics["total_debt_usd"] = MetricValue(
+            name="total_debt_usd",
+            value=latest.total_debt,
+            unit="USD",
+            period=period,
+            provenance=Provenance(
+                source="sec_xbrl",
+                identifier=f"CIK{latest.cik}:{latest.source_tags.get('total_debt', 'TotalDebt')}:{period}",
                 as_of_date=latest.period_end,
             ),
         )
@@ -150,33 +186,176 @@ def compute_financial_ratios(statements: list[AnnualFinancialStatement]) -> Rati
         f"Missing FCF or revenue for {period}; fcf_margin_pct omitted.",
     )
 
-    # Return & Leverage Ratios
-    roe = _safe_div(latest.net_income, latest.shareholders_equity)
-    record(
-        "roe_pct",
-        None if roe is None else roe * 100.0,
-        "pct",
-        "(net_income / shareholders_equity) * 100",
-        f"Missing net_income or shareholders_equity for {period}; roe_pct omitted.",
-    )
+    # Return & Leverage Ratios (guard negative equity & use average balance sheet when available)
+    if latest.shareholders_equity is not None and latest.shareholders_equity > 0.0:
+        avg_equity = (
+            (latest.shareholders_equity + prior.shareholders_equity) / 2.0
+            if prior is not None
+            and prior.shareholders_equity is not None
+            and prior.shareholders_equity > 0.0
+            else latest.shareholders_equity
+        )
+        roe = _safe_div(latest.net_income, avg_equity)
+        record(
+            "roe_pct",
+            None if roe is None else roe * 100.0,
+            "pct",
+            "(net_income / avg_shareholders_equity) * 100",
+            f"Missing net_income for {period}; roe_pct omitted.",
+        )
+        debt_to_equity = _safe_div(latest.total_debt, latest.shareholders_equity)
+        record(
+            "debt_to_equity",
+            debt_to_equity,
+            "ratio",
+            "total_debt / shareholders_equity",
+            f"Missing total_debt for {period}; debt_to_equity omitted.",
+        )
+    else:
+        warnings.append(
+            f"Non-positive or missing shareholders_equity for {period}; roe_pct and debt_to_equity omitted."
+        )
 
-    roa = _safe_div(latest.net_income, latest.total_assets)
-    record(
-        "roa_pct",
-        None if roa is None else roa * 100.0,
-        "pct",
-        "(net_income / total_assets) * 100",
-        f"Missing net_income or total_assets for {period}; roa_pct omitted.",
-    )
+    if latest.total_assets is not None and latest.total_assets > 0.0:
+        avg_assets = (
+            (latest.total_assets + prior.total_assets) / 2.0
+            if prior is not None and prior.total_assets is not None and prior.total_assets > 0.0
+            else latest.total_assets
+        )
+        roa = _safe_div(latest.net_income, avg_assets)
+        record(
+            "roa_pct",
+            None if roa is None else roa * 100.0,
+            "pct",
+            "(net_income / avg_total_assets) * 100",
+            f"Missing net_income for {period}; roa_pct omitted.",
+        )
+    else:
+        warnings.append(f"Missing or non-positive total_assets for {period}; roa_pct omitted.")
 
-    debt_to_equity = _safe_div(latest.total_debt, latest.shareholders_equity)
-    record(
-        "debt_to_equity",
-        debt_to_equity,
-        "ratio",
-        "total_debt / shareholders_equity",
-        f"Missing total_debt or shareholders_equity for {period}; debt_to_equity omitted.",
-    )
+    # Institutional Quality, Solvency & Capital-Efficiency Signals
+    ebitda: float | None = None
+    if latest.operating_income is not None and latest.depreciation_and_amortization is not None:
+        ebitda = latest.operating_income + abs(latest.depreciation_and_amortization)
+        record(
+            "ebitda_usd",
+            ebitda,
+            "USD",
+            "operating_income + abs(depreciation_and_amortization)",
+            "",
+        )
+        ebitda_margin = _safe_div(ebitda, latest.revenue)
+        if ebitda_margin is not None:
+            record(
+                "ebitda_margin_pct",
+                ebitda_margin * 100.0,
+                "pct",
+                "(ebitda / revenue) * 100",
+                "",
+            )
+
+    if latest.total_debt is not None and latest.cash_and_equivalents is not None:
+        net_debt = latest.total_debt - latest.cash_and_equivalents
+        record("net_debt_usd", net_debt, "USD", "total_debt - cash_and_equivalents", "")
+        if ebitda is not None and ebitda > 0.0:
+            record("net_debt_to_ebitda", net_debt / ebitda, "ratio", "net_debt / ebitda", "")
+
+    if latest.net_income is not None and latest.net_income > 0.0:
+        if latest.operating_cash_flow is not None:
+            record(
+                "ocf_to_net_income",
+                latest.operating_cash_flow / latest.net_income,
+                "ratio",
+                "operating_cash_flow / net_income",
+                "",
+            )
+        if fcf is not None:
+            record(
+                "fcf_to_net_income",
+                fcf / latest.net_income,
+                "ratio",
+                "free_cash_flow / net_income",
+                "",
+            )
+
+    if (
+        latest.operating_income is not None
+        and latest.interest_expense is not None
+        and abs(latest.interest_expense) > 0.0
+    ):
+        record(
+            "interest_coverage",
+            latest.operating_income / abs(latest.interest_expense),
+            "ratio",
+            "operating_income / abs(interest_expense)",
+            "",
+        )
+
+    if (
+        latest.current_assets is not None
+        and latest.current_liabilities is not None
+        and latest.current_liabilities > 0.0
+    ):
+        record(
+            "current_ratio",
+            latest.current_assets / latest.current_liabilities,
+            "ratio",
+            "current_assets / current_liabilities",
+            "",
+        )
+
+    if (
+        latest.operating_income is not None
+        and latest.shareholders_equity is not None
+        and latest.total_debt is not None
+        and latest.cash_and_equivalents is not None
+    ):
+        invested_capital = (
+            latest.total_debt + latest.shareholders_equity - latest.cash_and_equivalents
+        )
+        if invested_capital > 0.0:
+            nopat = latest.operating_income * (1.0 - 0.21)  # standard 21% US statutory tax proxy
+            record(
+                "roic_pct",
+                (nopat / invested_capital) * 100.0,
+                "pct",
+                "(operating_income * (1 - 0.21) / (total_debt + equity - cash)) * 100",
+                "",
+            )
+
+    if latest.revenue is not None and latest.revenue > 0.0:
+        if latest.capex is not None:
+            record(
+                "capex_intensity_pct",
+                (abs(latest.capex) / latest.revenue) * 100.0,
+                "pct",
+                "(abs(capex) / revenue) * 100",
+                "",
+            )
+        if latest.rd_expense is not None:
+            record(
+                "rd_intensity_pct",
+                (abs(latest.rd_expense) / latest.revenue) * 100.0,
+                "pct",
+                "(abs(rd_expense) / revenue) * 100",
+                "",
+            )
+        if latest.share_based_compensation is not None:
+            record(
+                "sbc_pct_of_revenue",
+                (abs(latest.share_based_compensation) / latest.revenue) * 100.0,
+                "pct",
+                "(abs(share_based_compensation) / revenue) * 100",
+                "",
+            )
+            if fcf is not None:
+                record(
+                    "sbc_adjusted_fcf_usd",
+                    fcf - abs(latest.share_based_compensation),
+                    "USD",
+                    "free_cash_flow - abs(share_based_compensation)",
+                    "",
+                )
 
     # YoY Growth Ratios
     if prior is not None:
@@ -293,7 +472,12 @@ def compute_ttm_and_quarterly_metrics(
 
     if len(ordered) >= 2:
         prev_q = ordered[-2]
-        if latest.revenue is not None and prev_q.revenue is not None and prev_q.revenue > 0.0:
+        gap_days = (latest.period_end - prev_q.period_end).days
+        if not (70 <= gap_days <= 120):
+            warnings.append(
+                f"Non-contiguous quarters ({prev_q.period_end} -> {latest.period_end}, {gap_days}d); QoQ omitted."
+            )
+        elif latest.revenue is not None and prev_q.revenue is not None and prev_q.revenue > 0.0:
             qoq = ((latest.revenue - prev_q.revenue) / prev_q.revenue) * 100.0
             add_metric(
                 "revenue_qoq_pct",
@@ -331,10 +515,25 @@ def compute_ttm_and_quarterly_metrics(
             "",
         )
 
-    # Trailing Twelve Months (requires at least 4 quarters)
+    # Trailing Twelve Months (requires 4 contiguous quarters spaced 70-120 days apart)
     quarters_included: list[str] = []
     if len(ordered) >= 4:
         window = ordered[-4:]
+        is_contiguous = all(
+            70 <= (window[i].period_end - window[i - 1].period_end).days <= 120 for i in range(1, 4)
+        )
+        if not is_contiguous:
+            warnings.append(
+                "Last 4 quarterly filings are not contiguous (70-120d spacing); TTM omitted."
+            )
+            window = []
+    else:
+        window = []
+        warnings.append(
+            f"Only {len(ordered)} quarterly statement(s) available; need 4 quarters for TTM."
+        )
+
+    if window:
         quarters_included = [f"FY{q.fiscal_year}{q.fiscal_quarter}" for q in window]
         ttm_period = f"TTM_{latest_label}"
 
@@ -415,10 +614,6 @@ def compute_ttm_and_quarterly_metrics(
             ttm_period,
             "(ttm_free_cash_flow / ttm_revenue) * 100",
             "",
-        )
-    else:
-        warnings.append(
-            f"Only {len(ordered)} quarterly statement(s) available; need 4 quarters for TTM."
         )
 
     return TTMSummary(

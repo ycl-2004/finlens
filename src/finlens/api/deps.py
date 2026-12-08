@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any
 
 from finlens.agents.graph import FinLensOrchestrator
@@ -22,13 +24,21 @@ from finlens.storage.llmops_repo import LLMOpsRepository
 
 @dataclass
 class AppRuntime:
-    """Shared runtime container holding orchestrator, telemetry repo, and recent run results."""
+    """Shared runtime container holding orchestrator, telemetry repo, and bounded LRU run store."""
 
     settings: Settings
     orchestrator: FinLensOrchestrator
     llm_client: LLMClient
     llmops_repo: LLMOpsRepository | None = None
-    runs: dict[str, dict[str, Any]] = field(default_factory=dict)
+    max_runs: int = 50
+    runs: OrderedDict[str, dict[str, Any]] = field(default_factory=OrderedDict)
+
+    def store_run(self, payload: dict[str, Any]) -> None:
+        run_id = str(payload["run_id"])
+        self.runs[run_id] = payload
+        self.runs.move_to_end(run_id)
+        while len(self.runs) > self.max_runs:
+            self.runs.popitem(last=False)
 
 
 def build_runtime(
@@ -83,8 +93,9 @@ def build_runtime(
 
 
 def serialize_run_state(state: FinLensState) -> dict[str, Any]:
-    """Convert final LangGraph FinLensState into a JSON-serializable API payload."""
+    """Convert final LangGraph FinLensState into a complete JSON-serializable API payload."""
     final_report = state.get("final_report")
+    plan = state.get("plan")
     dcf_map = state.get("dcf_results") or {}
     chunks = state.get("retrieved_chunks") or []
     traces = state.get("trace_events") or []
@@ -92,10 +103,16 @@ def serialize_run_state(state: FinLensState) -> dict[str, Any]:
 
     return {
         "run_id": state["run_id"],
+        "created_at": datetime.now(UTC).isoformat(),
+        "query": state.get("query", ""),
+        "plan": plan.model_dump(mode="json") if plan is not None else None,
         "report": final_report.model_dump(mode="json") if final_report is not None else None,
         "dcf_results": {k: v.model_dump(mode="json") for k, v in dcf_map.items()},
+        "annual_history": dict(state.get("annual_history") or {}),
+        "price_series": dict(state.get("price_series") or {}),
         "ground_truth_metrics": {k: v.model_dump(mode="json") for k, v in metrics.items()},
         "retrieved_chunks": [c.model_dump(mode="json") for c in chunks],
         "trace_events": [t.model_dump(mode="json") for t in traces],
+        "worker_notes": list(state.get("worker_notes") or []),
         "errors": list(state.get("errors") or []),
     }

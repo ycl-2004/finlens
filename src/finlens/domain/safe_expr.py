@@ -62,7 +62,13 @@ def _eval_node(node: ast.AST, variables: Mapping[str, float]) -> float:
         if isinstance(node.op, ast.Pow):
             if abs(right) > MAX_EXPONENT:
                 raise SafeExpressionError(f"Exponent exceeds safety bound ({MAX_EXPONENT}).")
-            return float(left**right)
+            try:
+                pow_val = left**right
+                if isinstance(pow_val, complex):
+                    raise SafeExpressionError("Complex number result is not permitted.")
+                return float(pow_val)
+            except (OverflowError, ZeroDivisionError, ValueError, TypeError) as exc:
+                raise SafeExpressionError(str(exc)) from exc
         bin_fn = _BIN_OPS.get(type(node.op))
         if bin_fn is None:
             raise SafeExpressionError(f"Unsupported binary operator: {type(node.op).__name__}")

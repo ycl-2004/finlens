@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from datetime import date
 from typing import Literal, cast
 
 from finlens.domain.schemas import FilingChunk
 from finlens.storage.db import DatabaseManager
+
+_FTS_TERM_RE = re.compile(r"[a-zA-Z0-9]+")
 
 
 def _format_pgvector(vec: Sequence[float]) -> str:
@@ -108,7 +111,7 @@ class FilingRepository:
         """Run pgvector HNSW cosine-distance search over stored SEC filing chunks."""
         vec_str = _format_pgvector(query_embedding)
         clauses = ["embedding IS NOT NULL"]
-        params: list[object] = [vec_str]
+        params: list[object] = []
         if ticker:
             clauses.append("ticker = %s")
             params.append(ticker.upper())
@@ -116,8 +119,7 @@ class FilingRepository:
             clauses.append("filing_type = ANY(%s)")
             params.append(list(filing_types))
         where_sql = " AND ".join(clauses)
-        params.append(vec_str)
-        params.append(top_k)
+        params.extend([vec_str, top_k])
 
         sql = f"""
         SELECT chunk_id, ticker, cik, filing_type, filing_date, section,
@@ -127,8 +129,6 @@ class FilingRepository:
         ORDER BY embedding <=> %s::vector
         LIMIT %s
         """
-        # First param was redundant if not used in SELECT; keep exact placeholder order
-        params = params[1:]
         with self._db.connection() as conn, conn.cursor() as cur:
             cur.execute(sql, tuple(params))
             rows = cur.fetchall()
@@ -142,9 +142,15 @@ class FilingRepository:
         filing_types: Sequence[str] | None = None,
         top_k: int = 15,
     ) -> list[FilingChunk]:
-        """Run PostgreSQL full-text search (`ts_rank_cd` over GIN `content_tsv`)."""
-        clauses = ["content_tsv @@ websearch_to_tsquery('english', %s)"]
-        params: list[object] = [query_text]
+        """Run PostgreSQL OR-disjunction full-text search (`ts_rank_cd` over GIN `content_tsv`)."""
+        terms = list(
+            dict.fromkeys(t.lower() for t in _FTS_TERM_RE.findall(query_text) if len(t) > 1)
+        )
+        if not terms:
+            return []
+        or_query = " | ".join(terms[:12])
+        clauses = ["content_tsv @@ to_tsquery('english', %s)"]
+        params: list[object] = [or_query]
         if ticker:
             clauses.append("ticker = %s")
             params.append(ticker.upper())
@@ -152,14 +158,14 @@ class FilingRepository:
             clauses.append("filing_type = ANY(%s)")
             params.append(list(filing_types))
         where_sql = " AND ".join(clauses)
-        params.extend([query_text, top_k])
+        params.extend([or_query, top_k])
 
         sql = f"""
         SELECT chunk_id, ticker, cik, filing_type, filing_date, section,
                chunk_index, content, token_count
         FROM filing_chunks
         WHERE {where_sql}
-        ORDER BY ts_rank_cd(content_tsv, websearch_to_tsquery('english', %s)) DESC
+        ORDER BY ts_rank_cd(content_tsv, to_tsquery('english', %s)) DESC
         LIMIT %s
         """
         with self._db.connection() as conn, conn.cursor() as cur:

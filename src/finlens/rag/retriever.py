@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import re
+import threading
 import time
 from collections import Counter
 from collections.abc import Sequence
@@ -108,6 +109,7 @@ class HybridFilingRetriever:
         self._embedder = embedder
         self._repo = filing_repo
         self._cache_ttl = cache_ttl_seconds
+        self._lock = threading.Lock()
         self._query_cache: dict[
             tuple[str, str, tuple[str, ...], int], tuple[float, list[RetrievedChunk]]
         ] = {}
@@ -115,28 +117,44 @@ class HybridFilingRetriever:
         self._mem_chunks: list[FilingChunk] = []
         self._mem_vectors: list[np.ndarray] = []
 
+    def has_chunks(self, ticker: str) -> bool:
+        """Check whether SEC filing chunks already exist for a ticker without polluting query cache."""
+        norm = ticker.upper()
+        if self._repo is not None:
+            try:
+                if self._repo.count_chunks(norm) > 0:
+                    return True
+            except Exception:
+                pass
+        with self._lock:
+            return any(c.ticker.upper() == norm for c in self._mem_chunks)
+
     def index_chunks(self, chunks: Sequence[FilingChunk]) -> int:
-        """Embed and index chunks into PostgreSQL + pgvector (or in-memory store)."""
+        """Embed and index chunks into PostgreSQL + pgvector (or in-memory store), invalidating cache."""
         if not chunks:
             return 0
         vectors = self._embedder.embed_texts([c.content for c in chunks])
         if self._repo is not None:
             try:
-                return self._repo.upsert_chunks(chunks, vectors)
+                written = self._repo.upsert_chunks(chunks, vectors)
+                with self._lock:
+                    self._query_cache.clear()
+                return written
             except Exception:
-                # Graceful fallback to in-memory store if Docker Postgres is stopped
                 pass
 
-        existing_ids = {c.chunk_id for c in self._mem_chunks}
-        added = 0
-        for chunk, vec in zip(chunks, vectors, strict=True):
-            if chunk.chunk_id in existing_ids:
-                continue
-            self._mem_chunks.append(chunk)
-            self._mem_vectors.append(np.asarray(vec, dtype=np.float64))
-            existing_ids.add(chunk.chunk_id)
-            added += 1
-        return added
+        with self._lock:
+            existing_ids = {c.chunk_id for c in self._mem_chunks}
+            added = 0
+            for chunk, vec in zip(chunks, vectors, strict=True):
+                if chunk.chunk_id in existing_ids:
+                    continue
+                self._mem_chunks.append(chunk)
+                self._mem_vectors.append(np.asarray(vec, dtype=np.float64))
+                existing_ids.add(chunk.chunk_id)
+                added += 1
+            self._query_cache.clear()
+            return added
 
     def retrieve(
         self,
@@ -154,7 +172,8 @@ class HybridFilingRetriever:
         cache_key = (norm_query, norm_ticker, norm_forms, top_k)
 
         now = time.monotonic()
-        cached = self._query_cache.get(cache_key)
+        with self._lock:
+            cached = self._query_cache.get(cache_key)
         if cached is not None and (now - cached[0]) <= self._cache_ttl:
             return cached[1]
 
@@ -181,10 +200,12 @@ class HybridFilingRetriever:
             except Exception:
                 used_db = False
 
-        if not used_db and self._mem_chunks:
+        if not used_db:
+            with self._lock:
+                snapshot_pairs = list(zip(self._mem_chunks, self._mem_vectors, strict=True))
             filtered_pairs = [
                 (c, v)
-                for c, v in zip(self._mem_chunks, self._mem_vectors, strict=True)
+                for c, v in snapshot_pairs
                 if (not norm_ticker or c.ticker.upper() == norm_ticker)
                 and (not norm_forms or c.filing_type in norm_forms)
             ]
@@ -209,5 +230,8 @@ class HybridFilingRetriever:
                 )
 
         fused = reciprocal_rank_fusion(vector_hits, bm25_hits, k=rrf_k, top_k=top_k)
-        self._query_cache[cache_key] = (now, fused)
+        with self._lock:
+            if len(self._query_cache) > 512:
+                self._query_cache.clear()
+            self._query_cache[cache_key] = (now, fused)
         return fused

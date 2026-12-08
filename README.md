@@ -2,18 +2,18 @@
 
 Verifiable US equity financial analysis multi-agent system grounded in **SEC EDGAR XBRL (`10-K` / `10-Q` / derived `Q4` / `TTM`)**, **deterministic Python finance & risk math**, **hybrid SEC filing RAG (`pgvector` + BM25 RRF)**, and a **zero-LLM Dual-Layer Verifier**.
 
-## 100-Question S&P 500 3-Way Ablation Benchmark
+## 100-Question S&P 500 3-Way Ablation & 40-Case Adversarial Verifier Benchmark
 
-Evaluated across **100 ground-truth questions spanning 15 S&P 500 leaders** (`NVDA`, `AMD`, `AAPL`, `MSFT`, `GOOGL`, `META`, `AMZN`, `AVGO`, `COST`, `WMT`, `LLY`, `JNJ`, `V`, `MA`, `CRM`) on a frozen live SEC EDGAR + `yfinance` + FRED snapshot using `deepseek-flash` (DeepSeek V4.1 Flash):
+Evaluated across **100 ground-truth questions spanning 15 S&P 500 leaders** (`NVDA`, `AMD`, `AAPL`, `MSFT`, `GOOGL`, `META`, `AMZN`, `AVGO`, `COST`, `WMT`, `LLY`, `JNJ`, `V`, `MA`, `CRM`) on a frozen live SEC EDGAR + `yfinance` + FRED snapshot (in-memory hybrid vector + BM25 RRF; PostgreSQL `pgvector` + GIN `tsvector` used in production runtime) using `deepseek-flash` (DeepSeek V4.1 Flash):
 
-| Ablation Mode | Numerical Accuracy | Numeric Hallucination | Citation Faithfulness | Filing Keyword Recall | Tool Success | P95 Latency | Avg Cost / Query | Verifier Repairs |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| `baseline` (Naive LLM + RAG) | **2.49%** | 95.35% | 100.00% | 40.00% | 100.00% | 5,599 ms | `$0.00350` | 0 |
-| `tools_parallel` (+ XBRL/Risk Engine + Parallel Graph) | **100.00%** | 0.00% | 100.00% | 80.00% | 100.00% | 36,826 ms | `$0.01979` | 0 |
-| `full_verified` (+ Dual-Layer Verifier Loop) | **100.00%** | 0.00% | 100.00% | **84.45%** | 100.00% | 39,509 ms | `$0.02014` | **2** |
+| Ablation Mode | Numerical Accuracy | Numeric Hallucination | Citation ID Validity | Filing Keyword Recall | Run Success | P95 Latency | Verifier Repairs |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `baseline` (RAG-only, no XBRL/risk tools) | **2.49%** | 95.35% | 100.00% | 40.00% | 100.00% | 5,599 ms | 0 |
+| `tools_parallel` (+ XBRL/Risk Engine + Parallel Graph) | **100.00%** | 0.00% | 100.00% | 80.00% | 100.00% | 36,826 ms | 0 |
+| `full_verified` (+ Dual-Layer Verifier Loop) | **100.00%** | 0.00% | 100.00% | 84.45% | 100.00% | 39,509 ms | **2** (`Q055`, `Q078`) |
 
-- **Parallel Worker Speedup**: Serial P95 `301.9 ms` → Parallel Fan-out P95 `91.3 ms` (**`3.31x` speedup**).
 - **Category Breakdown (`full_verified` vs `baseline`)**: Fundamentals & TTM (40Q): `100.00%` vs `4.88%` | Quant Risk (25Q): `100.00%` vs `0.00%` | Peer Compare (20Q): `100.00%` vs `1.45%` | Filing RAG Recall (15Q): `84.45%` vs `40.00%`.
+- **40-Case Adversarial Verifier Stress Suite** (`$0.00` LLM cost, `0.016 ms` avg latency): **`40/40 (100.0%)` catch recall** across `10/10` numeric drift (1%–15%), `8/8` unit/scale errors, `6/6` sign flips, `8/8` **unlisted prose-only hallucinations**, `6/6` fabricated structured & inline citations, and `2/2` empty-claims evasions (vs `0/40` when Verifier is disabled).
 - Full report: [`evals/results/latest_ablation.md`](evals/results/latest_ablation.md).
 
 ## Architecture Highlights

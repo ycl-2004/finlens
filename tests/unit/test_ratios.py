@@ -72,7 +72,11 @@ def test_compute_financial_ratios_accuracy_and_provenance() -> None:
     assert summary.metrics["operating_margin_pct"].value == pytest.approx(62.417527, rel=1e-4)
     assert summary.metrics["net_margin_pct"].value == pytest.approx(55.848027, rel=1e-4)
     assert summary.metrics["fcf_margin_pct"].value == pytest.approx(46.631723, rel=1e-4)
-    assert summary.metrics["roe_pct"].value == pytest.approx(91.872881, rel=1e-4)
+    # Average equity = (79.327B + 42.978B) / 2 = 61.1525B -> ROE = 72.880B / 61.1525B = 119.1775%
+    assert summary.metrics["roe_pct"].value == pytest.approx(119.177466, rel=1e-4)
+    assert summary.metrics["ocf_to_net_income"].value == pytest.approx(
+        64_089.0 / 72_880.0, rel=1e-4
+    )
     assert summary.metrics["debt_to_equity"].value == pytest.approx(0.106685, rel=1e-4)
     assert summary.metrics["revenue_yoy_pct"].value == pytest.approx(114.203408, rel=1e-4)
     assert summary.metrics["revenue_2y_cagr_pct"].value == pytest.approx(119.951034, rel=1e-4)

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import re
-import time
 import warnings
 from datetime import date
 from typing import Any, Literal
@@ -121,12 +120,7 @@ class SecFilingTextProvider:
         )
 
     async def _throttle(self) -> None:
-        async with self._rate_lock:
-            now = time.monotonic()
-            wait = self._min_interval - (now - self._last_request_ts)
-            if wait > 0:
-                await asyncio.sleep(wait)
-            self._last_request_ts = time.monotonic()
+        await self._sec_provider.throttle()
 
     async def _get(self, url: str) -> httpx.Response:
         await self._throttle()
@@ -172,7 +166,7 @@ class SecFilingTextProvider:
                 primary_doc=primary_doc,
             )
             doc_resp = await self._get(doc_url)
-            cleaned = clean_sec_filing_html(doc_resp.text)
+            cleaned = await asyncio.to_thread(clean_sec_filing_html, doc_resp.text)
             if not cleaned:
                 continue
             if max_chars_per_doc > 0 and len(cleaned) > max_chars_per_doc:

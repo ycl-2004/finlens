@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import time
 from datetime import date
 from typing import Any
 
@@ -22,12 +24,16 @@ class FredMacroProvider:
         api_key: str = "",
         fallback_rate: float = DEFAULT_FALLBACK_DGS10,
         timeout_seconds: float = 15.0,
+        cache_ttl_seconds: int = 3600,
         client: httpx.AsyncClient | None = None,
     ) -> None:
         self._api_key = api_key.strip()
         self._fallback_rate = fallback_rate
         self._timeout = timeout_seconds
+        self._cache_ttl = cache_ttl_seconds
         self._external_client = client
+        self._lock = asyncio.Lock()
+        self._cached: tuple[float, RiskFreeRateQuote] | None = None
 
     def _build_fallback(self, reason: str) -> RiskFreeRateQuote:
         today = date.today()
@@ -44,9 +50,23 @@ class FredMacroProvider:
         )
 
     async def fetch_risk_free_rate(self) -> RiskFreeRateQuote:
-        """Fetch the latest non-missing DGS10 yield from FRED (decimal, e.g. 0.0425)."""
+        """Fetch the latest non-missing DGS10 yield from FRED (cached in-memory for TTL)."""
         if not self._api_key:
             return self._build_fallback("missing_api_key")
+
+        now = time.monotonic()
+        if self._cached is not None and (now - self._cached[0]) <= self._cache_ttl:
+            return self._cached[1]
+
+        async with self._lock:
+            if self._cached is not None and (time.monotonic() - self._cached[0]) <= self._cache_ttl:
+                return self._cached[1]
+            quote = await self._fetch_live()
+            if not quote.is_fallback:
+                self._cached = (time.monotonic(), quote)
+            return quote
+
+    async def _fetch_live(self) -> RiskFreeRateQuote:
 
         params = {
             "series_id": "DGS10",

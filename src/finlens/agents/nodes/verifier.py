@@ -32,14 +32,17 @@ async def run_verifier_node(
             citation_claims=citation_claims,
             ground_truth_metrics=ground_truth,
             retrieved_chunks=retrieved_chunks,
+            report_markdown=state.get("report_markdown", ""),
+            executive_summary=state.get("executive_summary", ""),
             revision_count=revision_count,
             max_revisions=max_revisions,
+            require_claims_when_evidence_present=True,
         )
     else:
         verification = VerificationResult(
-            status="verified",
-            numeric_pass_rate=1.0,
-            citation_pass_rate=1.0,
+            status="skipped",
+            numeric_pass_rate=0.0,
+            citation_pass_rate=0.0,
         )
 
     next_revision = (

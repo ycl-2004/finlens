@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 import time
+from collections import deque
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any, Literal, Protocol, TypeVar
@@ -93,16 +95,21 @@ class OpenAICompatLLMClient:
         settings: Settings,
         llmops_repo: LLMOpsRepository | None = None,
     ) -> None:
-        if not settings.llm_api_key.strip():
-            raise ValueError("LLM_API_KEY is required for live LLM calls.")
         self._settings = settings
         self._repo = llmops_repo
-        self._client = AsyncOpenAI(
-            api_key=settings.llm_api_key.strip(),
-            base_url=settings.llm_base_url.strip(),
-            timeout=90.0,
-        )
-        self._records: list[LLMCallRecord] = []
+        self._client: AsyncOpenAI | None = None
+        self._records: deque[LLMCallRecord] = deque(maxlen=500)
+
+    def _get_client(self) -> AsyncOpenAI:
+        if self._client is None:
+            if not self._settings.llm_api_key.strip():
+                raise ValueError("LLM_API_KEY is required for live LLM calls.")
+            self._client = AsyncOpenAI(
+                api_key=self._settings.llm_api_key.strip(),
+                base_url=self._settings.llm_base_url.strip(),
+                timeout=90.0,
+            )
+        return self._client
 
     @property
     def call_records(self) -> list[LLMCallRecord]:
@@ -113,11 +120,11 @@ class OpenAICompatLLMClient:
             return self._settings.llm_fast_model, self._settings.llm_fast_reasoning_effort
         return self._settings.llm_strong_model, self._settings.llm_strong_reasoning_effort
 
-    def _record_call(self, record: LLMCallRecord) -> None:
+    async def _record_call(self, record: LLMCallRecord) -> None:
         self._records.append(record)
         if self._repo is not None:
             with contextlib.suppress(Exception):
-                self._repo.log_call(record)
+                await asyncio.to_thread(self._repo.log_call, record)
 
     async def _invoke(
         self,
@@ -163,13 +170,13 @@ class OpenAICompatLLMClient:
 
         t0 = time.perf_counter()
         try:
-            resp = await self._client.chat.completions.create(**kwargs)
+            resp = await self._get_client().chat.completions.create(**kwargs)
             latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
             content = resp.choices[0].message.content or ""
             usage = resp.usage
             p_tok = int(usage.prompt_tokens) if usage and usage.prompt_tokens else 0
             c_tok = int(usage.completion_tokens) if usage and usage.completion_tokens else 0
-            self._record_call(
+            await self._record_call(
                 LLMCallRecord(
                     run_id=run_id,
                     node_name=node_name,
@@ -187,7 +194,7 @@ class OpenAICompatLLMClient:
             return content
         except Exception as exc:
             latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-            self._record_call(
+            await self._record_call(
                 LLMCallRecord(
                     run_id=run_id,
                     node_name=node_name,

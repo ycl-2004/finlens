@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import math
 import re
+import threading
 from collections.abc import Sequence
 from typing import Protocol
 
@@ -66,6 +67,7 @@ class LocalFastEmbedProvider:
         self._model_name = model_name
         self._dim = dimension
         self._model: object | None = None
+        self._load_lock = threading.Lock()
 
     @property
     def dimension(self) -> int:
@@ -73,9 +75,11 @@ class LocalFastEmbedProvider:
 
     def _get_model(self) -> object:
         if self._model is None:
-            from fastembed import TextEmbedding
+            with self._load_lock:
+                if self._model is None:
+                    from fastembed import TextEmbedding
 
-            self._model = TextEmbedding(model_name=self._model_name)
+                    self._model = TextEmbedding(model_name=self._model_name)
         return self._model
 
     def embed_texts(self, texts: Sequence[str]) -> list[list[float]]:

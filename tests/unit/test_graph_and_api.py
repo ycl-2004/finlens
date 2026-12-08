@@ -64,6 +64,16 @@ class _FakeSecProvider:
         identity = await self.resolve_company(ticker)
         return identity, []
 
+    async def fetch_all_statements(
+        self, ticker: str, *, years: int = 5, quarters: int = 8
+    ) -> tuple[
+        CompanyIdentity,
+        list[AnnualFinancialStatement],
+        list[QuarterlyFinancialStatement],
+    ]:
+        identity, anns = await self.fetch_annual_statements(ticker, years=years)
+        return identity, anns, []
+
 
 class _FakeMarketProvider:
     def _bars(self, scale: float = 1.0) -> list[PriceBar]:
@@ -286,3 +296,34 @@ def test_fastapi_analyze_sse_stream_and_llmops_metrics() -> None:
     m_resp = client.get("/api/llmops/metrics")
     assert m_resp.status_code == 200
     assert m_resp.json()["summary"]["total_calls"] >= 2
+
+    # Run history list + Live SSE stream + Instant DCF recomputation
+    runs_resp = client.get("/api/runs")
+    assert runs_resp.status_code == 200
+    assert any(r["run_id"] == run_id for r in runs_resp.json())
+
+    live_sse = client.post("/api/analyze/stream", json={"ticker": "NVDA"})
+    assert live_sse.status_code == 200
+    assert "event: started" in live_sse.text
+    assert "event: trace" in live_sse.text
+    assert "event: result" in live_sse.text
+    assert "event: done" in live_sse.text
+
+    dcf_resp = client.post(
+        "/api/valuation/dcf",
+        json={
+            "ticker": "NVDA",
+            "as_of_date": "2026-01-25",
+            "base_fcf": 96_000_000_000.0,
+            "fcf_growth_rate": 0.12,
+            "wacc": 0.10,
+            "terminal_growth_rate": 0.025,
+            "projection_years": 5,
+            "cash_and_equivalents": 40_000_000_000.0,
+            "total_debt": 8_500_000_000.0,
+            "diluted_shares": 24_800_000_000.0,
+            "current_price": 130.0,
+        },
+    )
+    assert dcf_resp.status_code == 200
+    assert len(dcf_resp.json()["sensitivity_grid"]) == 25

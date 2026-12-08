@@ -68,8 +68,18 @@ _GAAP_TAG_SPECS: tuple[tuple[str, str, bool, tuple[str, ...]], ...] = (
         "USD",
         False,
         (
-            "CashAndCashEquivalentsAtCarryingValue",
             "CashCashEquivalentsAndShortTermInvestments",
+            "CashAndCashEquivalentsAtCarryingValue",
+        ),
+    ),
+    (
+        "short_term_investments",
+        "USD",
+        False,
+        (
+            "MarketableSecuritiesCurrent",
+            "ShortTermInvestments",
+            "AvailableForSaleSecuritiesDebtSecuritiesCurrent",
         ),
     ),
     (
@@ -78,8 +88,19 @@ _GAAP_TAG_SPECS: tuple[tuple[str, str, bool, tuple[str, ...]], ...] = (
         False,
         (
             "LongTermDebt",
-            "LongTermDebtNoncurrent",
             "LongTermDebtAndCapitalLeaseObligations",
+            "LongTermDebtNoncurrent",
+        ),
+    ),
+    (
+        "short_term_debt",
+        "USD",
+        False,
+        (
+            "LongTermDebtCurrent",
+            "ShortTermBorrowings",
+            "DebtCurrent",
+            "CommercialPaper",
         ),
     ),
     ("diluted_shares", "shares", True, ("WeightedAverageNumberOfDilutedSharesOutstanding",)),
@@ -91,8 +112,47 @@ _GAAP_TAG_SPECS: tuple[tuple[str, str, bool, tuple[str, ...]], ...] = (
         (
             "DepreciationDepletionAndAmortization",
             "DepreciationAndAmortization",
+            "DepreciationAmortizationAndAccretionNet",
+            "OtherDepreciationAndAmortization",
             "Depreciation",
         ),
+    ),
+    (
+        "cost_of_revenue",
+        "USD",
+        True,
+        (
+            "CostOfGoodsAndServicesSold",
+            "CostOfRevenue",
+            "CostOfGoodsSold",
+        ),
+    ),
+    (
+        "interest_expense",
+        "USD",
+        True,
+        (
+            "InterestExpense",
+            "InterestExpenseDebt",
+            "InterestExpenseNonoperating",
+        ),
+    ),
+    ("current_assets", "USD", False, ("AssetsCurrent",)),
+    ("current_liabilities", "USD", False, ("LiabilitiesCurrent",)),
+    (
+        "share_based_compensation",
+        "USD",
+        True,
+        (
+            "ShareBasedCompensation",
+            "AllocatedShareBasedCompensationExpense",
+        ),
+    ),
+    (
+        "rd_expense",
+        "USD",
+        True,
+        ("ResearchAndDevelopmentExpense",),
     ),
 )
 
@@ -130,7 +190,9 @@ def _is_full_year_fact(item: dict[str, Any], *, is_flow: bool) -> bool:
 def _fiscal_year_from_fact(item: dict[str, Any]) -> int | None:
     end_dt = _parse_iso_date(item.get("end"))
     if end_dt is not None:
-        # Handle January fiscal year ends (e.g., NVDA FY2025 ended 2025-01-26)
+        # 52/53-week fiscal years ending Jan 1-7 belong to the prior calendar year (avoids collision)
+        if end_dt.month == 1 and end_dt.day <= 7:
+            return end_dt.year - 1
         return end_dt.year
     fy = item.get("fy")
     if isinstance(fy, int):
@@ -216,6 +278,46 @@ def parse_companyfacts_to_annual_statements(
         if ocf is not None and capex is not None:
             fcf = ocf - abs(capex)
 
+        # Derive gross_profit from revenue - cost_of_revenue when GrossProfit tag omitted
+        gross_profit = values.get("gross_profit")
+        rev = values.get("revenue")
+        cor = values.get("cost_of_revenue")
+        if gross_profit is None and rev is not None and cor is not None:
+            gross_profit = rev - abs(cor)
+            source_tags["gross_profit"] = (
+                f"{source_tags.get('revenue', 'Revenues')}-{source_tags.get('cost_of_revenue', 'CostOfRevenue')}"
+            )
+
+        # Combine cash + short-term investments when only carrying cash was found
+        cash = values.get("cash_and_equivalents")
+        sti = values.get("short_term_investments")
+        if (
+            cash is not None
+            and sti is not None
+            and source_tags.get("cash_and_equivalents")
+            != "CashCashEquivalentsAndShortTermInvestments"
+        ):
+            cash = cash + sti
+            source_tags["cash_and_equivalents"] = (
+                f"{source_tags.get('cash_and_equivalents', 'Cash')}+{source_tags.get('short_term_investments', 'STI')}"
+            )
+
+        # Combine long-term noncurrent debt + short-term/current debt when total LongTermDebt absent
+        debt = values.get("total_debt")
+        st_debt = values.get("short_term_debt")
+        if (
+            debt is not None
+            and st_debt is not None
+            and source_tags.get("total_debt") == "LongTermDebtNoncurrent"
+        ):
+            debt = debt + st_debt
+            source_tags["total_debt"] = (
+                f"LongTermDebtNoncurrent+{source_tags.get('short_term_debt', 'DebtCurrent')}"
+            )
+        elif debt is None and st_debt is not None:
+            debt = st_debt
+            source_tags["total_debt"] = source_tags.get("short_term_debt", "DebtCurrent")
+
         statements.append(
             AnnualFinancialStatement(
                 ticker=ticker.upper(),
@@ -223,8 +325,8 @@ def parse_companyfacts_to_annual_statements(
                 fiscal_year=fy,
                 period_end=period_end,
                 filed_date=latest_filed,
-                revenue=values.get("revenue"),
-                gross_profit=values.get("gross_profit"),
+                revenue=rev,
+                gross_profit=gross_profit,
                 operating_income=values.get("operating_income"),
                 net_income=values.get("net_income"),
                 operating_cash_flow=ocf,
@@ -233,11 +335,17 @@ def parse_companyfacts_to_annual_statements(
                 total_assets=values.get("total_assets"),
                 total_liabilities=values.get("total_liabilities"),
                 shareholders_equity=values.get("shareholders_equity"),
-                cash_and_equivalents=values.get("cash_and_equivalents"),
-                total_debt=values.get("total_debt"),
+                cash_and_equivalents=cash,
+                total_debt=debt,
                 diluted_shares=values.get("diluted_shares"),
                 eps_diluted=values.get("eps_diluted"),
                 depreciation_and_amortization=values.get("depreciation_and_amortization"),
+                cost_of_revenue=cor,
+                interest_expense=values.get("interest_expense"),
+                current_assets=values.get("current_assets"),
+                current_liabilities=values.get("current_liabilities"),
+                share_based_compensation=values.get("share_based_compensation"),
+                rd_expense=values.get("rd_expense"),
                 source_tags=source_tags,
             )
         )
@@ -532,11 +640,13 @@ class SecEdgarProvider:
         self._min_interval = 1.0 / max(rate_limit_rps, 0.5)
         self._last_request_ts = 0.0
         self._rate_lock = asyncio.Lock()
+        self._ticker_lock = asyncio.Lock()
         self._timeout = timeout_seconds
         self._external_client = client
         self._ticker_cache: dict[str, CompanyIdentity] | None = None
 
-    async def _throttle(self) -> None:
+    async def throttle(self) -> None:
+        """Public shared SEC fair-access rate limiter (used across XBRL + filing downloads)."""
         async with self._rate_lock:
             now = time.monotonic()
             wait = self._min_interval - (now - self._last_request_ts)
@@ -545,7 +655,7 @@ class SecEdgarProvider:
             self._last_request_ts = time.monotonic()
 
     async def _get_json(self, url: str) -> dict[str, Any]:
-        await self._throttle()
+        await self.throttle()
         headers = {
             "User-Agent": self._user_agent,
             "Accept": "application/json",
@@ -567,21 +677,24 @@ class SecEdgarProvider:
         if self._ticker_cache is not None:
             return self._ticker_cache
 
-        raw = await self._get_json(SEC_TICKERS_URL)
-        mapping: dict[str, CompanyIdentity] = {}
-        for item in raw.values():
-            if not isinstance(item, dict):
-                continue
-            ticker = str(item.get("ticker", "")).strip().upper()
-            cik_raw = item.get("cik_str")
-            title = str(item.get("title", "")).strip()
-            if not ticker or cik_raw is None or not title:
-                continue
-            cik = str(int(cik_raw)).zfill(10)
-            mapping[ticker] = CompanyIdentity(ticker=ticker, cik=cik, company_name=title)
+        async with self._ticker_lock:
+            if self._ticker_cache is not None:
+                return self._ticker_cache
+            raw = await self._get_json(SEC_TICKERS_URL)
+            mapping: dict[str, CompanyIdentity] = {}
+            for item in raw.values():
+                if not isinstance(item, dict):
+                    continue
+                ticker = str(item.get("ticker", "")).strip().upper()
+                cik_raw = item.get("cik_str")
+                title = str(item.get("title", "")).strip()
+                if not ticker or cik_raw is None or not title:
+                    continue
+                cik = str(int(cik_raw)).zfill(10)
+                mapping[ticker] = CompanyIdentity(ticker=ticker, cik=cik, company_name=title)
 
-        self._ticker_cache = mapping
-        return mapping
+            self._ticker_cache = mapping
+            return mapping
 
     async def resolve_company(self, ticker: str) -> CompanyIdentity:
         """Resolve a US equity ticker symbol into its canonical 10-digit SEC CIK and title."""

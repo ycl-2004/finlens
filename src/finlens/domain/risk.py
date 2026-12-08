@@ -40,7 +40,12 @@ def compute_risk_metrics(
             f"At least 3 price bars are required to compute risk metrics for {ticker}."
         )
 
-    ordered = sorted(bars, key=lambda b: b.trade_date)
+    ordered = sorted(
+        [b for b in bars if math.isfinite(b.adj_close) and b.adj_close > 0.0],
+        key=lambda b: b.trade_date,
+    )
+    if len(ordered) < 3:
+        raise ValueError(f"Insufficient valid positive price bars for {ticker}.")
     as_of_date = ordered[-1].trade_date
     dated_returns, raw_returns = _daily_returns_by_date(ordered)
     if len(raw_returns) < 2:
@@ -50,14 +55,17 @@ def compute_risk_metrics(
     mean_daily = float(np.mean(arr))
     std_daily = float(np.std(arr, ddof=1))
 
-    # Compounded annualized return across actual observation window
+    # Compounded annualized return + arithmetic annualized return (for standard Sharpe)
     total_growth = ordered[-1].adj_close / ordered[0].adj_close
     ann_return = float((total_growth ** (TRADING_DAYS_PER_YEAR / len(raw_returns))) - 1.0)
+    arith_ann_return = float(mean_daily * TRADING_DAYS_PER_YEAR)
     ann_vol = float(std_daily * math.sqrt(TRADING_DAYS_PER_YEAR))
 
-    # 1-day 95% Value at Risk (expressed as negative return, e.g., -0.032 = -3.2%)
+    # 1-day 95% Value at Risk & Conditional VaR (Expected Shortfall)
     var_95_hist = float(np.percentile(arr, 5.0))
     var_95_param = float(mean_daily - Z_SCORE_95 * std_daily)
+    tail_losses = arr[arr <= var_95_hist]
+    cvar_95 = float(np.mean(tail_losses)) if len(tail_losses) > 0 else var_95_hist
 
     # Maximum drawdown over adjusted close curve
     closes = np.asarray([b.adj_close for b in ordered], dtype=np.float64)
@@ -67,12 +75,36 @@ def compute_risk_metrics(
 
     warnings: list[str] = []
 
-    # Sharpe ratio using FRED annual risk-free rate
+    # Sharpe ratio (standard arithmetic excess return over volatility) & Sortino / Calmar
     sharpe: float | None = None
     if ann_vol > 0.0:
-        sharpe = float((ann_return - risk_free_rate) / ann_vol)
+        sharpe = float((arith_ann_return - risk_free_rate) / ann_vol)
     else:
         warnings.append("Zero daily return variance; Sharpe ratio omitted.")
+
+    downside = arr[arr < 0.0]
+    sortino: float | None = None
+    if len(downside) >= 2:
+        downside_vol = float(np.std(downside, ddof=1) * math.sqrt(TRADING_DAYS_PER_YEAR))
+        if downside_vol > 0.0:
+            sortino = float((arith_ann_return - risk_free_rate) / downside_vol)
+
+    calmar: float | None = None
+    if max_drawdown < 0.0:
+        calmar = float(ann_return / abs(max_drawdown))
+
+    # Technical positioning (52W high/low distance, 50D & 200D SMA)
+    high_52w = float(np.max(closes))
+    low_52w = float(np.min(closes))
+    latest_close = float(closes[-1])
+    dist_52w_high_pct = ((latest_close - high_52w) / high_52w) * 100.0 if high_52w > 0 else None
+    sma_50 = float(np.mean(closes[-50:])) if len(closes) >= 50 else None
+    sma_200 = float(np.mean(closes[-200:])) if len(closes) >= 200 else None
+    vs_sma_200_pct = (
+        ((latest_close - sma_200) / sma_200) * 100.0
+        if sma_200 is not None and sma_200 > 0
+        else None
+    )
 
     # Beta vs benchmark (aligned by exact trade_date)
     beta: float | None = None
@@ -187,7 +219,109 @@ def compute_risk_metrics(
                 source="computed",
                 identifier=f"computed:{ticker}:sharpe:{as_of_date.isoformat()}",
                 as_of_date=as_of_date,
-                formula="(annualized_return - risk_free_rate) / annualized_volatility",
+                formula="(arithmetic_annualized_return - risk_free_rate) / annualized_volatility",
+            ),
+        )
+    metrics["cvar_95_pct"] = MetricValue(
+        name="cvar_95_pct",
+        value=round(cvar_95 * 100.0, 2),
+        unit="pct",
+        period="1D",
+        provenance=Provenance(
+            source="computed",
+            identifier=f"computed:{ticker}:cvar95:{as_of_date.isoformat()}",
+            as_of_date=as_of_date,
+            formula="mean(daily_returns[daily_returns <= var_95_hist]) * 100",
+        ),
+    )
+    if sortino is not None:
+        metrics["sortino_ratio"] = MetricValue(
+            name="sortino_ratio",
+            value=round(sortino, 3),
+            unit="ratio",
+            period=period,
+            provenance=Provenance(
+                source="computed",
+                identifier=f"computed:{ticker}:sortino:{as_of_date.isoformat()}",
+                as_of_date=as_of_date,
+                formula="(arithmetic_annualized_return - risk_free_rate) / downside_volatility",
+            ),
+        )
+    if calmar is not None:
+        metrics["calmar_ratio"] = MetricValue(
+            name="calmar_ratio",
+            value=round(calmar, 3),
+            unit="ratio",
+            period=period,
+            provenance=Provenance(
+                source="computed",
+                identifier=f"computed:{ticker}:calmar:{as_of_date.isoformat()}",
+                as_of_date=as_of_date,
+                formula="annualized_return / abs(max_drawdown)",
+            ),
+        )
+    if dist_52w_high_pct is not None:
+        metrics["dist_from_52w_high_pct"] = MetricValue(
+            name="dist_from_52w_high_pct",
+            value=round(dist_52w_high_pct, 2),
+            unit="pct",
+            period=period,
+            provenance=Provenance(
+                source="computed",
+                identifier=f"computed:{ticker}:dist_52w_high:{as_of_date.isoformat()}",
+                as_of_date=as_of_date,
+                formula="((latest_close - max_52w_close) / max_52w_close) * 100",
+            ),
+        )
+    if low_52w > 0 and high_52w > low_52w:
+        metrics["range_52w_position_pct"] = MetricValue(
+            name="range_52w_position_pct",
+            value=round(((latest_close - low_52w) / (high_52w - low_52w)) * 100.0, 2),
+            unit="pct",
+            period=period,
+            provenance=Provenance(
+                source="computed",
+                identifier=f"computed:{ticker}:range_52w_pos:{as_of_date.isoformat()}",
+                as_of_date=as_of_date,
+                formula="((latest_close - low_52w) / (high_52w - low_52w)) * 100",
+            ),
+        )
+    if sma_50 is not None:
+        metrics["sma_50_usd"] = MetricValue(
+            name="sma_50_usd",
+            value=round(sma_50, 2),
+            unit="USD",
+            period="50D",
+            provenance=Provenance(
+                source="computed",
+                identifier=f"computed:{ticker}:sma50:{as_of_date.isoformat()}",
+                as_of_date=as_of_date,
+                formula="mean(last_50_adj_closes)",
+            ),
+        )
+    if sma_200 is not None and vs_sma_200_pct is not None:
+        metrics["sma_200_usd"] = MetricValue(
+            name="sma_200_usd",
+            value=round(sma_200, 2),
+            unit="USD",
+            period="200D",
+            provenance=Provenance(
+                source="computed",
+                identifier=f"computed:{ticker}:sma200:{as_of_date.isoformat()}",
+                as_of_date=as_of_date,
+                formula="mean(last_200_adj_closes)",
+            ),
+        )
+        metrics["price_vs_sma200_pct"] = MetricValue(
+            name="price_vs_sma200_pct",
+            value=round(vs_sma_200_pct, 2),
+            unit="pct",
+            period="200D",
+            provenance=Provenance(
+                source="computed",
+                identifier=f"computed:{ticker}:price_vs_sma200:{as_of_date.isoformat()}",
+                as_of_date=as_of_date,
+                formula="((latest_close - sma_200) / sma_200) * 100",
             ),
         )
 

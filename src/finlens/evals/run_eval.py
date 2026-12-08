@@ -104,6 +104,20 @@ class FrozenSnapshotProviders:
         tk = ticker.upper()
         return self._identities[tk], self._quarters.get(tk, [])[-quarters:]
 
+    async def fetch_all_statements(
+        self, ticker: str, *, years: int = 5, quarters: int = 8
+    ) -> tuple[
+        CompanyIdentity,
+        list[AnnualFinancialStatement],
+        list[QuarterlyFinancialStatement],
+    ]:
+        tk = ticker.upper()
+        return (
+            self._identities[tk],
+            self._annuals.get(tk, [])[-years:],
+            self._quarters.get(tk, [])[-quarters:],
+        )
+
     async def fetch_market_snapshot(self, ticker: str, *, period: str = "1y") -> MarketSnapshot:
         return self._markets[ticker.upper()]
 
@@ -135,35 +149,60 @@ async def _measure_serial_vs_parallel_speedup(
     providers: FrozenSnapshotProviders,
     retriever: HybridFilingRetriever,
 ) -> tuple[float, float, float]:
-    """Measure realistic Serial vs Parallel worker fan-out P95 latency across sampled tickers."""
+    """Measure real (zero-sleep) serial vs parallel worker execution with alternating order."""
+    from finlens.domain.ratios import compute_financial_ratios, compute_ttm_and_quarterly_metrics
+    from finlens.domain.risk import compute_risk_metrics
+
     sample = tickers[:6]
     serial_times: list[float] = []
     parallel_times: list[float] = []
 
     async def work_fund(tk: str) -> None:
-        await asyncio.sleep(0.08)  # simulated SEC XBRL network RTT
-        await providers.fetch_annual_statements(tk)
+        _, anns, qs = await providers.fetch_all_statements(tk)
+        if anns:
+            await asyncio.to_thread(compute_financial_ratios, anns)
+        if qs:
+            await asyncio.to_thread(compute_ttm_and_quarterly_metrics, qs)
 
-    async def work_rag(tk: str) -> None:
-        await asyncio.sleep(0.09)  # simulated vector/BM25 retrieval RTT
+    async def work_rag(tk: str, tag: str) -> None:
         await asyncio.to_thread(
-            retriever.retrieve, "revenue margin risk factors", ticker=tk, top_k=4
+            retriever.retrieve, f"revenue margin supply chain risk {tag}", ticker=tk, top_k=4
         )
 
     async def work_risk(tk: str) -> None:
-        await asyncio.sleep(0.07)  # simulated market OHLCV RTT
-        await providers.fetch_price_bars(tk)
+        bars = await providers.fetch_price_bars(tk)
+        spy = await providers.fetch_price_bars("SPY")
+        rf = await providers.fetch_risk_free_rate()
+        if len(bars) >= 3:
+            await asyncio.to_thread(
+                compute_risk_metrics,
+                ticker=tk,
+                bars=bars,
+                benchmark_bars=spy,
+                risk_free_rate=rf.rate,
+            )
 
-    for tk in sample:
-        ts0 = time.perf_counter()
-        await work_fund(tk)
-        await work_rag(tk)
-        await work_risk(tk)
-        serial_times.append((time.perf_counter() - ts0) * 1000.0)
+    for idx, tk in enumerate(sample):
+        if idx % 2 == 0:
+            ts0 = time.perf_counter()
+            await work_fund(tk)
+            await work_rag(tk, f"s{idx}")
+            await work_risk(tk)
+            serial_times.append((time.perf_counter() - ts0) * 1000.0)
 
-        tp0 = time.perf_counter()
-        await asyncio.gather(work_fund(tk), work_rag(tk), work_risk(tk))
-        parallel_times.append((time.perf_counter() - tp0) * 1000.0)
+            tp0 = time.perf_counter()
+            await asyncio.gather(work_fund(tk), work_rag(tk, f"p{idx}"), work_risk(tk))
+            parallel_times.append((time.perf_counter() - tp0) * 1000.0)
+        else:
+            tp0 = time.perf_counter()
+            await asyncio.gather(work_fund(tk), work_rag(tk, f"p{idx}"), work_risk(tk))
+            parallel_times.append((time.perf_counter() - tp0) * 1000.0)
+
+            ts0 = time.perf_counter()
+            await work_fund(tk)
+            await work_rag(tk, f"s{idx}")
+            await work_risk(tk)
+            serial_times.append((time.perf_counter() - ts0) * 1000.0)
 
     s_p95 = float(np.percentile(serial_times, 95)) if serial_times else 0.0
     p_p95 = float(np.percentile(parallel_times, 95)) if parallel_times else 0.0
@@ -180,7 +219,7 @@ async def _eval_one_baseline(
 ) -> QuestionEvalOutcome:
     """Mode 1 (Baseline): Naive LLM + SEC RAG only (no deterministic XBRL/risk tools, no Verifier)."""
     t0 = time.perf_counter()
-    before_calls = len(llm_client.call_records)
+    run_id = f"eval-baseline-{q.question_id}"
     try:
         hits = []
         for tk in q.tickers:
@@ -195,7 +234,7 @@ async def _eval_one_baseline(
             f"Retrieved SEC Filing Excerpts:\n{excerpts or '(None)'}"
         )
         draft = await llm_client.complete_json(
-            run_id=f"eval-baseline-{q.question_id}",
+            run_id=run_id,
             node_name="baseline_synthesizer",
             tier="fast",
             system_prompt=BASELINE_SYSTEM_PROMPT,
@@ -203,7 +242,7 @@ async def _eval_one_baseline(
             response_model=_BaselineDraft,
         )
         latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-        cost_usd = sum(r.estimated_cost_usd for r in llm_client.call_records[before_calls:])
+        cost_usd = sum(r.estimated_cost_usd for r in llm_client.call_records if r.run_id == run_id)
 
         num_matched, num_total = score_expected_metrics(
             expected_targets=q.expected_metrics,
@@ -294,7 +333,7 @@ async def _eval_one_orchestrator(
 ) -> QuestionEvalOutcome:
     """Mode 2 (`tools_parallel`) or Mode 3 (`full_verified`) using full FinLensOrchestrator."""
     t0 = time.perf_counter()
-    before_calls = len(llm_client.call_records)
+    run_id = f"eval-{mode}-{q.question_id}"
     enable_verifier = mode == "full_verified"
 
     try:
@@ -303,10 +342,10 @@ async def _eval_one_orchestrator(
             tickers=q.tickers,
             mode=q.mode,
             enable_verifier=enable_verifier,
-            run_id=f"eval-{mode}-{q.question_id}",
+            run_id=run_id,
         )
         latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-        cost_usd = sum(r.estimated_cost_usd for r in llm_client.call_records[before_calls:])
+        cost_usd = sum(r.estimated_cost_usd for r in llm_client.call_records if r.run_id == run_id)
 
         report = state["final_report"]
         retrieved = [h.chunk for h in (state.get("retrieved_chunks") or [])]
@@ -335,7 +374,9 @@ async def _eval_one_orchestrator(
         )
 
         ver_status: Literal["verified", "needs_revision", "flagged", "disabled"] = (
-            report.verification.status if enable_verifier else "disabled"
+            "disabled"
+            if not enable_verifier or report.verification.status == "skipped"
+            else report.verification.status
         )
         repaired = (
             enable_verifier

@@ -27,6 +27,14 @@ class FinancialDataProvider(Protocol):
         self, ticker: str, *, quarters: int = 8
     ) -> tuple[CompanyIdentity, list[QuarterlyFinancialStatement]]: ...
 
+    async def fetch_all_statements(
+        self, ticker: str, *, years: int = 5, quarters: int = 8
+    ) -> tuple[
+        CompanyIdentity,
+        list[AnnualFinancialStatement],
+        list[QuarterlyFinancialStatement],
+    ]: ...
+
 
 class MarketDataProvider(Protocol):
     """Contract for fetching historical OHLCV bars and market valuation snapshot."""
