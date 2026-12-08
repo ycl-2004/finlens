@@ -52,7 +52,8 @@ class QuestionEvalOutcome(BaseModel):
     numerical_matched: int = Field(ge=0)
     numerical_total: int = Field(ge=0)
     hallucinated_claims: int = Field(ge=0)
-    # Graph modes: the post-hoc verifier's reason for each claim behind hallucinated_claims
+    # Graph modes: every post-hoc verifier finding (structured claims, prose figures, citations);
+    # hallucinated_claims counts only the structured numeric ones
     unverified_claims: list[str] = Field(default_factory=list)
     total_numeric_claims: int = Field(ge=0)
     valid_citations: int = Field(ge=0)

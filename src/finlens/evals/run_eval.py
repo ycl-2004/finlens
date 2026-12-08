@@ -351,6 +351,8 @@ async def _eval_one_orchestrator(
             citation_claims=report.citation_claims,
             ground_truth_metrics=gt_metrics,
             retrieved_chunks=retrieved,
+            report_markdown=report.report_markdown,
+            executive_summary=report.executive_summary,
             revision_count=report.revision_count,
             max_revisions=2,
         )
@@ -380,7 +382,11 @@ async def _eval_one_orchestrator(
             numerical_matched=num_matched,
             numerical_total=num_total,
             hallucinated_claims=len(audit.unverified_numeric),
-            unverified_claims=list(audit.unverified_numeric),
+            unverified_claims=[
+                *audit.unverified_numeric,
+                *audit.unverified_prose_numeric,
+                *audit.unverified_citations,
+            ],
             total_numeric_claims=len(report.numeric_claims),
             valid_citations=valid_c,
             total_citations=total_c,

@@ -313,7 +313,7 @@ def render_ablation_markdown(report: AblationReport) -> str:
         for reason in o.unverified_claims
     ]
     if issues:
-        lines.extend(["", "## Failed Runs & Unverified Numeric Claims (graph modes)", ""])
+        lines.extend(["", "## Failed Runs & Verifier Findings (graph modes)", ""])
         lines.extend(f"- `{mode}` `{qid}`: {detail}" for mode, qid, detail in issues)
 
     lines.append("")

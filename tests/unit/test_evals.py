@@ -120,7 +120,7 @@ def test_aggregate_and_render_markdown() -> None:
     md = render_ablation_markdown(report)
     assert "full_verified" in md
     assert "2.60x" in md
-    assert "Unverified Numeric Claims" not in md
+    assert "Verifier Findings" not in md
 
     flagged = outcomes[0].model_copy(
         update={
