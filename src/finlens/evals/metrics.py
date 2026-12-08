@@ -301,5 +301,20 @@ def render_ablation_markdown(report: AblationReport) -> str:
             f"{c.get('filing_rag', 0.0):.2f}% |"
         )
 
+    # Baseline has no tools, so its misses are expected; graph-mode misses are worth reading
+    issues = [
+        (o.ablation_mode, o.question_id, f"run failed: {o.error}")
+        for o in report.outcomes
+        if o.ablation_mode != "baseline" and not o.success
+    ] + [
+        (o.ablation_mode, o.question_id, f"{o.verification_status}: {reason}")
+        for o in report.outcomes
+        if o.ablation_mode != "baseline"
+        for reason in o.unverified_claims
+    ]
+    if issues:
+        lines.extend(["", "## Failed Runs & Unverified Numeric Claims (graph modes)", ""])
+        lines.extend(f"- `{mode}` `{qid}`: {detail}" for mode, qid, detail in issues)
+
     lines.append("")
     return "\n".join(lines)

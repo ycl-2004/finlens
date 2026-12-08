@@ -380,6 +380,7 @@ async def _eval_one_orchestrator(
             numerical_matched=num_matched,
             numerical_total=num_total,
             hallucinated_claims=len(audit.unverified_numeric),
+            unverified_claims=list(audit.unverified_numeric),
             total_numeric_claims=len(report.numeric_claims),
             valid_citations=valid_c,
             total_citations=total_c,

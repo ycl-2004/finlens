@@ -120,6 +120,22 @@ def test_aggregate_and_render_markdown() -> None:
     md = render_ablation_markdown(report)
     assert "full_verified" in md
     assert "2.60x" in md
+    assert "Unverified Numeric Claims" not in md
+
+    flagged = outcomes[0].model_copy(
+        update={
+            "question_id": "Q037",
+            "hallucinated_claims": 1,
+            "verification_status": "flagged",
+            "unverified_claims": ["Numeric mismatch on 'AVGO:roe_pct' (ROE): reported 28.4"],
+        }
+    )
+    failed = outcomes[0].model_copy(
+        update={"question_id": "Q100", "success": False, "error": "Invalid JSON: EOF"}
+    )
+    md = render_ablation_markdown(report.model_copy(update={"outcomes": [flagged, failed]}))
+    assert "- `full_verified` `Q037`: flagged: Numeric mismatch on 'AVGO:roe_pct'" in md
+    assert "- `full_verified` `Q100`: run failed: Invalid JSON: EOF" in md
 
 
 @pytest.mark.unit
