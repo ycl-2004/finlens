@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from datetime import date
+from typing import Literal, cast
 
 from finlens.domain.schemas import FilingChunk
 from finlens.storage.db import DatabaseManager
@@ -74,3 +76,93 @@ class FilingRepository:
                 cur.execute("SELECT COUNT(*) AS cnt FROM filing_chunks")
             row = cur.fetchone()
             return int(row["cnt"]) if row and isinstance(row["cnt"], int) else 0
+
+    @staticmethod
+    def _row_to_chunk(row: dict[str, object]) -> FilingChunk:
+        raw_filing_type = str(row["filing_type"])
+        filing_type = cast(Literal["10-K", "10-Q", "8-K"], raw_filing_type)
+        raw_date = row["filing_date"]
+        filing_dt = (
+            raw_date if isinstance(raw_date, date) else date.fromisoformat(str(raw_date)[:10])
+        )
+        return FilingChunk(
+            chunk_id=str(row["chunk_id"]),
+            ticker=str(row["ticker"]),
+            cik=str(row["cik"]).strip(),
+            filing_type=filing_type,
+            filing_date=filing_dt,
+            section=str(row["section"]),
+            chunk_index=int(str(row["chunk_index"])),
+            content=str(row["content"]),
+            token_count=int(str(row["token_count"])),
+        )
+
+    def search_vector(
+        self,
+        query_embedding: Sequence[float],
+        *,
+        ticker: str | None = None,
+        filing_types: Sequence[str] | None = None,
+        top_k: int = 15,
+    ) -> list[FilingChunk]:
+        """Run pgvector HNSW cosine-distance search over stored SEC filing chunks."""
+        vec_str = _format_pgvector(query_embedding)
+        clauses = ["embedding IS NOT NULL"]
+        params: list[object] = [vec_str]
+        if ticker:
+            clauses.append("ticker = %s")
+            params.append(ticker.upper())
+        if filing_types:
+            clauses.append("filing_type = ANY(%s)")
+            params.append(list(filing_types))
+        where_sql = " AND ".join(clauses)
+        params.append(vec_str)
+        params.append(top_k)
+
+        sql = f"""
+        SELECT chunk_id, ticker, cik, filing_type, filing_date, section,
+               chunk_index, content, token_count
+        FROM filing_chunks
+        WHERE {where_sql}
+        ORDER BY embedding <=> %s::vector
+        LIMIT %s
+        """
+        # First param was redundant if not used in SELECT; keep exact placeholder order
+        params = params[1:]
+        with self._db.connection() as conn, conn.cursor() as cur:
+            cur.execute(sql, tuple(params))
+            rows = cur.fetchall()
+            return [self._row_to_chunk(dict(r)) for r in rows]
+
+    def search_bm25(
+        self,
+        query_text: str,
+        *,
+        ticker: str | None = None,
+        filing_types: Sequence[str] | None = None,
+        top_k: int = 15,
+    ) -> list[FilingChunk]:
+        """Run PostgreSQL full-text search (`ts_rank_cd` over GIN `content_tsv`)."""
+        clauses = ["content_tsv @@ websearch_to_tsquery('english', %s)"]
+        params: list[object] = [query_text]
+        if ticker:
+            clauses.append("ticker = %s")
+            params.append(ticker.upper())
+        if filing_types:
+            clauses.append("filing_type = ANY(%s)")
+            params.append(list(filing_types))
+        where_sql = " AND ".join(clauses)
+        params.extend([query_text, top_k])
+
+        sql = f"""
+        SELECT chunk_id, ticker, cik, filing_type, filing_date, section,
+               chunk_index, content, token_count
+        FROM filing_chunks
+        WHERE {where_sql}
+        ORDER BY ts_rank_cd(content_tsv, websearch_to_tsquery('english', %s)) DESC
+        LIMIT %s
+        """
+        with self._db.connection() as conn, conn.cursor() as cur:
+            cur.execute(sql, tuple(params))
+            rows = cur.fetchall()
+            return [self._row_to_chunk(dict(r)) for r in rows]

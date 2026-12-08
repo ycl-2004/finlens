@@ -104,7 +104,11 @@ class DatabaseManager:
     @contextmanager
     def connection(self) -> Iterator[psycopg.Connection[dict[str, object]]]:
         """Yield a transactional psycopg3 connection returning dict rows."""
-        with psycopg.connect(self._database_url, row_factory=dict_row) as conn:
+        with psycopg.connect(
+            self._database_url,
+            row_factory=dict_row,
+            connect_timeout=3,
+        ) as conn:
             yield conn
 
     def init_schema(self) -> None:

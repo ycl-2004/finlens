@@ -1,0 +1,134 @@
+"""Offline unit tests for SEC filing HTML cleaning, section chunking, and hybrid RRF RAG."""
+
+from __future__ import annotations
+
+from datetime import date
+
+import pytest
+
+from finlens.domain.schemas import FilingChunk, FilingDocument
+from finlens.providers.sec_filings import clean_sec_filing_html, extract_recent_filing_metadata
+from finlens.rag.chunker import chunk_filing_document
+from finlens.rag.embeddings import DeterministicHashEmbedder
+from finlens.rag.retriever import HybridFilingRetriever, reciprocal_rank_fusion
+
+
+@pytest.mark.unit
+def test_clean_sec_filing_html_and_extract_metadata() -> None:
+    raw_html = """
+    <html><head><style>.x{color:red}</style><script>alert(1)</script></head>
+    <body><ix:hidden>secret xbrl</ix:hidden>
+    <h1>ITEM 1A. RISK FACTORS</h1>
+    <p>Export controls on advanced GPUs could materially impact Data Center revenue.</p>
+    </body></html>
+    """
+    cleaned = clean_sec_filing_html(raw_html)
+    assert "alert(1)" not in cleaned
+    assert "secret xbrl" not in cleaned
+    assert "ITEM 1A. RISK FACTORS" in cleaned
+    assert "Export controls" in cleaned
+
+    submissions_payload = {
+        "filings": {
+            "recent": {
+                "form": ["8-K", "10-Q", "10-K", "4", "10-K"],
+                "accessionNumber": [
+                    "0001-26-01",
+                    "0001-26-02",
+                    "0001-26-03",
+                    "0001-26-04",
+                    "0001-25-05",
+                ],
+                "filingDate": [
+                    "2026-03-01",
+                    "2026-05-28",
+                    "2026-02-26",
+                    "2026-02-20",
+                    "2025-02-26",
+                ],
+                "reportDate": ["2026-03-01", "2026-04-26", "2026-01-25", "", "2025-01-26"],
+                "primaryDocument": ["k8.htm", "q1.htm", "k10.htm", "f4.xml", "k10_prev.htm"],
+            }
+        }
+    }
+    selected = extract_recent_filing_metadata(
+        payload=submissions_payload,
+        forms=("10-K", "10-Q", "8-K"),
+        limit_per_form={"10-K": 1, "10-Q": 1, "8-K": 1},
+    )
+    assert [m["form"] for m in selected] == ["8-K", "10-Q", "10-K"]
+
+
+@pytest.mark.unit
+def test_section_chunker_and_hybrid_rrf_retriever() -> None:
+    doc = FilingDocument(
+        ticker="NVDA",
+        cik="0001045810",
+        accession_number="0001045810-26-000010",
+        filing_type="10-K",
+        filing_date=date(2026, 2, 26),
+        primary_document="nvda-20260125.htm",
+        source_url="https://www.sec.gov/Archives/edgar/data/1045810/000104581026000010/nvda-20260125.htm",
+        text=(
+            "ITEM 1A. RISK FACTORS\n"
+            + (
+                "Export control restrictions, foundry concentration at TSMC, and supply chain "
+                "constraints for Blackwell GPUs and HBM memory could adversely affect our revenue. "
+            )
+            * 12
+            + "\n\nITEM 7. MANAGEMENT'S DISCUSSION AND ANALYSIS\n"
+            + (
+                "Data Center revenue grew sharply driven by strong demand for Blackwell architecture "
+                "AI training and inference platforms across hyperscale cloud providers. "
+            )
+            * 12
+        ),
+    )
+
+    chunks = chunk_filing_document(doc, chunk_words=80, overlap_words=16)
+    assert len(chunks) >= 2
+    sections = {c.section for c in chunks}
+    assert "Item1A" in sections
+    assert "Item7" in sections
+    assert any(c.chunk_id.startswith("NVDA:10-K:2026-02-26:Item1A:") for c in chunks)
+
+    embedder = DeterministicHashEmbedder(dimension=128)
+    retriever = HybridFilingRetriever(embedder=embedder, filing_repo=None)
+    indexed = retriever.index_chunks(chunks)
+    assert indexed == len(chunks)
+
+    hits = retriever.retrieve(
+        "TSMC foundry supply chain export control risk", ticker="NVDA", top_k=3
+    )
+    assert hits
+    assert hits[0].chunk.section == "Item1A"
+    assert hits[0].rrf_score > 0.0
+
+    # Verify TTL cache returns identical hits on normalized query repeat
+    hits_cached = retriever.retrieve(
+        "  TSMC   foundry supply chain export control risk  ", ticker="NVDA", top_k=3
+    )
+    assert [h.chunk.chunk_id for h in hits_cached] == [h.chunk.chunk_id for h in hits]
+
+
+@pytest.mark.unit
+def test_reciprocal_rank_fusion_boosts_dual_hits() -> None:
+    def mk(cid: str) -> FilingChunk:
+        return FilingChunk(
+            chunk_id=cid,
+            ticker="NVDA",
+            cik="0001045810",
+            filing_type="10-K",
+            filing_date=date(2026, 2, 26),
+            section="Item1A",
+            chunk_index=0,
+            content=f"content {cid}",
+            token_count=10,
+        )
+
+    c1, c2, c3 = mk("c1"), mk("c2"), mk("c3")
+    # c2 appears in BOTH vector (#2) and BM25 (#1), so RRF should rank c2 above single-list c1/c3
+    fused = reciprocal_rank_fusion([c1, c2], [c2, c3], k=60, top_k=3)
+    assert fused[0].chunk.chunk_id == "c2"
+    assert fused[0].vector_rank == 2
+    assert fused[0].bm25_rank == 1

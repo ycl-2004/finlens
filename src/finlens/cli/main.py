@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from typing import Annotated
 
 import typer
 from rich.console import Console
@@ -152,3 +153,122 @@ def snapshot(
 ) -> None:
     """Run a live Phase 1 deterministic financial snapshot using SEC XBRL, yfinance, and FRED."""
     asyncio.run(_run_snapshot(ticker, years))
+
+
+async def _run_ingest(ticker: str) -> None:
+    from finlens.providers.sec_filings import SecFilingTextProvider
+    from finlens.rag.chunker import chunk_filing_document
+    from finlens.rag.embeddings import create_embedding_provider
+    from finlens.rag.retriever import HybridFilingRetriever
+    from finlens.storage.filing_repo import FilingRepository
+
+    settings = get_settings()
+    provider = SecFilingTextProvider(
+        user_agent=settings.sec_user_agent,
+        rate_limit_rps=settings.sec_rate_limit_rps,
+    )
+    identity, docs = await provider.fetch_recent_filings(
+        ticker,
+        forms=("10-K", "10-Q", "8-K"),
+        limit_per_form={"10-K": 1, "10-Q": 1, "8-K": 1},
+    )
+    chunks = []
+    for doc in docs:
+        chunks.extend(chunk_filing_document(doc))
+
+    db = DatabaseManager(settings.database_url, embedding_dim=settings.embedding_dim)
+    embedder = create_embedding_provider(settings)
+    retriever = HybridFilingRetriever(embedder=embedder, filing_repo=FilingRepository(db))
+    count = retriever.index_chunks(chunks)
+    console.print(
+        f"[green]Ingested {count} SEC filing chunks[/green] for "
+        f"[bold]{identity.company_name} ({identity.ticker})[/bold] from {len(docs)} filing(s)."
+    )
+
+
+@app.command("ingest")
+def ingest(
+    ticker: str = typer.Argument(
+        ..., help="US equity ticker symbol to ingest 10-K/10-Q/8-K filings."
+    ),
+) -> None:
+    """Download, section-chunk, embed, and index recent SEC filings for hybrid RAG."""
+    asyncio.run(_run_ingest(ticker))
+
+
+async def _run_agent_workflow(
+    *,
+    tickers: list[str],
+    query: str,
+    mode: str,
+    verify: bool,
+) -> None:
+    from finlens.api.deps import build_runtime
+
+    runtime = build_runtime()
+    state = await runtime.orchestrator.run(
+        query=query,
+        tickers=tickers,
+        mode=mode,
+        enable_verifier=verify,
+    )
+    report = state.get("final_report")
+    if report is None:
+        console.print("[red]Analysis failed to produce a report.[/red]")
+        raise typer.Exit(code=1)
+
+    badge = (
+        "[bold green]VERIFIED[/bold green]"
+        if report.verification.status == "verified"
+        else f"[bold yellow]{report.verification.status.upper()}[/bold yellow]"
+    )
+    console.print(
+        f"\n[bold cyan]FinLens Report ({', '.join(report.tickers)})[/bold cyan] | "
+        f"Status: {badge} | Revisions: {report.revision_count} | "
+        f"Numeric: {report.verification.numeric_pass_rate * 100:.0f}% | "
+        f"Citations: {report.verification.citation_pass_rate * 100:.0f}%\n"
+    )
+    console.print(report.report_markdown)
+    console.print(f"\n[dim]{report.disclaimer}[/dim]")
+
+
+@app.command("analyze")
+def analyze(
+    ticker: str = typer.Argument(..., help="US equity ticker symbol, e.g. NVDA."),
+    query: str = typer.Option("", "--query", "-q", help="Optional custom analysis question."),
+    verify: bool = typer.Option(True, "--verify/--no-verify", help="Enable Dual-Layer Verifier."),
+) -> None:
+    """Run the full parallel LangGraph Multi-Agent + Verifier analysis for one US equity."""
+    norm = ticker.strip().upper()
+    q = query.strip() or f"Provide a comprehensive verified financial analysis of {norm}."
+    asyncio.run(_run_agent_workflow(tickers=[norm], query=q, mode="single_stock", verify=verify))
+
+
+@app.command("compare")
+def compare(
+    tickers: Annotated[list[str], typer.Argument(help="Two to four US tickers, e.g. NVDA AMD.")],
+    query: str = typer.Option("", "--query", "-q", help="Optional comparison focus."),
+    verify: bool = typer.Option(True, "--verify/--no-verify", help="Enable Dual-Layer Verifier."),
+) -> None:
+    """Run a verified side-by-side peer comparison across 2 to 4 US equities."""
+    norm = [t.strip().upper() for t in tickers if t.strip()]
+    if len(norm) < 2:
+        console.print(
+            "[red]Please provide at least 2 tickers (e.g. finlens compare NVDA AMD).[/red]"
+        )
+        raise typer.Exit(code=1)
+    q = query.strip() or f"Compare {' vs '.join(norm)} across fundamentals, valuation, and risk."
+    asyncio.run(_run_agent_workflow(tickers=norm, query=q, mode="peer_compare", verify=verify))
+
+
+@app.command("serve")
+def serve(
+    host: str = typer.Option("127.0.0.1", "--host", help="Bind host."),
+    port: int = typer.Option(8000, "--port", help="Bind port."),
+) -> None:
+    """Start the FinLens FastAPI REST + SSE server."""
+    import uvicorn
+
+    from finlens.api.app import create_app
+
+    uvicorn.run(create_app(), host=host, port=port)

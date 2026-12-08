@@ -1,0 +1,213 @@
+"""Hybrid SEC filing retriever combining vector similarity, BM25/FTS, RRF fusion, and TTL cache."""
+
+from __future__ import annotations
+
+import math
+import re
+import time
+from collections import Counter
+from collections.abc import Sequence
+
+import numpy as np
+
+from finlens.domain.schemas import FilingChunk, RetrievedChunk
+from finlens.rag.embeddings import EmbeddingProvider
+from finlens.storage.filing_repo import FilingRepository
+
+_TOKEN_RE = re.compile(r"[a-z0-9]+")
+
+
+def reciprocal_rank_fusion(
+    vector_hits: Sequence[FilingChunk],
+    bm25_hits: Sequence[FilingChunk],
+    *,
+    k: int = 60,
+    top_k: int = 6,
+) -> list[RetrievedChunk]:
+    """Fuse dense vector hits and sparse BM25 hits via Reciprocal Rank Fusion (RRF)."""
+    scores: dict[str, float] = {}
+    chunks_by_id: dict[str, FilingChunk] = {}
+    v_ranks: dict[str, int] = {}
+    b_ranks: dict[str, int] = {}
+
+    for rank, chunk in enumerate(vector_hits, start=1):
+        cid = chunk.chunk_id
+        chunks_by_id[cid] = chunk
+        v_ranks[cid] = rank
+        scores[cid] = scores.get(cid, 0.0) + 1.0 / (k + rank)
+
+    for rank, chunk in enumerate(bm25_hits, start=1):
+        cid = chunk.chunk_id
+        chunks_by_id[cid] = chunk
+        b_ranks[cid] = rank
+        scores[cid] = scores.get(cid, 0.0) + 1.0 / (k + rank)
+
+    ranked_ids = sorted(scores.keys(), key=lambda cid: (-scores[cid], cid))[:top_k]
+    return [
+        RetrievedChunk(
+            chunk=chunks_by_id[cid],
+            rrf_score=round(scores[cid], 6),
+            vector_rank=v_ranks.get(cid),
+            bm25_rank=b_ranks.get(cid),
+        )
+        for cid in ranked_ids
+    ]
+
+
+def _in_memory_bm25_search(
+    query: str,
+    chunks: Sequence[FilingChunk],
+    *,
+    top_k: int = 15,
+    k1: float = 1.5,
+    b: float = 0.75,
+) -> list[FilingChunk]:
+    q_tokens = _TOKEN_RE.findall(query.lower())
+    if not q_tokens or not chunks:
+        return []
+
+    doc_tokens = [_TOKEN_RE.findall(c.content.lower()) for c in chunks]
+    doc_lens = [len(t) for t in doc_tokens]
+    avg_dl = sum(doc_lens) / max(len(doc_lens), 1)
+    n_docs = len(chunks)
+
+    df: Counter[str] = Counter()
+    for toks in doc_tokens:
+        for term in set(toks):
+            df[term] += 1
+
+    scored: list[tuple[float, int, FilingChunk]] = []
+    for idx, (chunk, toks) in enumerate(zip(chunks, doc_tokens, strict=True)):
+        tf = Counter(toks)
+        dl = doc_lens[idx]
+        score = 0.0
+        for term in q_tokens:
+            freq = tf.get(term, 0)
+            if freq == 0:
+                continue
+            idf = math.log((n_docs - df[term] + 0.5) / (df[term] + 0.5) + 1.0)
+            denom = freq + k1 * (1.0 - b + b * dl / max(avg_dl, 1.0))
+            score += idf * (freq * (k1 + 1.0)) / max(denom, 1e-9)
+        if score > 0.0:
+            scored.append((score, idx, chunk))
+
+    scored.sort(key=lambda item: (-item[0], item[1]))
+    return [c for _, _, c in scored[:top_k]]
+
+
+class HybridFilingRetriever:
+    """Hybrid retriever supporting PostgreSQL + pgvector with seamless in-memory fallback + TTL cache."""
+
+    def __init__(
+        self,
+        *,
+        embedder: EmbeddingProvider,
+        filing_repo: FilingRepository | None = None,
+        cache_ttl_seconds: int = 300,
+    ) -> None:
+        self._embedder = embedder
+        self._repo = filing_repo
+        self._cache_ttl = cache_ttl_seconds
+        self._query_cache: dict[
+            tuple[str, str, tuple[str, ...], int], tuple[float, list[RetrievedChunk]]
+        ] = {}
+        # In-memory index fallback for offline tests or Docker-free local runs
+        self._mem_chunks: list[FilingChunk] = []
+        self._mem_vectors: list[np.ndarray] = []
+
+    def index_chunks(self, chunks: Sequence[FilingChunk]) -> int:
+        """Embed and index chunks into PostgreSQL + pgvector (or in-memory store)."""
+        if not chunks:
+            return 0
+        vectors = self._embedder.embed_texts([c.content for c in chunks])
+        if self._repo is not None:
+            try:
+                return self._repo.upsert_chunks(chunks, vectors)
+            except Exception:
+                # Graceful fallback to in-memory store if Docker Postgres is stopped
+                pass
+
+        existing_ids = {c.chunk_id for c in self._mem_chunks}
+        added = 0
+        for chunk, vec in zip(chunks, vectors, strict=True):
+            if chunk.chunk_id in existing_ids:
+                continue
+            self._mem_chunks.append(chunk)
+            self._mem_vectors.append(np.asarray(vec, dtype=np.float64))
+            existing_ids.add(chunk.chunk_id)
+            added += 1
+        return added
+
+    def retrieve(
+        self,
+        query: str,
+        *,
+        ticker: str | None = None,
+        filing_types: Sequence[str] | None = None,
+        top_k: int = 6,
+        rrf_k: int = 60,
+    ) -> list[RetrievedChunk]:
+        """Execute hybrid vector + BM25 search with RRF fusion and normalized TTL query caching."""
+        norm_query = " ".join(query.lower().split())
+        norm_ticker = ticker.upper() if ticker else ""
+        norm_forms = tuple(sorted(filing_types)) if filing_types else ()
+        cache_key = (norm_query, norm_ticker, norm_forms, top_k)
+
+        now = time.monotonic()
+        cached = self._query_cache.get(cache_key)
+        if cached is not None and (now - cached[0]) <= self._cache_ttl:
+            return cached[1]
+
+        query_vec = self._embedder.embed_query(query)
+        vector_hits: list[FilingChunk] = []
+        bm25_hits: list[FilingChunk] = []
+
+        used_db = False
+        if self._repo is not None:
+            try:
+                vector_hits = self._repo.search_vector(
+                    query_vec,
+                    ticker=ticker,
+                    filing_types=filing_types,
+                    top_k=max(top_k * 3, 15),
+                )
+                bm25_hits = self._repo.search_bm25(
+                    query,
+                    ticker=ticker,
+                    filing_types=filing_types,
+                    top_k=max(top_k * 3, 15),
+                )
+                used_db = bool(vector_hits or bm25_hits)
+            except Exception:
+                used_db = False
+
+        if not used_db and self._mem_chunks:
+            filtered_pairs = [
+                (c, v)
+                for c, v in zip(self._mem_chunks, self._mem_vectors, strict=True)
+                if (not norm_ticker or c.ticker.upper() == norm_ticker)
+                and (not norm_forms or c.filing_type in norm_forms)
+            ]
+            if filtered_pairs:
+                q_arr = np.asarray(query_vec, dtype=np.float64)
+                q_norm = float(np.linalg.norm(q_arr))
+                scored_vec: list[tuple[float, int, FilingChunk]] = []
+                for idx, (chunk, vec) in enumerate(filtered_pairs):
+                    v_norm = float(np.linalg.norm(vec))
+                    sim = (
+                        float(np.dot(q_arr, vec) / (q_norm * v_norm))
+                        if q_norm > 0.0 and v_norm > 0.0
+                        else 0.0
+                    )
+                    scored_vec.append((sim, idx, chunk))
+                scored_vec.sort(key=lambda item: (-item[0], item[1]))
+                vector_hits = [c for _, _, c in scored_vec[: max(top_k * 3, 15)]]
+                bm25_hits = _in_memory_bm25_search(
+                    query,
+                    [c for c, _ in filtered_pairs],
+                    top_k=max(top_k * 3, 15),
+                )
+
+        fused = reciprocal_rank_fusion(vector_hits, bm25_hits, k=rrf_k, top_k=top_k)
+        self._query_cache[cache_key] = (now, fused)
+        return fused

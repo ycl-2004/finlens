@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from datetime import date
 from typing import Any
 
@@ -52,7 +53,13 @@ def _optional_float(info: dict[str, Any], key: str) -> float | None:
 
 
 class YFinanceMarketProvider:
-    """Async wrapper around yfinance for US equity prices and market metadata."""
+    """Async concurrency-safe wrapper around yfinance with short-lived in-memory caching."""
+
+    def __init__(self, *, cache_ttl_seconds: int = 300) -> None:
+        self._lock = asyncio.Lock()
+        self._cache_ttl = cache_ttl_seconds
+        self._bars_cache: dict[tuple[str, str], tuple[float, list[PriceBar]]] = {}
+        self._snapshot_cache: dict[tuple[str, str], tuple[float, MarketSnapshot]] = {}
 
     def _fetch_bars_sync(self, ticker: str, period: str) -> list[PriceBar]:
         tk = yf.Ticker(ticker.upper())
@@ -93,9 +100,36 @@ class YFinanceMarketProvider:
         )
 
     async def fetch_price_bars(self, ticker: str, *, period: str = "1y") -> list[PriceBar]:
-        """Fetch historical daily OHLCV bars asynchronously."""
-        return await asyncio.to_thread(self._fetch_bars_sync, ticker, period)
+        """Fetch historical daily OHLCV bars asynchronously with concurrency lock & cache."""
+        key = (ticker.upper(), period)
+        now = time.monotonic()
+        cached = self._bars_cache.get(key)
+        if cached is not None and (now - cached[0]) <= self._cache_ttl:
+            return cached[1]
+
+        async with self._lock:
+            cached = self._bars_cache.get(key)
+            if cached is not None and (time.monotonic() - cached[0]) <= self._cache_ttl:
+                return cached[1]
+            bars = await asyncio.to_thread(self._fetch_bars_sync, ticker, period)
+            self._bars_cache[key] = (time.monotonic(), bars)
+            return bars
 
     async def fetch_market_snapshot(self, ticker: str, *, period: str = "1y") -> MarketSnapshot:
-        """Fetch current market metadata and historical OHLCV bars asynchronously."""
-        return await asyncio.to_thread(self._fetch_snapshot_sync, ticker, period)
+        """Fetch current market metadata and historical OHLCV bars safely with caching."""
+        key = (ticker.upper(), period)
+        now = time.monotonic()
+        cached = self._snapshot_cache.get(key)
+        if cached is not None and (now - cached[0]) <= self._cache_ttl:
+            return cached[1]
+
+        async with self._lock:
+            cached = self._snapshot_cache.get(key)
+            if cached is not None and (time.monotonic() - cached[0]) <= self._cache_ttl:
+                return cached[1]
+            snap = await asyncio.to_thread(self._fetch_snapshot_sync, ticker, period)
+            ts = time.monotonic()
+            self._snapshot_cache[key] = (ts, snap)
+            if snap.bars:
+                self._bars_cache[key] = (ts, snap.bars)
+            return snap

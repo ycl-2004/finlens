@@ -27,6 +27,7 @@ from finlens.domain.schemas import (
     VerificationResult,
 )
 from finlens.domain.valuation import compute_dcf_valuation, compute_valuation_multiples
+from finlens.domain.verifier import verify_report_claims
 
 __all__ = [
     "AnnualFinancialStatement",
@@ -57,4 +58,5 @@ __all__ = [
     "compute_ttm_and_quarterly_metrics",
     "compute_valuation_multiples",
     "evaluate_safe_expression",
+    "verify_report_claims",
 ]

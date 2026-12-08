@@ -298,3 +298,74 @@ class LLMCallRecord(BaseModel):
     status: Literal["ok", "error", "replayed"]
     error_message: str | None = None
     created_at: datetime
+
+
+class FilingDocument(BaseModel):
+    """Cleaned SEC 10-K/10-Q/8-K filing document fetched from SEC EDGAR Archives."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    ticker: str
+    cik: str = Field(pattern=r"^\d{10}$")
+    accession_number: str = Field(min_length=1)
+    filing_type: Literal["10-K", "10-Q", "8-K"]
+    filing_date: date
+    report_date: date | None = None
+    primary_document: str = Field(min_length=1)
+    source_url: str = Field(min_length=1)
+    text: str = Field(min_length=1)
+
+
+class RetrievedChunk(BaseModel):
+    """SEC filing chunk paired with hybrid RRF retrieval score."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    chunk: FilingChunk
+    rrf_score: float = Field(ge=0.0)
+    vector_rank: int | None = None
+    bm25_rank: int | None = None
+
+
+class AnalysisPlan(BaseModel):
+    """Structured execution plan produced by the Planner node."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    mode: Literal["single_stock", "peer_compare", "filing_diff"]
+    tickers: list[str] = Field(min_length=1, max_length=4)
+    focus_questions: list[str] = Field(default_factory=list)
+    rag_queries: list[str] = Field(default_factory=list)
+
+
+class NodeTraceEvent(BaseModel):
+    """Observability event emitted by each LangGraph node for SSE streaming and replay."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    node: str
+    status: Literal["started", "completed", "error"]
+    latency_ms: float = Field(default=0.0, ge=0.0)
+    summary: str = ""
+    details: dict[str, object] = Field(default_factory=dict)
+
+
+class EquityResearchReport(BaseModel):
+    """Final verifiable equity research memo emitted by the Synthesizer + Verifier pipeline."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    run_id: str
+    mode: Literal["single_stock", "peer_compare", "filing_diff"]
+    tickers: list[str] = Field(min_length=1)
+    as_of_date: date
+    executive_summary: str = Field(min_length=1)
+    report_markdown: str = Field(min_length=1)
+    numeric_claims: list[NumericClaim] = Field(default_factory=list)
+    citation_claims: list[CitationClaim] = Field(default_factory=list)
+    verification: VerificationResult
+    revision_count: int = Field(default=0, ge=0)
+    disclaimer: str = (
+        "For informational and educational research purposes only. "
+        "Does not constitute personalized investment, legal, or tax advice."
+    )

@@ -1,0 +1,288 @@
+"""Offline end-to-end tests for parallel LangGraph self-correction loop and FastAPI REST/SSE API."""
+
+from __future__ import annotations
+
+import json
+from datetime import date, timedelta
+
+import pytest
+from fastapi.testclient import TestClient
+
+from finlens.agents.graph import FinLensOrchestrator
+from finlens.agents.llm_client import ModelTier, ReplayLLMClient
+from finlens.api.app import create_app
+from finlens.api.deps import AppRuntime
+from finlens.config import Settings
+from finlens.domain.schemas import (
+    AnnualFinancialStatement,
+    CompanyIdentity,
+    FilingChunk,
+    MarketSnapshot,
+    PriceBar,
+    Provenance,
+    QuarterlyFinancialStatement,
+    RiskFreeRateQuote,
+)
+from finlens.rag.embeddings import DeterministicHashEmbedder
+from finlens.rag.retriever import HybridFilingRetriever
+
+
+class _FakeSecProvider:
+    async def resolve_company(self, ticker: str) -> CompanyIdentity:
+        return CompanyIdentity(ticker=ticker.upper(), cik="0001045810", company_name="NVIDIA CORP")
+
+    async def fetch_annual_statements(
+        self, ticker: str, *, years: int = 5
+    ) -> tuple[CompanyIdentity, list[AnnualFinancialStatement]]:
+        identity = await self.resolve_company(ticker)
+        return identity, [
+            AnnualFinancialStatement(
+                ticker=identity.ticker,
+                cik=identity.cik,
+                fiscal_year=2025,
+                period_end=date(2025, 1, 26),
+                filed_date=date(2025, 2, 26),
+                revenue=130_497_000_000.0,
+                gross_profit=97_858_000_000.0,
+                operating_income=81_453_000_000.0,
+                net_income=72_880_000_000.0,
+                operating_cash_flow=64_089_000_000.0,
+                capex=3_236_000_000.0,
+                free_cash_flow=60_853_000_000.0,
+                total_assets=111_601_000_000.0,
+                shareholders_equity=79_327_000_000.0,
+                cash_and_equivalents=8_589_000_000.0,
+                total_debt=8_463_000_000.0,
+                diluted_shares=24_804_000_000.0,
+                source_tags={"revenue": "Revenues", "net_income": "NetIncomeLoss"},
+            )
+        ]
+
+    async def fetch_quarterly_statements(
+        self, ticker: str, *, quarters: int = 8
+    ) -> tuple[CompanyIdentity, list[QuarterlyFinancialStatement]]:
+        identity = await self.resolve_company(ticker)
+        return identity, []
+
+
+class _FakeMarketProvider:
+    def _bars(self, scale: float = 1.0) -> list[PriceBar]:
+        start = date(2025, 1, 2)
+        closes = [100.0, 102.0, 99.0, 104.0, 103.0, 107.0, 105.0, 110.0, 108.0, 112.0]
+        return [
+            PriceBar(
+                trade_date=start + timedelta(days=i),
+                open=c * scale,
+                high=c * scale,
+                low=c * scale,
+                close=c * scale,
+                adj_close=c * scale,
+                volume=1_000_000,
+            )
+            for i, c in enumerate(closes)
+        ]
+
+    async def fetch_price_bars(self, ticker: str, *, period: str = "1y") -> list[PriceBar]:
+        return self._bars(scale=1.0 if ticker == "SPY" else 1.2)
+
+    async def fetch_market_snapshot(self, ticker: str, *, period: str = "1y") -> MarketSnapshot:
+        bars = self._bars(scale=1.2)
+        return MarketSnapshot(
+            ticker=ticker.upper(),
+            as_of_date=bars[-1].trade_date,
+            current_price=134.4,
+            market_cap=3_300_000_000_000.0,
+            shares_outstanding=24_804_000_000.0,
+            bars=bars,
+        )
+
+
+class _FakeMacroProvider:
+    async def fetch_risk_free_rate(self) -> RiskFreeRateQuote:
+        return RiskFreeRateQuote(
+            series_id="DGS10",
+            rate=0.045,
+            as_of_date=date(2025, 2, 14),
+            is_fallback=False,
+            provenance=Provenance(
+                source="fred",
+                identifier="fred:DGS10:2025-02-14",
+                as_of_date=date(2025, 2, 14),
+            ),
+        )
+
+
+def _seeded_retriever() -> HybridFilingRetriever:
+    retriever = HybridFilingRetriever(embedder=DeterministicHashEmbedder(dimension=64))
+    retriever.index_chunks(
+        [
+            FilingChunk(
+                chunk_id="NVDA:10-K:2025-02-26:Item1A:000",
+                ticker="NVDA",
+                cik="0001045810",
+                filing_type="10-K",
+                filing_date=date(2025, 2, 26),
+                section="Item1A",
+                chunk_index=0,
+                content="Supply chain concentration at TSMC and export controls pose material risks.",
+                token_count=20,
+            )
+        ]
+    )
+    return retriever
+
+
+@pytest.mark.unit
+async def test_langgraph_parallel_fanout_and_verifier_self_correction_loop() -> None:
+    synth_attempts = {"count": 0}
+
+    def responder(node_name: str, tier: ModelTier, user_prompt: str) -> str:
+        if node_name == "planner":
+            return json.dumps(
+                {
+                    "mode": "single_stock",
+                    "tickers": ["NVDA"],
+                    "focus_questions": ["Analyze NVDA revenue and risks"],
+                    "rag_queries": ["TSMC supply chain export controls risk"],
+                }
+            )
+        if node_name == "synthesizer":
+            synth_attempts["count"] += 1
+            if synth_attempts["count"] == 1:
+                # Attempt 1: deliberately inject +5% numeric hallucination AND fake chunk_id
+                return json.dumps(
+                    {
+                        "executive_summary": "NVDA generated $137.02B in FY2025 revenue.",
+                        "report_markdown": "## Summary\nRevenue was $137.02B [FAKE:000].",
+                        "numeric_claims": [
+                            {
+                                "claim_text": "Revenue $137.02B",
+                                "metric_name": "revenue_usd",
+                                "reported_value": 137.02,
+                                "unit": "USD_B",
+                                "source_metric_id": "NVDA:revenue_usd",
+                            }
+                        ],
+                        "citation_claims": [
+                            {
+                                "statement": "Export control risks",
+                                "chunk_id": "FAKE:000",
+                            }
+                        ],
+                    }
+                )
+            # Attempt 2: must see Verifier feedback and self-correct to exact verified numbers
+            assert "VERIFIER REVISION FEEDBACK" in user_prompt
+            return json.dumps(
+                {
+                    "executive_summary": "NVDA generated $130.50B in FY2025 revenue.",
+                    "report_markdown": "## Summary\nRevenue was $130.50B [NVDA:10-K:2025-02-26:Item1A:000].",
+                    "numeric_claims": [
+                        {
+                            "claim_text": "Revenue $130.50B",
+                            "metric_name": "revenue_usd",
+                            "reported_value": 130.497,
+                            "unit": "USD_B",
+                            "source_metric_id": "NVDA:revenue_usd",
+                        }
+                    ],
+                    "citation_claims": [
+                        {
+                            "statement": "TSMC supply chain and export control risks",
+                            "chunk_id": "NVDA:10-K:2025-02-26:Item1A:000",
+                        }
+                    ],
+                }
+            )
+        raise AssertionError(f"Unexpected node: {node_name}")
+
+    llm = ReplayLLMClient(responder)
+    orch = FinLensOrchestrator(
+        llm_client=llm,
+        sec_provider=_FakeSecProvider(),
+        market_provider=_FakeMarketProvider(),
+        macro_provider=_FakeMacroProvider(),
+        retriever=_seeded_retriever(),
+    )
+
+    state = await orch.run(query="Analyze NVDA", tickers=["NVDA"], mode="single_stock")
+    report = state["final_report"]
+    assert report.verification.status == "verified"
+    assert report.revision_count == 1
+    assert synth_attempts["count"] == 2
+
+    node_names = [ev.node for ev in state["trace_events"]]
+    assert "planner" in node_names
+    assert "fundamentals" in node_names
+    assert "filing_rag" in node_names
+    assert "quant_risk" in node_names
+    assert node_names.count("synthesizer") == 2
+    assert node_names.count("verifier") == 2
+
+
+@pytest.mark.unit
+def test_fastapi_analyze_sse_stream_and_llmops_metrics() -> None:
+    def responder(node_name: str, tier: ModelTier, user_prompt: str) -> str:
+        if node_name == "planner":
+            return json.dumps(
+                {
+                    "mode": "single_stock",
+                    "tickers": ["NVDA"],
+                    "focus_questions": ["Revenue"],
+                    "rag_queries": ["TSMC export controls"],
+                }
+            )
+        return json.dumps(
+            {
+                "executive_summary": "NVDA FY2025 revenue reached $130.50B.",
+                "report_markdown": "## NVDA\nVerified $130.50B [NVDA:10-K:2025-02-26:Item1A:000].",
+                "numeric_claims": [
+                    {
+                        "claim_text": "Revenue $130.50B",
+                        "metric_name": "revenue_usd",
+                        "reported_value": 130.497,
+                        "unit": "USD_B",
+                        "source_metric_id": "NVDA:revenue_usd",
+                    }
+                ],
+                "citation_claims": [
+                    {
+                        "statement": "Export control risks",
+                        "chunk_id": "NVDA:10-K:2025-02-26:Item1A:000",
+                    }
+                ],
+            }
+        )
+
+    llm = ReplayLLMClient(responder)
+    orch = FinLensOrchestrator(
+        llm_client=llm,
+        sec_provider=_FakeSecProvider(),
+        market_provider=_FakeMarketProvider(),
+        macro_provider=_FakeMacroProvider(),
+        retriever=_seeded_retriever(),
+    )
+    runtime = AppRuntime(settings=Settings(), orchestrator=orch, llm_client=llm, llmops_repo=None)
+    app = create_app(runtime=runtime)
+    client = TestClient(app)
+
+    assert client.get("/health").status_code == 200
+
+    resp = client.post("/api/analyze", json={"ticker": "NVDA"})
+    assert resp.status_code == 200
+    body = resp.json()
+    run_id = body["run_id"]
+    assert body["report"]["verification"]["status"] == "verified"
+    assert "NVDA" in body["dcf_results"]
+
+    # Stream trace via SSE
+    sse_resp = client.get(f"/api/runs/{run_id}/stream")
+    assert sse_resp.status_code == 200
+    assert "event: trace" in sse_resp.text
+    assert "event: report" in sse_resp.text
+    assert "event: done" in sse_resp.text
+
+    # LLMOps metrics reflect replayed calls
+    m_resp = client.get("/api/llmops/metrics")
+    assert m_resp.status_code == 200
+    assert m_resp.json()["summary"]["total_calls"] >= 2
