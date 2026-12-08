@@ -1,0 +1,101 @@
+"""yfinance market data adapter returning typed OHLCV bars and valuation snapshots."""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import date
+from typing import Any
+
+import pandas as pd
+import yfinance as yf
+
+from finlens.domain.schemas import MarketSnapshot, PriceBar
+
+
+def _dataframe_to_price_bars(df: pd.DataFrame) -> list[PriceBar]:
+    if df.empty:
+        return []
+
+    bars: list[PriceBar] = []
+    for idx, row in df.iterrows():
+        trade_dt: date = idx.date() if hasattr(idx, "date") else date.fromisoformat(str(idx)[:10])
+        open_v = float(row["Open"])
+        high_v = float(row["High"])
+        low_v = float(row["Low"])
+        close_v = float(row["Close"])
+        adj_v = (
+            float(row["Adj Close"])
+            if "Adj Close" in row and pd.notna(row["Adj Close"])
+            else close_v
+        )
+        vol_raw = row["Volume"]
+        vol_v = int(vol_raw) if pd.notna(vol_raw) and float(vol_raw) >= 0 else 0
+        bars.append(
+            PriceBar(
+                trade_date=trade_dt,
+                open=round(open_v, 4),
+                high=round(high_v, 4),
+                low=round(low_v, 4),
+                close=round(close_v, 4),
+                adj_close=round(adj_v, 4),
+                volume=vol_v,
+            )
+        )
+    return bars
+
+
+def _optional_float(info: dict[str, Any], key: str) -> float | None:
+    val = info.get(key)
+    if isinstance(val, int | float) and not isinstance(val, bool) and val > 0:
+        return float(val)
+    return None
+
+
+class YFinanceMarketProvider:
+    """Async wrapper around yfinance for US equity prices and market metadata."""
+
+    def _fetch_bars_sync(self, ticker: str, period: str) -> list[PriceBar]:
+        tk = yf.Ticker(ticker.upper())
+        hist = tk.history(period=period, auto_adjust=False)
+        return _dataframe_to_price_bars(hist)
+
+    def _fetch_snapshot_sync(self, ticker: str, period: str) -> MarketSnapshot:
+        norm = ticker.upper()
+        tk = yf.Ticker(norm)
+        hist = tk.history(period=period, auto_adjust=False)
+        bars = _dataframe_to_price_bars(hist)
+
+        info: dict[str, Any] = {}
+        try:
+            raw_info = tk.info
+            if isinstance(raw_info, dict):
+                info = raw_info
+        except Exception:
+            info = {}
+
+        as_of = bars[-1].trade_date if bars else date.today()
+        current_price = (
+            _optional_float(info, "currentPrice")
+            or _optional_float(info, "regularMarketPrice")
+            or (bars[-1].close if bars else None)
+        )
+
+        return MarketSnapshot(
+            ticker=norm,
+            as_of_date=as_of,
+            current_price=current_price,
+            market_cap=_optional_float(info, "marketCap"),
+            enterprise_value=_optional_float(info, "enterpriseValue"),
+            shares_outstanding=_optional_float(info, "sharesOutstanding"),
+            sector=info.get("sector") if isinstance(info.get("sector"), str) else None,
+            industry=info.get("industry") if isinstance(info.get("industry"), str) else None,
+            bars=bars,
+        )
+
+    async def fetch_price_bars(self, ticker: str, *, period: str = "1y") -> list[PriceBar]:
+        """Fetch historical daily OHLCV bars asynchronously."""
+        return await asyncio.to_thread(self._fetch_bars_sync, ticker, period)
+
+    async def fetch_market_snapshot(self, ticker: str, *, period: str = "1y") -> MarketSnapshot:
+        """Fetch current market metadata and historical OHLCV bars asynchronously."""
+        return await asyncio.to_thread(self._fetch_snapshot_sync, ticker, period)

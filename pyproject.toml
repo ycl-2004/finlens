@@ -1,0 +1,83 @@
+[build-system]
+requires = ["hatchling>=1.25.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "finlens"
+version = "0.1.0"
+description = "Verifiable US equity financial analysis multi-agent system grounded in SEC EDGAR XBRL, deterministic finance math, and dual-layer verification."
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "httpx>=0.27.2",
+    "numpy>=2.1.0",
+    "pandas>=2.2.3",
+    "pydantic>=2.9.2",
+    "pydantic-settings>=2.6.0",
+    "psycopg[binary,pool]>=3.2.3",
+    "pgvector>=0.3.6",
+    "typer>=0.12.5",
+    "rich>=13.9.4",
+    "yfinance>=0.2.50",
+]
+
+[project.optional-dependencies]
+dev = [
+    "mypy>=1.13.0",
+    "pytest>=8.3.3",
+    "pytest-asyncio>=0.24.0",
+    "ruff>=0.7.4",
+    "types-requests>=2.32.0",
+]
+
+[project.scripts]
+finlens = "finlens.cli.main:app"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/finlens"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = [
+    "E",
+    "F",
+    "I",
+    "N",
+    "UP",
+    "B",
+    "SIM",
+    "RUF",
+]
+ignore = [
+    "E501",
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["finlens"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+warn_return_any = true
+warn_unused_configs = true
+disallow_untyped_defs = true
+mypy_path = "src"
+packages = ["finlens"]
+
+[[tool.mypy.overrides]]
+module = ["yfinance.*", "pandas.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+markers = [
+    "unit: fast offline unit tests with zero external network or LLM calls",
+    "integration: live external provider or PostgreSQL integration tests",
+]
+addopts = "-q"

@@ -1,0 +1,22 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: finlens-pgvector
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-finlens}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-finlens_dev}
+      POSTGRES_DB: ${POSTGRES_DB:-finlens}
+    ports:
+      - "${POSTGRES_PORT:-5433}:5432"
+    volumes:
+      - finlens_pgdata:/var/lib/postgresql/data
+      - ./scripts/init_db.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-finlens} -d ${POSTGRES_DB:-finlens}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  finlens_pgdata:

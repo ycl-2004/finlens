@@ -1,0 +1,56 @@
+"""Enforce strict unidirectional architecture boundaries defined in AGENTS.md."""
+
+from __future__ import annotations
+
+import ast
+from pathlib import Path
+
+import pytest
+
+DOMAIN_DIR = Path(__file__).resolve().parents[2] / "src" / "finlens" / "domain"
+
+FORBIDDEN_DOMAIN_IMPORT_PREFIXES = (
+    "finlens.providers",
+    "finlens.storage",
+    "finlens.rag",
+    "finlens.agents",
+    "finlens.api",
+    "finlens.cli",
+    "httpx",
+    "requests",
+    "psycopg",
+    "yfinance",
+    "openai",
+    "langchain",
+    "langgraph",
+)
+
+
+def _extract_imported_modules(py_file: Path) -> set[str]:
+    tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+    imported: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                imported.add(alias.name)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            imported.add(node.module)
+    return imported
+
+
+@pytest.mark.unit
+def test_domain_has_zero_io_or_llm_imports() -> None:
+    """`domain/` must stay pure Python math/schemas with zero I/O, DB, or LLM dependencies."""
+    domain_files = sorted(DOMAIN_DIR.glob("*.py"))
+    assert domain_files, "Expected Python modules in src/finlens/domain/"
+
+    violations: list[str] = []
+    for py_file in domain_files:
+        for mod in _extract_imported_modules(py_file):
+            if any(
+                mod == prefix or mod.startswith(f"{prefix}.")
+                for prefix in FORBIDDEN_DOMAIN_IMPORT_PREFIXES
+            ):
+                violations.append(f"{py_file.name} imports forbidden module '{mod}'")
+
+    assert not violations, "Domain boundary violations:\n" + "\n".join(violations)

@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+dist/
+build/
+*.egg-info/
+
+# Environment & Secrets
+.env
+.env.local
+*.pem
+
+# IDE & OS
+.DS_Store
+.vscode/
+.idea/
+
+# Local data & eval artifacts
+data/
+evals/results/*.tmp.json
+web/node_modules/
+web/dist/
