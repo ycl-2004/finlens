@@ -10,9 +10,9 @@ src/finlens/
 ├── domain/            # PURE PYTHON ONLY: schemas, ratios, DCF valuation, risk, safe_expr, verifier, tickers
 ├── providers/         # External I/O adapters behind Protocols (SEC EDGAR, yfinance, FRED)
 ├── storage/           # PostgreSQL + pgvector persistence (filings, llmops)
-├── rag/               # Hybrid pgvector + BM25 + RRF retrieval (Phase 2)
-├── agents/            # LangGraph multi-agent orchestration + Verifier (Phase 2)
-├── api/               # FastAPI REST + SSE routes (Phase 2)
+├── rag/               # Hybrid pgvector + BM25 + RRF retrieval
+├── agents/            # LangGraph multi-agent orchestration + Verifier node
+├── api/               # FastAPI REST + SSE routes
 └── cli/               # Typer CLI commands
 ```
 

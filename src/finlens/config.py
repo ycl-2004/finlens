@@ -53,9 +53,6 @@ class Settings(BaseSettings):
     embedding_api_key: str = Field(default="", alias="EMBEDDING_API_KEY")
     embedding_base_url: str = Field(default="https://api.openai.com/v1", alias="EMBEDDING_BASE_URL")
 
-    # Caching
-    cache_ttl_seconds: int = Field(default=86400, alias="CACHE_TTL_SECONDS", ge=0)
-
 
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:

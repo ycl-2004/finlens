@@ -29,8 +29,9 @@ Evaluated across **100 ground-truth questions spanning 15 S&P 500 leaders** (`NV
 cp .env.example .env
 uv sync --extra dev
 
-# Offline $0 quality gate
+# Offline $0 quality gate (same steps as CI)
 uv run ruff check .
+uv run ruff format --check .
 uv run mypy src tests
 uv run pytest tests/unit -v
 
@@ -39,6 +40,7 @@ docker compose up -d && uv run finlens db-init
 
 # Live deterministic snapshot, Multi-Agent analysis, peer comparison, and 100Q ablation eval
 uv run finlens snapshot NVDA
+uv run finlens ingest NVDA     # index recent 10-K/10-Q/8-K text into pgvector
 uv run finlens analyze NVDA
 uv run finlens compare NVDA AMD
 uv run finlens eval --modes baseline,tools_parallel,full_verified --limit 100
