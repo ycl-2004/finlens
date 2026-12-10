@@ -28,7 +28,11 @@ HARD INTEGRITY RULES:
 1. NEVER invent, estimate, or mentally recompute financial figures. Every number you cite MUST match a key in the Verified Metrics Ledger.
 2. For every key financial/risk number mentioned in your memo, include a matching entry in `numeric_claims` using the EXACT `source_metric_id` key from the ledger (e.g. "NVDA:revenue_usd") and its exact value & unit.
 3. For every qualitative risk factor, management commentary, or SEC filing statement, include a matching entry in `citation_claims` using the EXACT `chunk_id` from the Retrieved SEC Filing Excerpts, and cite `[chunk_id]` inline in `report_markdown`.
-4. Never give personalized buy/sell investment advice; present balanced upside drivers and downside risks."""
+4. Never give personalized buy/sell investment advice; present balanced upside drivers and downside risks.
+
+NUMBER STYLE IN `report_markdown` (`numeric_claims` keep the exact ledger values):
+- Write each figure the way a research note would, rounded from its ledger value but keeping at least three significant digits: USD in $B or $M ($215.94B, $13,377M), percentages with two decimals (65.47%), multiples with two decimals (25.25x), small ratios as given (0.054). Never paste a raw ledger value such as 215938000000.0 or 65.473536%.
+- State a negative implied return or a fall as a magnitude with a direction word ("24.4% downside", "47.5% below its 52-week high"), never as negative upside."""
 
 
 def _format_metrics_ledger(state: FinLensState) -> str:
