@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import math
 import time
 from datetime import date
@@ -12,6 +13,8 @@ import pandas as pd
 import yfinance as yf
 
 from finlens.domain.schemas import MarketSnapshot, PriceBar
+
+logger = logging.getLogger(__name__)
 
 
 def _dataframe_to_price_bars(df: pd.DataFrame) -> list[PriceBar]:
@@ -60,9 +63,19 @@ def _optional_float(info: dict[str, Any], key: str) -> float | None:
 class YFinanceMarketProvider:
     """Async concurrency-safe wrapper around yfinance with short-lived in-memory caching."""
 
-    def __init__(self, *, cache_ttl_seconds: int = 300) -> None:
+    def __init__(
+        self,
+        *,
+        cache_ttl_seconds: int = 300,
+        max_attempts: int = 3,
+        retry_delay_seconds: float = 1.0,
+    ) -> None:
         self._lock = asyncio.Lock()
         self._cache_ttl = cache_ttl_seconds
+        # Yahoo intermittently returns an empty history or info for a valid ticker; a short retry
+        # usually succeeds, and a silent degraded result would change downstream beta and WACC
+        self._max_attempts = max(max_attempts, 1)
+        self._retry_delay = retry_delay_seconds
         self._bars_cache: dict[tuple[str, str], tuple[float, list[PriceBar]]] = {}
         self._snapshot_cache: dict[tuple[str, str], tuple[float, MarketSnapshot]] = {}
 
@@ -118,12 +131,23 @@ class YFinanceMarketProvider:
             cached = self._bars_cache.get(key)
             if cached is not None and (time.monotonic() - cached[0]) <= self._cache_ttl:
                 return cached[1]
-            bars = await asyncio.wait_for(
-                asyncio.to_thread(self._fetch_bars_sync, ticker, period), timeout=20.0
+            bars: list[PriceBar] = []
+            for attempt in range(1, self._max_attempts + 1):
+                bars = await asyncio.wait_for(
+                    asyncio.to_thread(self._fetch_bars_sync, ticker, period), timeout=20.0
+                )
+                if bars:
+                    self._bars_cache[key] = (time.monotonic(), bars)
+                    return bars
+                if attempt < self._max_attempts:
+                    await asyncio.sleep(self._retry_delay * attempt)
+            # Still empty: serve it once, never cache it
+            logger.warning(
+                "yfinance returned no %s price history for %s after %d attempts",
+                period,
+                ticker.upper(),
+                self._max_attempts,
             )
-            # An empty history is usually a transient Yahoo failure: serve it once, never cache it
-            if bars:
-                self._bars_cache[key] = (time.monotonic(), bars)
             return bars
 
     async def fetch_market_snapshot(self, ticker: str, *, period: str = "1y") -> MarketSnapshot:
@@ -138,12 +162,23 @@ class YFinanceMarketProvider:
             cached = self._snapshot_cache.get(key)
             if cached is not None and (time.monotonic() - cached[0]) <= self._cache_ttl:
                 return cached[1]
-            snap, complete = await asyncio.wait_for(
-                asyncio.to_thread(self._fetch_snapshot_sync, ticker, period), timeout=20.0
-            )
+            for attempt in range(1, self._max_attempts + 1):
+                snap, complete = await asyncio.wait_for(
+                    asyncio.to_thread(self._fetch_snapshot_sync, ticker, period), timeout=20.0
+                )
+                if complete:
+                    ts = time.monotonic()
+                    self._snapshot_cache[key] = (ts, snap)
+                    self._bars_cache[key] = (ts, snap.bars)
+                    return snap
+                if attempt < self._max_attempts:
+                    await asyncio.sleep(self._retry_delay * attempt)
             # A degraded snapshot (no history or failed info) is served once, never cached
-            if complete:
-                ts = time.monotonic()
-                self._snapshot_cache[key] = (ts, snap)
-                self._bars_cache[key] = (ts, snap.bars)
+            logger.warning(
+                "yfinance snapshot for %s still incomplete after %d attempts "
+                "(%d price bars; quote info may be missing)",
+                ticker.upper(),
+                self._max_attempts,
+                len(snap.bars),
+            )
             return snap

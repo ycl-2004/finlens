@@ -437,3 +437,57 @@ async def test_json_retry_without_thinking_recovers_a_memo_longer_than_4096_toke
 
     assert len(memo.items) == 350
     assert [c["extra_body"]["thinking"]["type"] for c in chat.calls] == ["enabled", "disabled"]
+
+
+class _LongHistoryMarketProvider(_FakeMarketProvider):
+    """30 trading days, enough for a beta vs SPY (the base fake has 10)."""
+
+    def _bars(self, scale: float = 1.0) -> list[PriceBar]:
+        start = date(2025, 1, 2)
+        closes = [100.0 + (i % 5) * 1.5 + i * 0.4 for i in range(30)]
+        return [
+            PriceBar(
+                trade_date=start + timedelta(days=i),
+                open=c * scale,
+                high=c * scale,
+                low=c * scale,
+                close=c * scale,
+                adj_close=c * scale,
+                volume=1_000_000,
+            )
+            for i, c in enumerate(closes)
+        ]
+
+
+@pytest.mark.unit
+async def test_fundamentals_wacc_discloses_default_beta_when_spy_missing() -> None:
+    from finlens.agents.nodes.fundamentals import _analyze_one_ticker_fundamentals
+
+    market = _LongHistoryMarketProvider()
+    spy = await market.fetch_price_bars("SPY")
+
+    with_spy, _, _, notes_with_spy = await _analyze_one_ticker_fundamentals(
+        "NVDA",
+        sec_provider=_FakeSecProvider(),
+        market_provider=market,
+        macro_provider=_FakeMacroProvider(),
+        spy_bars=list(spy),
+    )
+    assert with_spy["NVDA:dcf_wacc_pct"].provenance.formula == (
+        "rf + blume_beta * 0.05 (clamped 7%-14.5%)"
+    )
+    assert "default beta" not in notes_with_spy
+
+    without_spy, _, _, notes_without_spy = await _analyze_one_ticker_fundamentals(
+        "NVDA",
+        sec_provider=_FakeSecProvider(),
+        market_provider=market,
+        macro_provider=_FakeMacroProvider(),
+        spy_bars=[],
+    )
+    wacc = without_spy["NVDA:dcf_wacc_pct"]
+    assert wacc.value == pytest.approx(10.0)  # 4.5% + 1.1 * 5%
+    assert wacc.provenance.formula is not None
+    assert "default beta" in wacc.provenance.formula
+    assert "default beta of 1.1" in notes_without_spy
+

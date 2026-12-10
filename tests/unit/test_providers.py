@@ -166,7 +166,8 @@ async def test_market_provider_never_caches_degraded_yfinance_results() -> None:
 
     class _Flaky(YFinanceMarketProvider):
         def __init__(self) -> None:
-            super().__init__()
+            # One attempt per fetch, so each degraded result reaches the caller
+            super().__init__(max_attempts=1)
             self.bar_calls = 0
             self.snap_calls = 0
 
@@ -189,3 +190,49 @@ async def test_market_provider_never_caches_degraded_yfinance_results() -> None:
     await provider.fetch_market_snapshot("SPY")
     await provider.fetch_market_snapshot("SPY")
     assert provider.snap_calls == 2
+
+
+@pytest.mark.unit
+async def test_market_provider_retries_transient_empty_yfinance_results(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from finlens.domain.schemas import MarketSnapshot, PriceBar
+    from finlens.providers.market_data import YFinanceMarketProvider
+
+    bar = PriceBar(
+        trade_date=date(2026, 1, 2),
+        open=1.0,
+        high=1.0,
+        low=1.0,
+        close=1.0,
+        adj_close=1.0,
+        volume=1,
+    )
+
+    class _Flaky(YFinanceMarketProvider):
+        def __init__(self, empty_bar_calls: int) -> None:
+            super().__init__(max_attempts=3, retry_delay_seconds=0.0)
+            self.empty_bar_calls = empty_bar_calls
+            self.bar_calls = 0
+            self.snap_calls = 0
+
+        def _fetch_bars_sync(self, ticker: str, period: str) -> list[PriceBar]:
+            self.bar_calls += 1
+            return [] if self.bar_calls <= self.empty_bar_calls else [bar]
+
+        def _fetch_snapshot_sync(self, ticker: str, period: str) -> tuple[MarketSnapshot, bool]:
+            self.snap_calls += 1
+            snap = MarketSnapshot(ticker="NVDA", as_of_date=date(2026, 1, 2), bars=[bar])
+            return snap, self.snap_calls > 1
+
+    recovers = _Flaky(empty_bar_calls=2)
+    assert await recovers.fetch_price_bars("SPY") == [bar]
+    assert recovers.bar_calls == 3
+    await recovers.fetch_market_snapshot("NVDA")
+    assert recovers.snap_calls == 2
+
+    gives_up = _Flaky(empty_bar_calls=99)
+    with caplog.at_level("WARNING", logger="finlens.providers.market_data"):
+        assert await gives_up.fetch_price_bars("SPY") == []
+    assert gives_up.bar_calls == 3
+    assert "no 1y price history for SPY after 3 attempts" in caplog.text

@@ -122,7 +122,7 @@ async def _analyze_one_ticker_fundamentals(
             )
         elif base_fcf is not None and base_fcf > 0.0 and shares is not None and shares > 0.0:
             # CAPM WACC using Blume-adjusted beta from live SPY alignment when bars available
-            blume_beta = 1.1
+            blume_beta: float | None = None
             if len(snapshot.bars) >= 20 and spy_bars:
                 try:
                     r_tmp = compute_risk_metrics(
@@ -134,7 +134,19 @@ async def _analyze_one_ticker_fundamentals(
                     if r_tmp.beta is not None:
                         blume_beta = (2.0 / 3.0) * r_tmp.beta + (1.0 / 3.0)
                 except Exception:
-                    blume_beta = 1.1
+                    blume_beta = None
+            if blume_beta is None:
+                # The fallback moves WACC by several points for high-beta names: say so in the ledger
+                wacc_formula = (
+                    "rf + 1.1 * 0.05 (default beta: no beta vs SPY could be computed; "
+                    "clamped 7%-14.5%)"
+                )
+                notes.append(
+                    "DCF WACC uses a default beta of 1.1 because no beta vs SPY could be computed."
+                )
+                blume_beta = 1.1
+            else:
+                wacc_formula = "rf + blume_beta * 0.05 (clamped 7%-14.5%)"
             cost_of_equity = rf.rate + blume_beta * 0.05
             wacc = round(min(max(cost_of_equity, 0.07), 0.145), 4)
 
@@ -171,7 +183,7 @@ async def _analyze_one_ticker_fundamentals(
                     source="computed",
                     identifier=f"computed:{canonical_tk}:dcf_wacc:{snapshot.as_of_date.isoformat()}",
                     as_of_date=snapshot.as_of_date,
-                    formula="rf + blume_beta * 0.05 (clamped 7%-14.5%)",
+                    formula=wacc_formula,
                 ),
             )
             metrics[f"{canonical_tk}:dcf_growth_assumption_pct"] = MetricValue(
