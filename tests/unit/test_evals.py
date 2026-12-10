@@ -1,4 +1,4 @@
-"""Offline unit tests for Phase 3 evaluation scoring, aggregation, and 3-way ablation runner."""
+"""Offline unit tests for evaluation scoring, aggregation, and the 3-way ablation runner."""
 
 from __future__ import annotations
 

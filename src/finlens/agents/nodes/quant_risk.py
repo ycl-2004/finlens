@@ -63,7 +63,7 @@ async def run_quant_risk_node(
             for k, mv in risk.metrics.items():
                 all_metrics[f"{canonical_tk}:{k}"] = mv
 
-            # Compact daily close + running drawdown series for Phase 4 frontend charting
+            # Compact daily close + running drawdown series for frontend price and drawdown charts
             ordered = sorted(res, key=lambda b: b.trade_date)
             peak = 0.0
             series_rows: list[dict[str, object]] = []
