@@ -120,3 +120,75 @@ def test_enterprise_value_omitted_when_debt_unknown() -> None:
     multiples = compute_valuation_multiples(stmt, market)
     for key in ("enterprise_value_usd", "ev_ebitda", "ev_sales", "ev_fcf"):
         assert key not in multiples
+
+
+def _ev_statement(*, total_debt: float | None) -> AnnualFinancialStatement:
+    return AnnualFinancialStatement(
+        ticker="NVDA",
+        cik="0001045810",
+        fiscal_year=2026,
+        period_end=date(2026, 1, 25),
+        filed_date=date(2026, 2, 25),
+        revenue=100_000.0,
+        operating_income=50_000.0,
+        net_income=40_000.0,
+        free_cash_flow=35_000.0,
+        depreciation_and_amortization=10_000.0,
+        cash_and_equivalents=20_000.0,
+        total_debt=total_debt,
+        diluted_shares=10_000.0,
+    )
+
+
+@pytest.mark.unit
+def test_enterprise_value_uses_balance_sheet_over_yahoo_figure() -> None:
+    # Yahoo's EV (1.1M) is above its own market cap despite net cash; the ledger must not use it
+    market = MarketSnapshot(
+        ticker="NVDA",
+        as_of_date=date(2026, 12, 10),
+        current_price=100.0,
+        market_cap=1_000_000.0,
+        enterprise_value=1_100_000.0,
+    )
+    multiples = compute_valuation_multiples(_ev_statement(total_debt=10_000.0), market)
+    ev = multiples["enterprise_value_usd"]
+    assert ev.value == pytest.approx(990_000.0)
+    assert ev.provenance.source == "computed"
+    assert ev.provenance.formula == "market_cap + total_debt - cash_and_equivalents"
+    assert multiples["ev_sales"].value == pytest.approx(9.9)
+
+
+@pytest.mark.unit
+def test_enterprise_value_falls_back_to_yahoo_when_debt_unknown() -> None:
+    market = MarketSnapshot(
+        ticker="NVDA",
+        as_of_date=date(2026, 12, 10),
+        current_price=100.0,
+        market_cap=1_000_000.0,
+        enterprise_value=1_100_000.0,
+    )
+    multiples = compute_valuation_multiples(_ev_statement(total_debt=None), market)
+    ev = multiples["enterprise_value_usd"]
+    assert ev.value == pytest.approx(1_100_000.0)
+    assert ev.provenance.source == "yfinance"
+    assert ev.provenance.formula is None
+
+
+@pytest.mark.unit
+def test_market_cap_provenance_follows_its_source() -> None:
+    from_yahoo = compute_valuation_multiples(
+        _ev_statement(total_debt=10_000.0),
+        MarketSnapshot(
+            ticker="NVDA", as_of_date=date(2026, 12, 10), current_price=100.0, market_cap=990_000.0
+        ),
+    )["market_cap_usd"]
+    assert from_yahoo.provenance.source == "yfinance"
+    assert from_yahoo.provenance.formula is None
+
+    computed = compute_valuation_multiples(
+        _ev_statement(total_debt=10_000.0),
+        MarketSnapshot(ticker="NVDA", as_of_date=date(2026, 12, 10), current_price=100.0),
+    )["market_cap_usd"]
+    assert computed.value == pytest.approx(1_000_000.0)
+    assert computed.provenance.source == "computed"
+    assert computed.provenance.formula == "current_price * diluted_shares"

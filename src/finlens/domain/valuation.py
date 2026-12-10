@@ -10,6 +10,7 @@ from finlens.domain.schemas import (
     MarketSnapshot,
     MetricValue,
     Provenance,
+    ProvenanceSource,
     TTMSummary,
 )
 
@@ -192,12 +193,14 @@ def compute_valuation_multiples(
     period = f"FY{statement.fiscal_year}"
 
     market_cap = market.market_cap
+    market_cap_formula: str | None = None
     if (
         market_cap is None
         and market.current_price is not None
         and statement.diluted_shares is not None
     ):
         market_cap = market.current_price * statement.diluted_shares
+        market_cap_formula = "current_price * diluted_shares"
 
     if market.current_price is not None:
         metrics["current_price_usd"] = MetricValue(
@@ -212,15 +215,17 @@ def compute_valuation_multiples(
             ),
         )
     if market_cap is not None:
+        mcap_source: ProvenanceSource = "yfinance" if market_cap_formula is None else "computed"
         metrics["market_cap_usd"] = MetricValue(
             name="market_cap_usd",
             value=round(market_cap, 2),
             unit="USD",
             period="SPOT",
             provenance=Provenance(
-                source="yfinance",
-                identifier=f"yfinance:{statement.ticker}:market_cap:{market.as_of_date.isoformat()}",
+                source=mcap_source,
+                identifier=f"{mcap_source}:{statement.ticker}:market_cap:{market.as_of_date.isoformat()}",
                 as_of_date=market.as_of_date,
+                formula=market_cap_formula,
             ),
         )
 
@@ -269,27 +274,34 @@ def compute_valuation_multiples(
             ),
         )
 
-    ev = market.enterprise_value
+    # EV is built from the market cap above and SEC balance-sheet debt and cash, so it moves with the
+    # same price as P/E and P/S. Yahoo's enterpriseValue is not reconciled with its own marketCap
+    # (NVDA on 2026-12-10: EV $3,142B above a $3,032B market cap despite net cash) and is used only
+    # when SEC debt or cash is missing. Unknown debt is never coerced to 0.
+    ev: float | None = None
+    ev_formula: str | None = None
     if (
-        ev is None
-        and market_cap is not None
+        market_cap is not None
         and statement.cash_and_equivalents is not None
         and statement.total_debt is not None
     ):
-        # Unknown debt is never coerced to 0: an issuer with debt under an untracked tag would get an understated EV
         ev = market_cap + statement.total_debt - statement.cash_and_equivalents
+        ev_formula = "market_cap + total_debt - cash_and_equivalents"
+    elif market.enterprise_value is not None:
+        ev = market.enterprise_value
 
     if ev is not None:
+        ev_source: ProvenanceSource = "yfinance" if ev_formula is None else "computed"
         metrics["enterprise_value_usd"] = MetricValue(
             name="enterprise_value_usd",
             value=round(ev, 2),
             unit="USD",
             period="SPOT",
             provenance=Provenance(
-                source="computed",
-                identifier=f"computed:{statement.ticker}:enterprise_value:{market.as_of_date.isoformat()}",
+                source=ev_source,
+                identifier=f"{ev_source}:{statement.ticker}:enterprise_value:{market.as_of_date.isoformat()}",
                 as_of_date=market.as_of_date,
-                formula="market_cap + total_debt - cash_and_equivalents",
+                formula=ev_formula,
             ),
         )
 
