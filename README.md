@@ -21,7 +21,7 @@ Evaluated across **100 ground-truth questions spanning 15 S&P 500 leaders** (`NV
 - **100% Real Authoritative US Data**: Official SEC EDGAR XBRL (`10-K` annual, `10-Q` standalone, 6M/9M cash-flow de-accumulation, derived `Q4`, and `TTM`), SEC `10-K`/`10-Q`/`8-K` text filings, `yfinance` market OHLCV & `SPY` benchmark, and Federal Reserve FRED `DGS10` risk-free rate.
 - **Zero LLM Arithmetic**: Ratios, 5Y DCF + 25-cell WACC × Terminal Growth sensitivity grid, Annualized Volatility, 95% Historical/Parametric VaR, Max Drawdown, date-aligned Beta, Sharpe Ratio, and AST-whitelisted expression evaluation execute in pure Python (`domain/`), enforced by CI AST boundary tests.
 - **Dual-Layer Deterministic Verifier**: Audits every numeric claim (`<=0.5%` / `<=0.05pp` with `USD`↔`USD_B` normalization), every prose figure (against the verified ledger, or the retrieved filing text read at its table's declared scale) and SEC `chunk_id` citation at `$0` LLM cost, auto-revising up to 2 times and explicitly flagging unverified claims.
-- **Single-DB Lean Stack**: PostgreSQL 16 + `pgvector` (`localhost:5433` via Docker Compose) storing hybrid HNSW vector + GIN `tsvector` filing indexes and LLMOps call logs.
+- **Single-DB Lean Stack**: PostgreSQL 16 + `pgvector` (`localhost:5433` via Docker Compose) storing hybrid HNSW vector + GIN `tsvector` filing indexes, LLMOps call logs, and the analysis run archive behind run history and replay (`GET /api/runs`, CLI runs included).
 
 ## Quickstart
 
@@ -49,3 +49,40 @@ uv run finlens eval --modes baseline,tools_parallel,full_verified --limit 100
 # New point in time: --rebuild-dataset (live SEC + market fetch; rewrites both files).
 uv run finlens serve   # FastAPI REST + SSE at http://127.0.0.1:8000/docs
 ```
+
+## Engineering Standards
+
+### Layout and dependency direction
+
+```text
+src/finlens/
+├── config.py          # Typed Pydantic Settings (env loading)
+├── domain/            # Pure Python only: schemas, ratios, DCF valuation, risk, safe_expr, verifier, tickers
+├── providers/         # External I/O adapters behind Protocols (SEC EDGAR, yfinance, FRED)
+├── storage/           # PostgreSQL + pgvector persistence (filings, LLMOps calls, run archive)
+├── rag/               # Hybrid pgvector + BM25 + RRF retrieval
+├── agents/            # LangGraph multi-agent orchestration + Verifier node
+├── evals/             # Golden dataset builder, 3-way ablation runner, adversarial verifier suite
+├── api/               # FastAPI REST + SSE routes
+└── cli/               # Typer CLI commands
+```
+
+`tests/unit/test_architecture_boundaries.py` enforces:
+
+- `domain/` never imports `providers`, `storage`, `rag`, `agents`, `api`, `cli`, or any network, database or LLM SDK (`httpx`, `requests`, `psycopg`, `yfinance`, `openai`, `langchain`, `langgraph`).
+- `providers/` and `storage/` may import `domain/` and `config.py`, never `agents/` or `api/`.
+- `api/` and `cli/` only compose; business logic lives in `domain/` or `agents/`.
+
+### Numeric integrity
+
+- **Zero LLM arithmetic**: ratios, DCF valuations, sensitivity grids, volatility, VaR, drawdown, Beta and Sharpe are computed in `domain/`.
+- **Explicit provenance**: every reported figure carries a `Provenance` record (`source`, `identifier`, `as_of_date`, optional `formula`) naming where that exact value came from.
+- **No silent fallbacks**: a missing value is `None` with a warning, never `0.0`; a default used in place of a missing input (such as beta 1.1 in the DCF WACC) is stated in the ledger.
+- **Strict contracts**: Pydantic v2 models use `ConfigDict(extra="forbid")` and explicit units (`USD`, `USD_M`, `USD_B`, `ratio`, `pct`, `shares`, `multiple`, `days`).
+
+### Before every commit
+
+- The offline gate from the Quickstart passes: `ruff check`, `ruff format --check`, `mypy src tests`, `pytest tests/unit`. CI runs the same four steps.
+- `tests/unit/` stays deterministic and offline, using recorded fixtures in `tests/fixtures/`.
+- Conventional Commits (`feat(domain): ...`, `fix(rag): ...`, `test(unit): ...`, `chore(ci): ...`).
+- Never commit `.env`, API keys, or scratch artifacts.
