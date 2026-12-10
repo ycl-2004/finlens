@@ -1,4 +1,4 @@
-"""FinLens CLI entrypoints for Phase 1 deterministic snapshots and DB management."""
+"""FinLens CLI: snapshots, filing ingestion, agent analysis, evals, the API server, and DB setup."""
 
 from __future__ import annotations
 
@@ -157,7 +157,7 @@ def snapshot(
     ticker: str = typer.Argument(..., help="US equity ticker symbol, e.g. NVDA or AAPL."),
     years: int = typer.Option(5, "--years", "-y", min=1, max=10, help="Fiscal years to fetch."),
 ) -> None:
-    """Run a live Phase 1 deterministic financial snapshot using SEC XBRL, yfinance, and FRED."""
+    """Run a live deterministic financial snapshot using SEC XBRL, yfinance, and FRED."""
     asyncio.run(_run_snapshot(ticker, years))
 
 
@@ -209,7 +209,7 @@ async def _run_agent_workflow(
     mode: str,
     verify: bool,
 ) -> None:
-    from finlens.api.deps import build_runtime
+    from finlens.api.deps import build_runtime, serialize_run_state
 
     runtime = build_runtime()
     state = await runtime.orchestrator.run(
@@ -222,6 +222,7 @@ async def _run_agent_workflow(
     if report is None:
         console.print("[red]Analysis failed to produce a report.[/red]")
         raise typer.Exit(code=1)
+    archived = await runtime.save_run(serialize_run_state(state))
 
     badge = (
         "[bold green]VERIFIED[/bold green]"
@@ -236,6 +237,10 @@ async def _run_agent_workflow(
     )
     console.print(report.report_markdown)
     console.print(f"\n[dim]{report.disclaimer}[/dim]")
+    if archived:
+        console.print(f"[dim]Run saved: GET /api/runs/{state['run_id']}[/dim]")
+    else:
+        console.print("[yellow]Run not saved: the analysis_runs table is unreachable.[/yellow]")
 
 
 @app.command("analyze")

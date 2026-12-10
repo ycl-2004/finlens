@@ -61,3 +61,23 @@ class LLMOpsRepository:
             cur.execute(sql, (max(days, 1),))
             row = cur.fetchone()
             return dict(row) if row is not None else {}
+
+    def list_recent_calls(self, *, days: int = 7, limit: int = 30) -> list[LLMCallRecord]:
+        """The latest calls inside the same window as `get_summary`, oldest first."""
+        sql = """
+        SELECT * FROM (
+            SELECT
+                run_id, node_name, provider, model, tier,
+                prompt_tokens, completion_tokens, latency_ms,
+                estimated_cost_usd, status, error_message, created_at
+            FROM llm_call_logs
+            WHERE created_at >= NOW() - (%s * INTERVAL '1 day')
+            ORDER BY created_at DESC
+            LIMIT %s
+        ) latest
+        ORDER BY created_at ASC
+        """
+        with self._db.connection() as conn, conn.cursor() as cur:
+            cur.execute(sql, (max(days, 1), max(limit, 1)))
+            rows = cur.fetchall()
+        return [LLMCallRecord.model_validate(row) for row in rows]

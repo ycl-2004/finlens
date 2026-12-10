@@ -1,7 +1,9 @@
-"""Runtime service wiring and in-memory run store for FastAPI routes."""
+"""Runtime service wiring and the run archive for FastAPI routes and the CLI."""
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -20,25 +22,66 @@ from finlens.rag.retriever import HybridFilingRetriever
 from finlens.storage.db import DatabaseManager
 from finlens.storage.filing_repo import FilingRepository
 from finlens.storage.llmops_repo import LLMOpsRepository
+from finlens.storage.run_repo import AnalysisRunRepository, summarize_run
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
 class AppRuntime:
-    """Shared runtime container holding orchestrator, telemetry repo, and bounded LRU run store."""
+    """Shared runtime container: orchestrator, telemetry repo, and the run archive.
+
+    Runs are archived in PostgreSQL (`analysis_runs`) so history and replay survive restarts and
+    include CLI runs. A bounded in-process LRU keeps the latest runs readable when the database
+    is down, and serves as the whole archive when no run repository is configured.
+    """
 
     settings: Settings
     orchestrator: FinLensOrchestrator
     llm_client: LLMClient
     llmops_repo: LLMOpsRepository | None = None
+    run_repo: AnalysisRunRepository | None = None
     max_runs: int = 50
     runs: OrderedDict[str, dict[str, Any]] = field(default_factory=OrderedDict)
 
-    def store_run(self, payload: dict[str, Any]) -> None:
+    def _remember(self, payload: dict[str, Any]) -> None:
         run_id = str(payload["run_id"])
         self.runs[run_id] = payload
         self.runs.move_to_end(run_id)
         while len(self.runs) > self.max_runs:
             self.runs.popitem(last=False)
+
+    async def save_run(self, payload: dict[str, Any]) -> bool:
+        """Archive a finished run; returns False when only the in-process copy was kept."""
+        self._remember(payload)
+        if self.run_repo is None:
+            return False
+        try:
+            await asyncio.to_thread(self.run_repo.save, payload)
+        except Exception as exc:
+            logger.warning("Run %s was not archived in analysis_runs: %s", payload["run_id"], exc)
+            return False
+        return True
+
+    async def list_runs(self, *, limit: int = 50) -> list[dict[str, Any]]:
+        """Run history, newest first."""
+        if self.run_repo is not None:
+            try:
+                return await asyncio.to_thread(self.run_repo.list_recent, limit=limit)
+            except Exception as exc:
+                logger.warning("Run history read from analysis_runs failed: %s", exc)
+        return [summarize_run(p) for p in reversed(self.runs.values())][:limit]
+
+    async def get_run(self, run_id: str) -> dict[str, Any] | None:
+        """A full run payload from this process or the archive."""
+        payload = self.runs.get(run_id)
+        if payload is not None or self.run_repo is None:
+            return payload
+        try:
+            return await asyncio.to_thread(self.run_repo.get, run_id)
+        except Exception as exc:
+            logger.warning("Run %s read from analysis_runs failed: %s", run_id, exc)
+            return None
 
 
 def build_runtime(
@@ -52,6 +95,7 @@ def build_runtime(
     db = DatabaseManager(cfg.database_url, embedding_dim=cfg.embedding_dim)
     filing_repo = FilingRepository(db)
     llmops_repo = LLMOpsRepository(db)
+    run_repo = AnalysisRunRepository(db)
 
     client = llm_client or OpenAICompatLLMClient(settings=cfg, llmops_repo=llmops_repo)
     if orchestrator is not None:
@@ -60,6 +104,7 @@ def build_runtime(
             orchestrator=orchestrator,
             llm_client=client,
             llmops_repo=llmops_repo,
+            run_repo=run_repo,
         )
 
     sec = SecEdgarProvider(
@@ -89,6 +134,7 @@ def build_runtime(
         orchestrator=orch,
         llm_client=client,
         llmops_repo=llmops_repo,
+        run_repo=run_repo,
     )
 
 

@@ -7,7 +7,7 @@ import uuid
 from collections.abc import AsyncIterator
 from typing import Any, Literal
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -80,7 +80,7 @@ async def analyze_stock(body: AnalyzeRequest, request: Request) -> dict[str, Any
     except ValueError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     payload = serialize_run_state(state)
-    runtime.store_run(payload)
+    await runtime.save_run(payload)
     return payload
 
 
@@ -111,7 +111,7 @@ async def analyze_stock_live_stream(body: AnalyzeRequest, request: Request) -> S
                     yield f"event: trace\ndata: {json.dumps(ev_json, ensure_ascii=False)}\n\n"
             if last_state is not None:
                 payload = serialize_run_state(last_state)
-                runtime.store_run(payload)
+                await runtime.save_run(payload)
                 yield f"event: result\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
             yield "event: done\ndata: {}\n\n"
         except Exception as exc:
@@ -140,7 +140,7 @@ async def compare_stocks(body: CompareRequest, request: Request) -> dict[str, An
     except ValueError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     payload = serialize_run_state(state)
-    runtime.store_run(payload)
+    await runtime.save_run(payload)
     return payload
 
 
@@ -171,7 +171,7 @@ async def compare_stocks_live_stream(body: CompareRequest, request: Request) -> 
                     yield f"event: trace\ndata: {json.dumps(ev_json, ensure_ascii=False)}\n\n"
             if last_state is not None:
                 payload = serialize_run_state(last_state)
-                runtime.store_run(payload)
+                await runtime.save_run(payload)
                 yield f"event: result\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
             yield "event: done\ndata: {}\n\n"
         except Exception as exc:
@@ -193,32 +193,17 @@ async def recompute_dcf(inputs: DCFInputs) -> dict[str, Any]:
 
 
 @router.get("/runs")
-async def list_runs(request: Request) -> list[dict[str, Any]]:
-    """List recent analysis runs in reverse chronological order."""
-    runtime = _get_runtime(request)
-    items: list[dict[str, Any]] = []
-    for payload in reversed(list(runtime.runs.values())):
-        rep = payload.get("report") or {}
-        ver = rep.get("verification") or {}
-        items.append(
-            {
-                "run_id": payload["run_id"],
-                "created_at": payload.get("created_at"),
-                "query": payload.get("query", ""),
-                "mode": rep.get("mode", "single_stock"),
-                "tickers": rep.get("tickers", []),
-                "verification_status": ver.get("status", "unknown"),
-                "revision_count": rep.get("revision_count", 0),
-            }
-        )
-    return items
+async def list_runs(
+    request: Request, limit: int = Query(default=50, ge=1, le=500)
+) -> list[dict[str, Any]]:
+    """List archived analysis runs (API and CLI) in reverse chronological order."""
+    return await _get_runtime(request).list_runs(limit=limit)
 
 
 @router.get("/runs/{run_id}")
 async def get_run(run_id: str, request: Request) -> dict[str, Any]:
     """Fetch a previously executed analysis run including report, DCF grid, charts, citations, and trace."""
-    runtime = _get_runtime(request)
-    payload = runtime.runs.get(run_id)
+    payload = await _get_runtime(request).get_run(run_id)
     if payload is None:
         raise HTTPException(status_code=404, detail=f"Run '{run_id}' not found.")
     return payload
@@ -227,8 +212,7 @@ async def get_run(run_id: str, request: Request) -> dict[str, Any]:
 @router.get("/runs/{run_id}/stream")
 async def stream_run_trace(run_id: str, request: Request) -> StreamingResponse:
     """Replay trace events and full result for a completed run as Server-Sent Events (SSE)."""
-    runtime = _get_runtime(request)
-    payload = runtime.runs.get(run_id)
+    payload = await _get_runtime(request).get_run(run_id)
     if payload is None:
         raise HTTPException(status_code=404, detail=f"Run '{run_id}' not found.")
 

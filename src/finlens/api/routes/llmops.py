@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 from typing import Any
@@ -10,6 +11,7 @@ import numpy as np
 from fastapi import APIRouter, HTTPException, Query, Request
 
 from finlens.api.deps import AppRuntime
+from finlens.domain.schemas import LLMCallRecord
 
 router = APIRouter(prefix="/api/llmops", tags=["llmops"])
 
@@ -23,16 +25,24 @@ async def get_llmops_metrics(
     runtime: AppRuntime = request.app.state.runtime
 
     db_summary: dict[str, Any] = {}
+    db_calls: list[LLMCallRecord] = []
     if runtime.llmops_repo is not None:
         try:
-            db_summary = runtime.llmops_repo.get_summary(days=days)
+            db_summary = await asyncio.to_thread(runtime.llmops_repo.get_summary, days=days)
+            db_calls = await asyncio.to_thread(
+                runtime.llmops_repo.list_recent_calls, days=days, limit=30
+            )
         except Exception:
-            db_summary = {}
+            db_summary, db_calls = {}, []
 
     mem_records = runtime.llm_client.call_records
+    # Summary and recent calls come from the same source and window: the database when it has
+    # calls (CLI and API runs alike), else this process's in-memory records
     if db_summary and int(db_summary.get("total_calls", 0)) > 0:
         summary = db_summary
+        recent = db_calls
     else:
+        recent = list(mem_records[-30:])
         latencies = [r.latency_ms for r in mem_records]
         p95 = float(np.percentile(latencies, 95)) if latencies else 0.0
         summary = {
@@ -46,13 +56,13 @@ async def get_llmops_metrics(
     return {
         "window_days": days,
         "summary": summary,
-        "recent_calls": [r.model_dump(mode="json") for r in mem_records[-30:]],
+        "recent_calls": [r.model_dump(mode="json") for r in recent],
     }
 
 
 @router.get("/evals")
 async def get_latest_ablation_eval() -> dict[str, Any]:
-    """Return the latest 3-way ablation benchmark JSON summary for the Phase 4 dashboard."""
+    """Return the latest 3-way ablation benchmark JSON summary."""
     # Resolve relative to package repo root first, falling back to CWD
     repo_root = Path(__file__).resolve().parents[4]
     candidates = [

@@ -491,3 +491,110 @@ async def test_fundamentals_wacc_discloses_default_beta_when_spy_missing() -> No
     assert "default beta" in wacc.provenance.formula
     assert "default beta of 1.1" in notes_without_spy
 
+
+class _FakeRunRepo:
+    def __init__(self, *, fail: bool = False) -> None:
+        self.fail = fail
+        self.saved: dict[str, dict[str, Any]] = {}
+
+    def _check(self) -> None:
+        if self.fail:
+            raise ConnectionError("database unreachable")
+
+    def save(self, payload: dict[str, Any]) -> None:
+        self._check()
+        self.saved[payload["run_id"]] = payload
+
+    def list_recent(self, *, limit: int = 50) -> list[dict[str, Any]]:
+        self._check()
+        from finlens.storage.run_repo import summarize_run
+
+        return [summarize_run(p) for p in reversed(self.saved.values())][:limit]
+
+    def get(self, run_id: str) -> dict[str, Any] | None:
+        self._check()
+        return self.saved.get(run_id)
+
+
+def _run_payload(run_id: str) -> dict[str, Any]:
+    return {
+        "run_id": run_id,
+        "created_at": "2026-12-10T21:00:00+00:00",
+        "query": "q",
+        "plan": {"mode": "peer_compare", "tickers": ["NVDA", "AMD"]},
+        "report": None,
+        "trace_events": [{"node": "planner"}],
+    }
+
+
+def _bare_runtime(run_repo: object | None) -> AppRuntime:
+    llm = ReplayLLMClient(lambda *_: "{}")
+    return AppRuntime(
+        settings=Settings(),
+        orchestrator=cast(FinLensOrchestrator, SimpleNamespace()),
+        llm_client=llm,
+        run_repo=cast(Any, run_repo),
+    )
+
+
+@pytest.mark.unit
+async def test_runs_are_archived_and_read_back_from_the_run_repository() -> None:
+    repo = _FakeRunRepo()
+    runtime = _bare_runtime(repo)
+    assert await runtime.save_run(_run_payload("r1")) is True
+    assert "r1" in repo.saved
+
+    # A run from another process (e.g. the CLI) is only in the archive
+    repo.saved["cli-run"] = _run_payload("cli-run")
+    history = await runtime.list_runs()
+    assert [h["run_id"] for h in history] == ["cli-run", "r1"]
+    assert history[0]["mode"] == "peer_compare"
+    assert history[0]["tickers"] == ["NVDA", "AMD"]
+    assert history[0]["verification_status"] == "unknown"
+    fetched = await runtime.get_run("cli-run")
+    assert fetched is not None and fetched["trace_events"] == [{"node": "planner"}]
+    assert await runtime.get_run("missing") is None
+
+
+@pytest.mark.unit
+async def test_run_archive_falls_back_to_memory_when_the_database_is_down() -> None:
+    runtime = _bare_runtime(_FakeRunRepo(fail=True))
+    assert await runtime.save_run(_run_payload("r1")) is False
+    assert [h["run_id"] for h in await runtime.list_runs()] == ["r1"]
+    assert await runtime.get_run("r1") is not None
+    assert await runtime.get_run("elsewhere") is None
+
+
+@pytest.mark.unit
+def test_llmops_recent_calls_come_from_the_same_source_as_the_summary() -> None:
+    from datetime import UTC, datetime
+
+    from finlens.domain.schemas import LLMCallRecord
+
+    db_call = LLMCallRecord(
+        run_id="cli-run",
+        node_name="synthesizer",
+        provider="deepseek",
+        model="deepseek-flash",
+        tier="strong",
+        prompt_tokens=10,
+        completion_tokens=20,
+        latency_ms=5.0,
+        estimated_cost_usd=0.001,
+        status="ok",
+        created_at=datetime(2026, 12, 10, tzinfo=UTC),
+    )
+
+    class _Repo:
+        def get_summary(self, *, days: int = 7) -> dict[str, Any]:
+            return {"total_calls": 1, "total_cost_usd": 0.001}
+
+        def list_recent_calls(self, *, days: int = 7, limit: int = 30) -> list[LLMCallRecord]:
+            return [db_call]
+
+    runtime = _bare_runtime(None)
+    runtime.llmops_repo = cast(Any, _Repo())
+    client = TestClient(create_app(runtime=runtime))
+    body = client.get("/api/llmops/metrics").json()
+    assert body["summary"]["total_calls"] == 1
+    assert [c["run_id"] for c in body["recent_calls"]] == ["cli-run"]
