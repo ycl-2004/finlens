@@ -338,3 +338,26 @@ def test_golden_dataset_matches_engine_on_frozen_snapshot() -> None:
     committed = (root / EVAL_DATASET_PATH).read_text(encoding="utf-8").splitlines()
     # A formula change without regenerating expectations makes the benchmark silently wrong
     assert committed == recomputed, "Golden dataset is stale: run `finlens eval --refresh-dataset`"
+
+
+@pytest.mark.unit
+def test_keyword_recall_reads_hyphens_and_line_breaks_as_spaces_without_stemming() -> None:
+    from finlens.evals.metrics import score_citations_and_keywords
+
+    q = EvalQuestion(
+        question_id="Q999",
+        category="filing_rag",
+        mode="filing_diff",
+        tickers=["AMD"],
+        question="Summarize risk factors.",
+        expected_keywords=["supply chain", "regulatory", "competition"],
+        snapshot_date=date(2026, 12, 7),
+    )
+    _, _, recall = score_citations_and_keywords(
+        question=q,
+        citation_claims=[],
+        retrieved_chunks=[],
+        report_markdown="Risks include Supply-chain efficiency, new\nregulatory regimes and competitive pricing.",
+    )
+    # "competitive" is a different word form and does not count for "competition"
+    assert recall == pytest.approx(0.6667)

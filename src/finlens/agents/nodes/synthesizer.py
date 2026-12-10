@@ -47,14 +47,16 @@ def _format_metrics_ledger(state: FinLensState) -> str:
 
 
 def _format_filing_excerpts(state: FinLensState) -> str:
-    # filing_rag already caps and balances these across tickers; the verifier checks the same set
+    # filing_rag already caps and balances these across tickers; the verifier checks the same set.
+    # Each chunk goes in whole (about 2,100 characters at the median): retrieval matched the full
+    # text, and a cut at 900 characters hid the matched passage in 8 of 11 missed risk themes.
     chunks = state.get("retrieved_chunks") or []
     blocks: list[str] = []
     for hit in chunks:
         c = hit.chunk
-        snippet = c.content[:900].replace("\n", " ")
+        text = c.content.replace("\n", " ")
         blocks.append(
-            f"[{c.chunk_id}] ({c.ticker} {c.filing_type} filed {c.filing_date}, {c.section}): {snippet}"
+            f"[{c.chunk_id}] ({c.ticker} {c.filing_type} filed {c.filing_date}, {c.section}): {text}"
         )
     return "\n\n".join(blocks) if blocks else "(No SEC filing excerpts retrieved)"
 

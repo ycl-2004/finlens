@@ -598,3 +598,26 @@ def test_llmops_recent_calls_come_from_the_same_source_as_the_summary() -> None:
     body = client.get("/api/llmops/metrics").json()
     assert body["summary"]["total_calls"] == 1
     assert [c["run_id"] for c in body["recent_calls"]] == ["cli-run"]
+
+
+@pytest.mark.unit
+def test_synthesizer_prompt_carries_each_retrieved_chunk_whole() -> None:
+    from finlens.agents.nodes.synthesizer import _format_filing_excerpts
+    from finlens.domain.schemas import RetrievedChunk
+
+    tail = "Competition from larger rivals and regulatory scrutiny of cloud services."
+    content = ("Revenue grew on data center demand. " * 60) + tail  # ~2,200 characters
+    chunk = FilingChunk(
+        chunk_id="MSFT:10-K:2026-07-29:Item1A:001",
+        ticker="MSFT",
+        cik="0000789019",
+        filing_type="10-K",
+        filing_date=date(2026, 7, 29),
+        section="Item1A",
+        chunk_index=1,
+        content=content,
+        token_count=400,
+    )
+    hit = RetrievedChunk(chunk=chunk, rrf_score=0.03)
+    text = _format_filing_excerpts(cast(Any, {"retrieved_chunks": [hit]}))
+    assert tail in text

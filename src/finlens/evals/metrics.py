@@ -158,6 +158,16 @@ def score_expected_metrics(
     return matched, len(expected_targets)
 
 
+_PHRASE_SEPARATORS = re.compile(r"[\s\-\u2010\u2011\u2013\u2014]+")
+
+
+def _normalize_phrase(text: str) -> str:
+    """Lowercase with hyphens, dashes and runs of whitespace read as one space, so a report that
+    writes "supply-chain" or splits it across lines matches the keyword "supply chain".
+    Word forms are not stemmed: "competitive" does not count for "competition"."""
+    return _PHRASE_SEPARATORS.sub(" ", text.lower())
+
+
 def score_citations_and_keywords(
     *,
     question: EvalQuestion,
@@ -173,8 +183,8 @@ def score_citations_and_keywords(
     if not question.expected_keywords:
         kw_recall = 1.0
     else:
-        haystack = report_markdown.lower()
-        hits = sum(1 for kw in question.expected_keywords if kw.lower() in haystack)
+        haystack = _normalize_phrase(report_markdown)
+        hits = sum(1 for kw in question.expected_keywords if _normalize_phrase(kw) in haystack)
         kw_recall = round(hits / len(question.expected_keywords), 4)
 
     return valid_cites, total_cites, kw_recall

@@ -213,7 +213,7 @@ async def _eval_one_baseline(
         for tk in q.tickers:
             hits.extend(await asyncio.to_thread(retriever.retrieve, q.question, ticker=tk, top_k=3))
         excerpts = "\n\n".join(
-            f"[{h.chunk.chunk_id}] ({h.chunk.ticker} {h.chunk.filing_type} {h.chunk.section}): {h.chunk.content[:650]}"
+            f"[{h.chunk.chunk_id}] ({h.chunk.ticker} {h.chunk.filing_type} {h.chunk.section}): {h.chunk.content}"
             for h in hits[:6]
         )
         user_prompt = (
