@@ -297,3 +297,36 @@ def test_ticker_filtered_vector_search_ranks_within_ticker_not_global_hnsw() -> 
     repo.search_vector([0.1, 0.2], ticker="NVDA", top_k=5)
     # The filter must run before ordering; a plain ORDER BY over the global HNSW index post-filters
     assert "AS MATERIALIZED" in db.sql_log[-1]
+
+
+class _LongFilingProvider(_FakeFilingProvider):
+    """A 10-K whose risk-factor section runs to about a dozen 320-word windows."""
+
+    async def fetch_filing_documents(
+        self,
+        identity: CompanyIdentity,
+        metadata_list: list[dict[str, Any]],
+        *,
+        max_chars_per_doc: int = 350_000,
+    ) -> list[FilingDocument]:
+        docs = await super().fetch_filing_documents(identity, metadata_list)
+        long_text = "ITEM 1A. RISK FACTORS\n" + "Export control and supply chain risk word. " * 500
+        return [docs[0].model_copy(update={"text": long_text})]
+
+
+@pytest.mark.unit
+async def test_cli_ingest_uses_the_same_caps_and_replacement_as_on_demand_ingest() -> None:
+    from finlens.agents.nodes.filing_rag import ingest_latest_filings
+
+    retriever = HybridFilingRetriever(embedder=DeterministicHashEmbedder(dimension=64))
+    retriever.index_chunks([_chunk("NVDA:10-K:2025-02-26:Item1A:000", "NVDA", date(2025, 2, 26))])
+
+    identity, docs, count = await ingest_latest_filings(
+        "NVDA", retriever=retriever, filing_provider=_LongFilingProvider(filed=date(2026, 2, 25))
+    )
+    assert identity.ticker == "NVDA"
+    assert docs == 1
+    assert count == 5  # max 5 chunks per section
+    hits = retriever.retrieve("export control", ticker="NVDA", top_k=20)
+    # The superseded 10-K is gone, not left competing in retrieval
+    assert {h.chunk.filing_date for h in hits} == {date(2026, 2, 25)}

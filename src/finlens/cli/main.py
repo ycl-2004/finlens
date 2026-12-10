@@ -162,8 +162,8 @@ def snapshot(
 
 
 async def _run_ingest(ticker: str) -> None:
+    from finlens.agents.nodes.filing_rag import ingest_latest_filings
     from finlens.providers.sec_filings import SecFilingTextProvider
-    from finlens.rag.chunker import chunk_filing_document
     from finlens.rag.embeddings import create_embedding_provider
     from finlens.rag.retriever import HybridFilingRetriever
     from finlens.storage.filing_repo import FilingRepository
@@ -173,22 +173,16 @@ async def _run_ingest(ticker: str) -> None:
         user_agent=settings.sec_user_agent,
         rate_limit_rps=settings.sec_rate_limit_rps,
     )
-    identity, docs = await provider.fetch_recent_filings(
-        ticker,
-        forms=("10-K", "10-Q", "8-K"),
-        limit_per_form={"10-K": 1, "10-Q": 1, "8-K": 1},
-    )
-    chunks = []
-    for doc in docs:
-        chunks.extend(chunk_filing_document(doc))
-
     db = DatabaseManager(settings.database_url, embedding_dim=settings.embedding_dim)
     embedder = create_embedding_provider(settings)
     retriever = HybridFilingRetriever(embedder=embedder, filing_repo=FilingRepository(db))
-    count = retriever.index_chunks(chunks)
+    identity, doc_count, count = await ingest_latest_filings(
+        ticker, retriever=retriever, filing_provider=provider
+    )
     console.print(
         f"[green]Ingested {count} SEC filing chunks[/green] for "
-        f"[bold]{identity.company_name} ({identity.ticker})[/bold] from {len(docs)} filing(s)."
+        f"[bold]{identity.company_name} ({identity.ticker})[/bold] from {doc_count} filing(s); "
+        "older filings of the same forms were replaced."
     )
 
 

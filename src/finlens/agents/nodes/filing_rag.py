@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import time
+from typing import Any
 
 from finlens.agents.state import FinLensState
-from finlens.domain.schemas import FilingChunk, NodeTraceEvent, RetrievedChunk
+from finlens.domain.schemas import CompanyIdentity, FilingChunk, NodeTraceEvent, RetrievedChunk
 from finlens.providers.sec_filings import FilingForm, SecFilingTextProvider
 from finlens.rag.chunker import chunk_filing_document
 from finlens.rag.retriever import HybridFilingRetriever
@@ -16,6 +17,46 @@ _LIMIT_PER_FORM: dict[FilingForm, int] = {"10-K": 1, "10-Q": 1, "8-K": 1}
 
 # Excerpts the synthesizer sees; the verifier accepts citations only from this same set
 MAX_PROMPT_EXCERPTS = 10
+
+
+async def _index_filings(
+    identity: CompanyIdentity,
+    metadata_list: list[dict[str, Any]],
+    *,
+    retriever: HybridFilingRetriever,
+    filing_provider: SecFilingTextProvider,
+) -> tuple[int, int]:
+    """Download, chunk and index the listed filings; returns (documents, chunks indexed)."""
+    docs = await filing_provider.fetch_filing_documents(identity, metadata_list)
+    chunks: list[FilingChunk] = []
+    for doc in docs:
+        # Cap per-form so 10-K never starves 10-Q / 8-K chunks
+        chunks.extend(chunk_filing_document(doc, max_chunks_per_section=5)[:25])
+    if not chunks:
+        return len(docs), 0
+    # Superseded filings of the same form are replaced, not left competing in retrieval
+    count = await asyncio.to_thread(retriever.index_chunks, chunks, replace_existing=True)
+    return len(docs), count
+
+
+async def ingest_latest_filings(
+    ticker: str,
+    *,
+    retriever: HybridFilingRetriever,
+    filing_provider: SecFilingTextProvider,
+) -> tuple[CompanyIdentity, int, int]:
+    """Re-index the latest 10-K, 10-Q and 8-K now: what `finlens ingest` runs.
+
+    Same chunk caps and replacement as the on-demand ingest in analysis runs, so the index looks the
+    same whichever path filled it. Returns (identity, documents, chunks indexed).
+    """
+    identity, metadata_list = await filing_provider.fetch_recent_filing_metadata(
+        ticker, forms=_FORMS, limit_per_form=_LIMIT_PER_FORM
+    )
+    docs, count = await _index_filings(
+        identity, metadata_list, retriever=retriever, filing_provider=filing_provider
+    )
+    return identity, docs, count
 
 
 async def _ingest_if_stale(
@@ -33,14 +74,9 @@ async def _ingest_if_stale(
         m["filing_date"] <= latest_indexed for m in metadata_list
     ):
         return
-    docs = await filing_provider.fetch_filing_documents(identity, metadata_list)
-    chunks: list[FilingChunk] = []
-    for doc in docs:
-        # Cap per-form so 10-K never starves 10-Q / 8-K chunks
-        chunks.extend(chunk_filing_document(doc, max_chunks_per_section=5)[:25])
-    if chunks:
-        # Superseded filings of the same form are replaced, not left competing in retrieval
-        await asyncio.to_thread(retriever.index_chunks, chunks, replace_existing=True)
+    await _index_filings(
+        identity, metadata_list, retriever=retriever, filing_provider=filing_provider
+    )
 
 
 def _round_robin(per_ticker: list[list[RetrievedChunk]], limit: int) -> list[RetrievedChunk]:
