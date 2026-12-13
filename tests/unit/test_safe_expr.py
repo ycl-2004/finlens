@@ -15,6 +15,8 @@ def test_valid_financial_expressions() -> None:
     )
     assert evaluate_safe_expression("max(debt - cash, 0)", variables) == pytest.approx(0.0)
     assert evaluate_safe_expression("sqrt(16) + round(3.14159, 2)", {}) == pytest.approx(7.14)
+    assert evaluate_safe_expression("min(10, -5, 3) + abs(-7)", {}) == pytest.approx(2.0)
+    assert evaluate_safe_expression("log(1) + 2 ** 3 + (-4) + (+6)", {}) == pytest.approx(10.0)
 
 
 @pytest.mark.unit
@@ -28,10 +30,30 @@ def test_valid_financial_expressions() -> None:
         "[x for x in range(10)]",
         "10 / 0",
         "2 ** 1000",
+        "(-1) ** 0.5",
+        "sqrt(-4)",
+        "log(0)",
+        "round(3.14, ndigits=1)",
+        "abs()",
+        "True + 1",
+        "'abc'",
+        "10 // 2",
+        "~1",
         "unknown_var + 1",
+        "x = 1",
+        "   ",
         "",
+        "1 + " * 100 + "1",
     ],
 )
 def test_blocks_unsafe_or_invalid_expressions(malicious_expr: str) -> None:
     with pytest.raises(SafeExpressionError):
         evaluate_safe_expression(malicious_expr, {"x": 1.0})
+
+
+@pytest.mark.unit
+def test_rejects_non_finite_variable_or_overflow() -> None:
+    with pytest.raises(SafeExpressionError):
+        evaluate_safe_expression("x + 1", {"x": float("inf")})
+    with pytest.raises(SafeExpressionError):
+        evaluate_safe_expression("1e308 * 10", {})

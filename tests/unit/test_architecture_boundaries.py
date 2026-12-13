@@ -8,6 +8,8 @@ from pathlib import Path
 import pytest
 
 DOMAIN_DIR = Path(__file__).resolve().parents[2] / "src" / "finlens" / "domain"
+PROVIDERS_DIR = Path(__file__).resolve().parents[2] / "src" / "finlens" / "providers"
+STORAGE_DIR = Path(__file__).resolve().parents[2] / "src" / "finlens" / "storage"
 
 FORBIDDEN_DOMAIN_IMPORT_PREFIXES = (
     "finlens.providers",
@@ -23,6 +25,12 @@ FORBIDDEN_DOMAIN_IMPORT_PREFIXES = (
     "openai",
     "langchain",
     "langgraph",
+)
+
+FORBIDDEN_INFRA_IMPORT_PREFIXES = (
+    "finlens.agents",
+    "finlens.api",
+    "finlens.cli",
 )
 
 
@@ -54,3 +62,27 @@ def test_domain_has_zero_io_or_llm_imports() -> None:
                 violations.append(f"{py_file.name} imports forbidden module '{mod}'")
 
     assert not violations, "Domain boundary violations:\n" + "\n".join(violations)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("layer_name", "layer_dir"),
+    [("providers", PROVIDERS_DIR), ("storage", STORAGE_DIR)],
+)
+def test_providers_and_storage_never_import_agents_api_or_cli(
+    layer_name: str, layer_dir: Path
+) -> None:
+    """`providers/` and `storage/` may import `domain/` and `config.py`, never upper layers."""
+    py_files = sorted(layer_dir.glob("*.py"))
+    assert py_files, f"Expected Python modules in src/finlens/{layer_name}/"
+
+    violations: list[str] = []
+    for py_file in py_files:
+        for mod in _extract_imported_modules(py_file):
+            if any(
+                mod == prefix or mod.startswith(f"{prefix}.")
+                for prefix in FORBIDDEN_INFRA_IMPORT_PREFIXES
+            ):
+                violations.append(f"{layer_name}/{py_file.name} imports forbidden module '{mod}'")
+
+    assert not violations, f"{layer_name} boundary violations:\n" + "\n".join(violations)

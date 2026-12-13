@@ -63,3 +63,94 @@ def test_exact_max_drawdown_calculation() -> None:
     assert risk.max_drawdown == pytest.approx(-0.25, abs=1e-6)
     assert risk.beta is None
     assert risk.warnings
+    assert risk.metrics["dist_from_52w_high_pct"].value == pytest.approx(-10.0)
+    assert risk.metrics["range_52w_position_pct"].value == pytest.approx(80.0)
+    assert risk.metrics["cvar_95_pct"].value <= risk.metrics["var_95_historical_pct"].value
+
+
+@pytest.mark.unit
+def test_risk_metrics_validation_unsorted_and_zero_volatility() -> None:
+    with pytest.raises(ValueError, match="At least 3"):
+        compute_risk_metrics(ticker="SHORT", bars=_bars_from_closes([100.0, 101.0]))
+
+    # Non-positive / NaN prices rejected by schema and filtered defensively if constructed raw
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        PriceBar(
+            trade_date=date(2025, 1, 5),
+            open=1.0,
+            high=1.0,
+            low=1.0,
+            close=1.0,
+            adj_close=float("nan"),
+            volume=100,
+        )
+
+    bad_bars = [
+        *_bars_from_closes([100.0, 102.0]),
+        PriceBar.model_construct(
+            trade_date=date(2025, 1, 5),
+            open=1.0,
+            high=1.0,
+            low=1.0,
+            close=1.0,
+            adj_close=0.0,
+            volume=100,
+        ),
+    ]
+    with pytest.raises(ValueError, match="Insufficient valid positive"):
+        compute_risk_metrics(ticker="BAD", bars=bad_bars)
+
+    # Flat constant price -> zero volatility, Sharpe & Calmar omitted with warning
+    flat = compute_risk_metrics(ticker="FLAT", bars=_bars_from_closes([100.0] * 10))
+    assert flat.annualized_volatility == 0.0
+    assert flat.max_drawdown == 0.0
+    assert flat.sharpe_ratio is None
+    assert "sharpe_ratio" not in flat.metrics
+    assert "calmar_ratio" not in flat.metrics
+    assert any("Zero daily return variance" in w for w in flat.warnings)
+
+    # Unsorted bars must produce identical results to chronologically sorted bars
+    closes = [100.0, 110.0, 105.0, 95.0, 108.0, 112.0]
+    bars = _bars_from_closes(closes)
+    r_sorted = compute_risk_metrics(ticker="ORD", bars=bars)
+    r_reversed = compute_risk_metrics(ticker="ORD", bars=list(reversed(bars)))
+    assert r_reversed.max_drawdown == pytest.approx(r_sorted.max_drawdown)
+    assert r_reversed.annualized_return == pytest.approx(r_sorted.annualized_return)
+
+
+@pytest.mark.unit
+def test_risk_benchmark_edge_cases_and_200d_moving_averages() -> None:
+    # Non-overlapping benchmark dates -> Beta omitted with warning
+    stock_bars = _bars_from_closes([100.0, 105.0, 102.0, 108.0, 104.0], start=date(2025, 1, 2))
+    disjoint_bench = _bars_from_closes([100.0, 101.0, 99.0, 102.0, 100.0], start=date(2025, 6, 1))
+    r_disjoint = compute_risk_metrics(ticker="DISJ", bars=stock_bars, benchmark_bars=disjoint_bench)
+    assert r_disjoint.beta is None
+    assert any("Insufficient overlapping dates" in w for w in r_disjoint.warnings)
+
+    # Zero-variance benchmark -> Beta omitted with warning
+    flat_bench = _bars_from_closes([100.0] * 5, start=date(2025, 1, 2))
+    r_flat_bench = compute_risk_metrics(ticker="FLATB", bars=stock_bars, benchmark_bars=flat_bench)
+    assert r_flat_bench.beta is None
+    assert any("Zero benchmark variance" in w for w in r_flat_bench.warnings)
+
+    # Negative-beta hedge asset (-1.5x benchmark returns) + 210 trading days for SMA50 & SMA200
+    bench_returns = [0.01 if i % 2 == 0 else -0.008 for i in range(210)]
+    bench_closes = [100.0]
+    stock_closes = [100.0]
+    for r in bench_returns:
+        bench_closes.append(bench_closes[-1] * (1.0 + r))
+        stock_closes.append(stock_closes[-1] * (1.0 - 1.5 * r))
+
+    risk = compute_risk_metrics(
+        ticker="HEDGE",
+        bars=_bars_from_closes(stock_closes),
+        benchmark_bars=_bars_from_closes(bench_closes),
+    )
+    assert risk.beta == pytest.approx(-1.5, abs=1e-3)
+    assert "sma_50_usd" in risk.metrics
+    assert "sma_200_usd" in risk.metrics
+    assert "price_vs_sma200_pct" in risk.metrics
+    assert "sortino_ratio" in risk.metrics
+    assert "calmar_ratio" in risk.metrics

@@ -236,3 +236,131 @@ async def test_market_provider_retries_transient_empty_yfinance_results(
         assert await gives_up.fetch_price_bars("SPY") == []
     assert gives_up.bar_calls == 3
     assert "no 1y price history for SPY after 3 attempts" in caplog.text
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("nvda", "NVDA"),
+        ("  brk.b ", "BRK-B"),
+        ("BF.B", "BF-B"),
+        ("BRK-B", "BRK-B"),
+    ],
+)
+def test_canonical_ticker_normalizes_case_whitespace_and_share_class(
+    raw: str, expected: str
+) -> None:
+    from finlens.domain.tickers import canonical_ticker
+
+    assert canonical_ticker(raw) == expected
+
+
+@pytest.mark.unit
+async def test_sec_provider_handles_share_class_unknown_ticker_and_blank_ua() -> None:
+    with pytest.raises(ValueError, match="User-Agent"):
+        SecEdgarProvider(user_agent="   ")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "0": {"cik_str": 1067983, "ticker": "BRK-B", "title": "BERKSHIRE HATHAWAY INC"},
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        provider = SecEdgarProvider(user_agent="FinLens test@example.com", client=client)
+        identity = await provider.resolve_company("brk.b")
+        assert identity.ticker == "BRK-B"
+        assert identity.cik == "0001067983"
+
+        with pytest.raises(KeyError, match="not found in SEC EDGAR"):
+            await provider.resolve_company("ZZZZZ")
+
+
+@pytest.mark.unit
+async def test_fred_provider_handles_http_error_malformed_payload_and_caching() -> None:
+    # HTTP 500 -> clean labeled fallback
+    def err_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(500, text="upstream error")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(err_handler)) as client:
+        p = FredMacroProvider(api_key="k", client=client)
+        q = await p.fetch_risk_free_rate()
+        assert q.is_fallback is True
+        assert "http_error" in q.provenance.identifier
+
+    # Only holiday '.' observations -> clean labeled fallback
+    def dot_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"observations": [{"date": "2026-01-01", "value": "."}]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(dot_handler)) as client:
+        p = FredMacroProvider(api_key="k", client=client)
+        q = await p.fetch_risk_free_rate()
+        assert q.is_fallback is True
+        assert "no_valid_observation" in q.provenance.identifier
+
+    # Valid live observation is cached across repeated calls
+    calls = {"n": 0}
+
+    def ok_handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        return httpx.Response(200, json={"observations": [{"date": "2026-02-14", "value": "4.35"}]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(ok_handler)) as client:
+        p = FredMacroProvider(api_key="k", cache_ttl_seconds=3600, client=client)
+        q1 = await p.fetch_risk_free_rate()
+        q2 = await p.fetch_risk_free_rate()
+        assert q1.rate == pytest.approx(0.0435)
+        assert q2.rate == pytest.approx(0.0435)
+        assert calls["n"] == 1
+
+
+@pytest.mark.unit
+async def test_sec_filing_text_provider_fetches_cleans_and_truncates_documents() -> None:
+    from finlens.providers.sec_filings import SecFilingTextProvider
+
+    with pytest.raises(ValueError, match="User-Agent"):
+        SecFilingTextProvider(user_agent="")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "company_tickers.json" in url:
+            return httpx.Response(
+                200, json={"0": {"cik_str": 1045810, "ticker": "NVDA", "title": "NVIDIA CORP"}}
+            )
+        if "submissions/CIK0001045810.json" in url:
+            return httpx.Response(
+                200,
+                json={
+                    "filings": {
+                        "recent": {
+                            "form": ["10-K", "4"],
+                            "accessionNumber": ["0001045810-26-000010", "0001045810-26-000011"],
+                            "filingDate": ["2026-02-26", "2026-02-27"],
+                            "reportDate": ["2026-01-25", ""],
+                            "primaryDocument": ["nvda-10k.htm", "f4.xml"],
+                        }
+                    }
+                },
+            )
+        if "nvda-10k.htm" in url:
+            body = (
+                "<html><body><script>bad()</script><p>"
+                + ("Data center growth. " * 40)
+                + "</p></body></html>"
+            )
+            return httpx.Response(200, text=body)
+        raise AssertionError(f"Unexpected URL: {url}")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        provider = SecFilingTextProvider(user_agent="FinLens test@example.com", client=client)
+        identity, docs = await provider.fetch_recent_filings(
+            "nvda", forms=("10-K",), limit_per_form={"10-K": 1}, max_chars_per_doc=120
+        )
+        assert identity.cik == "0001045810"
+        assert len(docs) == 1
+        assert docs[0].filing_type == "10-K"
+        assert "bad()" not in docs[0].text
+        assert len(docs[0].text) == 120

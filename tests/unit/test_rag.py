@@ -330,3 +330,140 @@ async def test_cli_ingest_uses_the_same_caps_and_replacement_as_on_demand_ingest
     hits = retriever.retrieve("export control", ticker="NVDA", top_k=20)
     # The superseded 10-K is gone, not left competing in retrieval
     assert {h.chunk.filing_date for h in hits} == {date(2026, 2, 25)}
+
+
+@pytest.mark.unit
+def test_chunker_skips_toc_stubs_dedupes_sections_and_falls_back_to_general() -> None:
+    doc = FilingDocument(
+        ticker="AAPL",
+        cik="0000320193",
+        accession_number="0000320193-26-000001",
+        filing_type="10-K",
+        filing_date=date(2026, 11, 1),
+        primary_document="aapl.htm",
+        source_url="https://www.sec.gov/aapl.htm",
+        text=(
+            "ITEM 1A. RISK FACTORS\nSee page 12.\n"  # TOC stub (< 120 chars), must be skipped
+            "ITEM 7. MD&A\nSee page 25.\n"  # TOC stub
+            "ITEM 1A. RISK FACTORS\n"
+            + (
+                "Global supply chain disruption and tariff uncertainty affect hardware margins. "
+                * 6
+            )
+            + "\nITEM 1A. RISK FACTORS\n"
+            + ("Short duplicate mention of risk factors that is longer than 120 chars " * 2)
+        ),
+    )
+    chunks = chunk_filing_document(doc, chunk_words=60, overlap_words=10)
+    assert chunks
+    assert {c.section for c in chunks} == {"Item1A"}
+    # Longest substantive Item1A body wins over both TOC stub and shorter duplicate
+    assert any("tariff uncertainty" in c.content for c in chunks)
+
+    # Document with no Item headings falls back cleanly to "General"
+    no_headings = doc.model_copy(
+        update={
+            "filing_type": "8-K",
+            "text": "The Board of Directors approved a quarterly dividend of $0.26 per share.",
+        }
+    )
+    gen_chunks = chunk_filing_document(no_headings)
+    assert len(gen_chunks) == 1
+    assert gen_chunks[0].section == "General"
+    assert gen_chunks[0].chunk_id == "AAPL:8-K:2026-11-01:General:000"
+
+
+@pytest.mark.unit
+def test_embedder_factory_and_deterministic_hash_embedder_properties() -> None:
+    from finlens.config import Settings
+    from finlens.rag.embeddings import (
+        LocalFastEmbedProvider,
+        OpenAIEmbeddingProvider,
+        create_embedding_provider,
+    )
+
+    emb = DeterministicHashEmbedder(dimension=64)
+    assert emb.dimension == 64
+    assert emb.embed_query("!!!") == [0.0] * 64
+    v1 = emb.embed_query("export control supply chain")
+    v2 = emb.embed_query("export control supply chain")
+    v3 = emb.embed_query("dividend buyback treasury")
+    assert v1 == v2
+    dot_same = sum(a * b for a, b in zip(v1, v2, strict=True))
+    dot_diff = sum(a * b for a, b in zip(v1, v3, strict=True))
+    assert dot_same == pytest.approx(1.0, abs=1e-4)
+    assert dot_same > dot_diff
+
+    local = create_embedding_provider(Settings(EMBEDDING_PROVIDER="local", EMBEDDING_DIM=384))
+    assert isinstance(local, LocalFastEmbedProvider)
+    assert local.dimension == 384
+
+    with pytest.raises(ValueError, match="EMBEDDING_API_KEY"):
+        create_embedding_provider(
+            Settings(EMBEDDING_PROVIDER="openai", EMBEDDING_API_KEY="", EMBEDDING_DIM=384)
+        )
+
+    cloud = create_embedding_provider(
+        Settings(EMBEDDING_PROVIDER="openai", EMBEDDING_API_KEY="sk-test", EMBEDDING_DIM=384)
+    )
+    assert isinstance(cloud, OpenAIEmbeddingProvider)
+
+
+@pytest.mark.unit
+def test_retriever_isolates_tickers_filters_forms_and_falls_back_when_repo_errors() -> None:
+    class _BrokenRepo:
+        def latest_filing_date(self, ticker: str) -> date | None:
+            raise ConnectionError("db offline")
+
+        def upsert_chunks(self, *args: object, **kwargs: object) -> int:
+            raise ConnectionError("db offline")
+
+        def search_vector(self, *args: object, **kwargs: object) -> list[FilingChunk]:
+            raise ConnectionError("db offline")
+
+        def search_bm25(self, *args: object, **kwargs: object) -> list[FilingChunk]:
+            raise ConnectionError("db offline")
+
+    retriever = HybridFilingRetriever(
+        embedder=DeterministicHashEmbedder(dimension=64),
+        filing_repo=cast(FilingRepository, _BrokenRepo()),
+    )
+    nvda_10k = _chunk("NVDA:10-K:2025-02-26:Item1A:000", "NVDA", date(2025, 2, 26))
+    nvda_10q = nvda_10k.model_copy(
+        update={
+            "chunk_id": "NVDA:10-Q:2025-05-28:Item2:000",
+            "filing_type": "10-Q",
+            "filing_date": date(2025, 5, 28),
+            "content": "Quarterly gaming and data center demand update.",
+        }
+    )
+    amd_10k = nvda_10k.model_copy(
+        update={
+            "chunk_id": "AMD:10-K:2025-02-05:Item1A:000",
+            "ticker": "AMD",
+            "content": "MI350X accelerator export control risk.",
+        }
+    )
+    assert retriever.index_chunks([nvda_10k, nvda_10q, amd_10k]) == 3
+    assert retriever.latest_filing_date("NVDA") == date(2025, 5, 28)
+    assert retriever.latest_filing_date("MSFT") is None
+
+    # Form filter must return only 10-Q for NVDA
+    q_hits = retriever.retrieve("data center demand", ticker="NVDA", filing_types=("10-Q",))
+    assert [h.chunk.chunk_id for h in q_hits] == ["NVDA:10-Q:2025-05-28:Item2:000"]
+
+    # Replace only NVDA 10-K; NVDA 10-Q and AMD 10-K must remain untouched
+    nvda_new_10k = nvda_10k.model_copy(
+        update={
+            "chunk_id": "NVDA:10-K:2026-02-26:Item1A:000",
+            "filing_date": date(2026, 2, 26),
+        }
+    )
+    retriever.index_chunks([nvda_new_10k], replace_existing=True)
+    nvda_all = retriever.retrieve("export control demand", ticker="NVDA", top_k=10)
+    assert {h.chunk.chunk_id for h in nvda_all} == {
+        "NVDA:10-K:2026-02-26:Item1A:000",
+        "NVDA:10-Q:2025-05-28:Item2:000",
+    }
+    amd_hits = retriever.retrieve("export control", ticker="AMD", top_k=10)
+    assert [h.chunk.chunk_id for h in amd_hits] == ["AMD:10-K:2025-02-05:Item1A:000"]

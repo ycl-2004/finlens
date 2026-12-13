@@ -621,3 +621,223 @@ def test_synthesizer_prompt_carries_each_retrieved_chunk_whole() -> None:
     hit = RetrievedChunk(chunk=chunk, rrf_score=0.03)
     text = _format_filing_excerpts(cast(Any, {"retrieved_chunks": [hit]}))
     assert tail in text
+
+
+@pytest.mark.unit
+def test_api_compare_stream_validation_404_422_503_and_evals() -> None:
+    def responder(node_name: str, tier: ModelTier, user_prompt: str) -> str:
+        if node_name == "planner":
+            return json.dumps(
+                {
+                    "mode": "peer_compare",
+                    "tickers": ["NVDA", "AMD"],
+                    "focus_questions": ["Compare margins"],
+                    "rag_queries": ["export controls"],
+                }
+            )
+        return json.dumps(
+            {
+                "executive_summary": "NVDA and AMD both reported $130.50B revenue.",
+                "report_markdown": "## Compare\nRevenue $130.50B [NVDA:10-K:2025-02-26:Item1A:000].",
+                "numeric_claims": [
+                    {
+                        "claim_text": "NVDA revenue $130.50B",
+                        "metric_name": "revenue_usd",
+                        "reported_value": 130.497,
+                        "unit": "USD_B",
+                        "source_metric_id": "NVDA:revenue_usd",
+                    }
+                ],
+                "citation_claims": [
+                    {
+                        "statement": "Export control risks",
+                        "chunk_id": "NVDA:10-K:2025-02-26:Item1A:000",
+                    }
+                ],
+            }
+        )
+
+    llm = ReplayLLMClient(responder)
+    orch = FinLensOrchestrator(
+        llm_client=llm,
+        sec_provider=_FakeSecProvider(),
+        market_provider=_FakeMarketProvider(),
+        macro_provider=_FakeMacroProvider(),
+        retriever=_seeded_retriever(),
+    )
+    runtime = AppRuntime(settings=Settings(), orchestrator=orch, llm_client=llm, llmops_repo=None)
+    client = TestClient(create_app(runtime=runtime))
+
+    # Peer compare REST + SSE stream
+    comp = client.post("/api/compare", json={"tickers": ["nvda", "amd"]})
+    assert comp.status_code == 200
+    comp_body = comp.json()
+    assert comp_body["plan"]["tickers"] == ["NVDA", "AMD"]
+    assert client.get(f"/api/runs/{comp_body['run_id']}").status_code == 200
+
+    comp_sse = client.post("/api/compare/stream", json={"tickers": ["NVDA", "AMD"]})
+    assert comp_sse.status_code == 200
+    assert "event: started" in comp_sse.text
+    assert "event: result" in comp_sse.text
+    assert "event: done" in comp_sse.text
+
+    # Request contract validation errors (extra="forbid", duplicate tickers < 2, blank ticker)
+    assert client.post("/api/analyze", json={"ticker": "   "}).status_code == 422
+    assert client.post("/api/analyze", json={"ticker": "NVDA", "extra_key": 1}).status_code == 422
+    assert client.post("/api/compare", json={"tickers": ["NVDA", "nvda"]}).status_code == 422
+
+    # 404 on unknown runs and stream replay
+    assert client.get("/api/runs/nonexistent").status_code == 404
+    assert client.get("/api/runs/nonexistent/stream").status_code == 404
+
+    # 422 when DCF violates WACC > TGR
+    bad_dcf = client.post(
+        "/api/valuation/dcf",
+        json={
+            "ticker": "NVDA",
+            "as_of_date": "2026-01-25",
+            "base_fcf": 100.0,
+            "fcf_growth_rate": 0.1,
+            "wacc": 0.03,
+            "terminal_growth_rate": 0.03,
+            "diluted_shares": 10.0,
+        },
+    )
+    assert bad_dcf.status_code == 422
+
+    # Committed latest_ablation.json is served by /api/llmops/evals
+    evals_resp = client.get("/api/llmops/evals")
+    assert evals_resp.status_code == 200
+    assert "summaries" in evals_resp.json()
+
+    # ValueError from orchestrator (e.g. missing LLM_API_KEY) maps to 503
+    class _MissingKeyOrch:
+        async def run(self, **kwargs: object) -> dict[str, object]:
+            raise ValueError("LLM_API_KEY is required")
+
+    err_runtime = AppRuntime(
+        settings=Settings(),
+        orchestrator=cast(FinLensOrchestrator, _MissingKeyOrch()),
+        llm_client=llm,
+    )
+    err_client = TestClient(create_app(runtime=err_runtime))
+    resp_503 = err_client.post("/api/analyze", json={"ticker": "NVDA"})
+    assert resp_503.status_code == 503
+    assert "LLM_API_KEY" in resp_503.json()["detail"]
+
+
+@pytest.mark.unit
+async def test_verifier_skipped_mode_planner_fallback_and_quant_risk_errors() -> None:
+    from finlens.agents.nodes.planner import run_planner_node
+    from finlens.agents.nodes.quant_risk import run_quant_risk_node
+    from finlens.domain.schemas import AnalysisPlan
+
+    # Planner falls back cleanly on LLM error, strips financial stopwords, detects mode
+    def failing_llm(*_: object) -> str:
+        raise RuntimeError("planner down")
+
+    out_compare = await run_planner_node(
+        {"run_id": "r1", "query": "Compare DCF and FCF for AAPL vs MSFT YoY"},
+        llm_client=ReplayLLMClient(failing_llm),
+    )
+    plan_cmp = cast(AnalysisPlan, out_compare["plan"])
+    assert plan_cmp.mode == "peer_compare"
+    assert plan_cmp.tickers == ["AAPL", "MSFT"]
+
+    out_diff = await run_planner_node(
+        {"run_id": "r2", "query": "What is the YoY risk shift for COST?"},
+        llm_client=ReplayLLMClient(failing_llm),
+    )
+    plan_diff = cast(AnalysisPlan, out_diff["plan"])
+    assert plan_diff.mode == "filing_diff"
+    assert plan_diff.tickers == ["COST"]
+
+    # Orchestrator with enable_verifier=False marks verification status='skipped' and never retries
+    synth_calls = {"n": 0}
+
+    def bad_number_responder(node_name: str, tier: ModelTier, user_prompt: str) -> str:
+        if node_name == "planner":
+            return json.dumps(
+                {
+                    "mode": "single_stock",
+                    "tickers": ["NVDA"],
+                    "focus_questions": ["Rev"],
+                    "rag_queries": ["export controls"],
+                }
+            )
+        synth_calls["n"] += 1
+        return json.dumps(
+            {
+                "executive_summary": "Revenue was $999B.",
+                "report_markdown": "Revenue was $999B.",
+                "numeric_claims": [],
+                "citation_claims": [],
+            }
+        )
+
+    orch = FinLensOrchestrator(
+        llm_client=ReplayLLMClient(bad_number_responder),
+        sec_provider=_FakeSecProvider(),
+        market_provider=_FakeMarketProvider(),
+        macro_provider=_FakeMacroProvider(),
+        retriever=_seeded_retriever(),
+    )
+    state = await orch.run(
+        query="Analyze NVDA", tickers=["NVDA"], mode="single_stock", enable_verifier=False
+    )
+    assert state["final_report"].verification.status == "skipped"
+    assert synth_calls["n"] == 1
+
+    # Quant risk node handles benchmark failure gracefully
+    class _BrokenMacro:
+        async def fetch_risk_free_rate(self) -> RiskFreeRateQuote:
+            raise RuntimeError("FRED timeout")
+
+    qr_err = await run_quant_risk_node(
+        cast(Any, {"plan": AnalysisPlan(mode="single_stock", tickers=["NVDA"])}),
+        market_provider=_FakeMarketProvider(),
+        macro_provider=_BrokenMacro(),
+    )
+    assert any("quant_risk(benchmark)" in e for e in cast(list[str], qr_err["errors"]))
+
+
+@pytest.mark.unit
+async def test_llm_client_cost_json_extraction_error_logging_and_lru_eviction() -> None:
+    from finlens.agents.llm_client import estimate_llm_cost_usd, extract_json_object
+
+    assert estimate_llm_cost_usd("deepseek-flash", 1_000_000, 1_000_000) == pytest.approx(0.42)
+    assert estimate_llm_cost_usd("unknown-model", 1_000_000, 1_000_000) == pytest.approx(1.30)
+
+    assert extract_json_object('Here you go:\n```json\n{"a": 1}\n```') == '{"a": 1}'
+    assert extract_json_object('```\n{"b": 2}\n```') == '{"b": 2}'
+    assert extract_json_object('prefix {"c": 3} suffix') == '{"c": 3}'
+
+    # Missing API key raises ValueError and logs an error call record
+    no_key_client = OpenAICompatLLMClient(
+        settings=Settings(
+            _env_file=None,  # type: ignore[call-arg]
+            LLM_API_KEY="",
+            LLM_BASE_URL="https://api.openai.com/v1",
+            LLM_FAST_MODEL="gpt-4o-mini",
+        )
+    )
+    with pytest.raises(ValueError, match="LLM_API_KEY"):
+        await no_key_client.complete_json(
+            run_id="r-err",
+            node_name="planner",
+            tier="fast",
+            system_prompt="s",
+            user_prompt="u",
+            response_model=_LongMemo,
+        )
+    assert no_key_client.call_records[-1].status == "error"
+    assert no_key_client.call_records[-1].provider == "openai_compat"
+
+    # AppRuntime in-process LRU evicts oldest entries past max_runs
+    runtime = _bare_runtime(None)
+    runtime.max_runs = 2
+    await runtime.save_run(_run_payload("r1"))
+    await runtime.save_run(_run_payload("r2"))
+    await runtime.save_run(_run_payload("r3"))
+    assert [r["run_id"] for r in await runtime.list_runs()] == ["r3", "r2"]
+    assert await runtime.get_run("r1") is None
