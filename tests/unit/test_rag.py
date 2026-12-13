@@ -412,7 +412,7 @@ def test_embedder_factory_and_deterministic_hash_embedder_properties() -> None:
 @pytest.mark.unit
 def test_retriever_isolates_tickers_filters_forms_and_falls_back_when_repo_errors() -> None:
     class _BrokenRepo:
-        def latest_filing_date(self, ticker: str) -> date | None:
+        def latest_filing_dates(self, ticker: str) -> dict[str, date]:
             raise ConnectionError("db offline")
 
         def upsert_chunks(self, *args: object, **kwargs: object) -> int:
@@ -467,3 +467,20 @@ def test_retriever_isolates_tickers_filters_forms_and_falls_back_when_repo_error
     }
     amd_hits = retriever.retrieve("export control", ticker="AMD", top_k=10)
     assert [h.chunk.chunk_id for h in amd_hits] == ["AMD:10-K:2025-02-05:Item1A:000"]
+
+
+@pytest.mark.unit
+async def test_newer_8k_cannot_hide_a_missing_annual_report() -> None:
+    retriever = HybridFilingRetriever(embedder=DeterministicHashEmbedder(dimension=64))
+    current = _chunk("new-8k", "NVDA", date(2026, 5, 1)).model_copy(update={"filing_type": "8-K"})
+    retriever.index_chunks([current])
+    annual = _FakeFilingProvider(date(2026, 2, 25))
+    plan = AnalysisPlan(mode="single_stock", tickers=["NVDA"], rag_queries=["export controls"])
+    await run_filing_rag_node(
+        {"run_id": "r1", "plan": plan}, retriever=retriever, filing_provider=annual
+    )
+    assert annual.document_downloads == 1
+    assert retriever.latest_filing_dates("NVDA") == {
+        "10-K": date(2026, 2, 25),
+        "8-K": date(2026, 5, 1),
+    }

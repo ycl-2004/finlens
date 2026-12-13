@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from datetime import date
 from typing import Any
 
 from finlens.agents.state import FinLensState
@@ -65,18 +66,18 @@ async def _ingest_if_stale(
     retriever: HybridFilingRetriever,
     filing_provider: SecFilingTextProvider,
 ) -> None:
-    """Index the latest filings when none are indexed or SEC lists one newer than the newest indexed."""
-    latest_indexed = await asyncio.to_thread(retriever.latest_filing_date, ticker)
+    """Only download missing or newer forms, even if another form was filed more recently."""
+    latest_indexed = await asyncio.to_thread(retriever.latest_filing_dates, ticker)
     identity, metadata_list = await filing_provider.fetch_recent_filing_metadata(
         ticker, forms=_FORMS, limit_per_form=_LIMIT_PER_FORM
     )
-    if latest_indexed is not None and all(
-        m["filing_date"] <= latest_indexed for m in metadata_list
-    ):
-        return
-    await _index_filings(
-        identity, metadata_list, retriever=retriever, filing_provider=filing_provider
-    )
+    pending = [
+        m for m in metadata_list if m["filing_date"] > latest_indexed.get(m["form"], date.min)
+    ]
+    if pending:
+        await _index_filings(
+            identity, pending, retriever=retriever, filing_provider=filing_provider
+        )
 
 
 def _round_robin(per_ticker: list[list[RetrievedChunk]], limit: int) -> list[RetrievedChunk]:

@@ -190,6 +190,19 @@ async def test_market_provider_never_caches_degraded_yfinance_results() -> None:
     await provider.fetch_market_snapshot("SPY")
     await provider.fetch_market_snapshot("SPY")
     assert provider.snap_calls == 2
+    await provider.fetch_market_snapshot("NVDA")
+    await provider.fetch_market_snapshot("AMD")
+    await provider.invalidate(["nvda"])
+    for symbol in ("NVDA", "SPY", "AMD"):
+        await provider.fetch_market_snapshot(symbol)
+    assert provider.snap_calls == 6  # Both the requested ticker and SPY were fetched afresh.
+
+    from finlens.providers.market_data import _MAX_CACHE_ENTRIES
+
+    for index in range(_MAX_CACHE_ENTRIES):
+        await provider.fetch_market_snapshot(f"TEST{index}")
+    assert len(provider._snapshot_cache) == len(provider._bars_cache) == _MAX_CACHE_ENTRIES
+    assert ("NVDA", "1y") not in provider._snapshot_cache
 
 
 @pytest.mark.unit

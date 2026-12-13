@@ -260,3 +260,46 @@ def test_api_persists_runs_and_replays_across_simulated_server_restart(
     assert metrics["summary"]["total_calls"] == 1
     assert metrics["summary"]["total_prompt_tokens"] == 1500
     assert metrics["recent_calls"][0]["run_id"] == run_id
+    with TestClient(create_app(runtime=runtime_2)) as client:
+        refresh = client.post(f"/api/runs/{run_id}/refresh")
+        assert refresh.status_code == 202
+        replay = client.get(f"/api/runs/{run_id}/stream")
+        assert "event: result" in replay.text and "event: done" in replay.text
+        assert client.get(refresh.headers["Location"]).json()["state"] == "completed"
+        new = client.get(f"/api/runs/{run_id}").json()
+        assert new["refresh_count"] == 1
+        assert new["report"]["verification"]["status"] == "verified"
+        assert len(client.get("/api/runs").json()) == 2
+
+
+@pytest.mark.integration
+def test_latest_only_report_refresh_survives_restart_and_rejects_stale_writers(
+    pg_db: DatabaseManager,
+) -> None:
+    runtime = _build_pg_runtime(pg_db)
+    with TestClient(create_app(runtime=runtime)) as client:
+        initial = client.post(
+            "/api/analyze", json={"ticker": "NVDA", "mode": "filing_diff", "enable_verifier": False}
+        ).json()
+        other = client.post(
+            "/api/analyze",
+            json={"ticker": "NVDA", "query": "a different question", "enable_verifier": False},
+        ).json()
+        url = "/api/runs/" + initial["run_id"]
+        for attempt in (1, 2):
+            result = client.post(url + "/refresh?background=false")
+            assert result.status_code == 200, result.text
+            updated = result.json()
+            assert updated["refresh_count"] == attempt
+            assert updated["plan"]["mode"] == "filing_diff"
+            assert updated["report"]["verification"]["status"] == "skipped"
+        assert len(client.get("/api/runs").json()) == 2
+        assert client.get(url + "/status").json()["archived"] is True
+        assert client.get("/api/runs/" + other["run_id"]).json() == other
+        assert not AnalysisRunRepository(pg_db).replace_report(initial, initial["created_at"])
+    with TestClient(create_app(runtime=_build_pg_runtime(pg_db))) as after_restart:
+        assert after_restart.get(url).json() == updated
+        status = after_restart.get(url + "/status").json()
+        assert status["state"] == "completed" and status["refresh"] is True
+        assert after_restart.get("/api/runs").json()[0]["refresh_count"] == 2
+        assert after_restart.get(url + "/export").status_code == 200

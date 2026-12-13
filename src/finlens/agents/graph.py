@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from collections.abc import AsyncIterator
-from typing import Any
+from typing import Any, cast
 
 from langgraph.graph import END, StateGraph
 
@@ -16,6 +17,7 @@ from finlens.agents.nodes.quant_risk import run_quant_risk_node
 from finlens.agents.nodes.synthesizer import run_synthesizer_node
 from finlens.agents.nodes.verifier import run_verifier_node
 from finlens.agents.state import FinLensState
+from finlens.domain.schemas import AnalysisPlan
 from finlens.providers.protocols import FinancialDataProvider, MacroProvider, MarketDataProvider
 from finlens.providers.sec_filings import SecFilingTextProvider
 from finlens.rag.retriever import HybridFilingRetriever
@@ -50,6 +52,21 @@ class FinLensOrchestrator:
         self._filing_provider = filing_provider
         self._max_revisions = max_revisions
         self._graph = self._compile_graph()
+
+    async def snapshot(self, ticker: str) -> FinLensState:
+        """Compute chart data, metrics and slider inputs without a planner, LLM or ingestion."""
+        identity = await self._sec.resolve_company(ticker)
+        state: FinLensState = {"plan": AnalysisPlan(mode="single_stock", tickers=[identity.ticker])}
+        fundamentals, risk = await asyncio.gather(
+            run_fundamentals_node(
+                state,
+                sec_provider=self._sec,
+                market_provider=self._market,
+                macro_provider=self._macro,
+            ),
+            run_quant_risk_node(state, market_provider=self._market, macro_provider=self._macro),
+        )
+        return _snapshot_state(fundamentals, risk)
 
     def _compile_graph(self) -> Any:
         builder: StateGraph[FinLensState] = StateGraph(FinLensState)
@@ -195,3 +212,20 @@ class FinLensOrchestrator:
                     else:
                         state[k] = v  # type: ignore[literal-required]
                 yield node_name, node_out, state
+
+
+def _snapshot_state(fundamentals: dict[str, object], risk: dict[str, object]) -> FinLensState:
+    """Combine the two worker updates with the same reducers as the graph."""
+    f = cast(FinLensState, fundamentals)
+    r = cast(FinLensState, risk)
+    return {
+        "ground_truth_metrics": {
+            **f.get("ground_truth_metrics", {}),
+            **r.get("ground_truth_metrics", {}),
+        },
+        "dcf_results": f.get("dcf_results", {}),
+        "annual_history": f.get("annual_history", {}),
+        "price_series": r.get("price_series", {}),
+        "worker_notes": f.get("worker_notes", []),
+        "errors": f.get("errors", []) + r.get("errors", []),
+    }

@@ -2,8 +2,20 @@
 
 ## Layering & Dependency Direction
 
-1. **`domain/` (Pure Core)**: Pydantic v2 contracts (`schemas.py`), financial ratios (`ratios.py`), DCF valuation (`valuation.py`), risk metrics (`risk.py`), AST-whitelisted safe expression evaluation (`safe_expr.py`), the deterministic Dual-Layer Verifier (`verifier.py`), and share-class ticker canonicalization (`tickers.py`). Zero external I/O, zero LLM calls.
-2. **`providers/` (External Adapters)**: Async SEC EDGAR XBRL client (`sec_edgar.py`), SEC 10-K/10-Q/8-K filing text client (`sec_filings.py`), `yfinance` market data adapter (`market_data.py`), and FRED 10Y Treasury adapter (`fred.py`), behind `Protocol` interfaces (`protocols.py`).
-3. **`storage/` (Persistence)**: PostgreSQL 16 + `pgvector` repositories for filing chunks (`filing_repo.py`), LLM call logs (`llmops_repo.py`) and the analysis run archive (`run_repo.py`).
+1. **`domain/` (Pure Core)**: Pydantic v2 contracts (`schemas.py`), financial ratios (`ratios.py`), DCF valuation (`valuation.py`), risk metrics (`risk.py`), AST-whitelisted safe expression evaluation (`safe_expr.py`), the deterministic Dual-Layer Verifier (`verifier.py`), share-class ticker canonicalization (`tickers.py`), coverage and screening metrics (`screener.py`), and archive query semantics (`history.py`). Zero external I/O, zero LLM calls.
+2. **`providers/` (External Adapters)**: Async SEC EDGAR XBRL client (`sec_edgar.py`), SEC 10-K/10-Q/8-K filing text client (`sec_filings.py`), `yfinance` market data adapter (`market_data.py`), and FRED 10Y Treasury adapter (`fred.py`) behind `Protocol` interfaces (`protocols.py`). The bulk adapter (`screening.py`) joins Nasdaq classifications and market caps to the SEC directory and reuses the SEC parsers for each CIK.
+3. **`storage/` (Persistence)**: PostgreSQL 16 + `pgvector` repositories for the atomically refreshed company snapshot (`company_repo.py`), filing chunks (`filing_repo.py`), LLM call logs (`llmops_repo.py`) and the analysis run archive (`run_repo.py`).
 4. **`rag/` & `agents/`**: Section-aware SEC filing chunking, hybrid `pgvector` + FTS/BM25 RRF retrieval, and the LangGraph planner → parallel workers → synthesizer → verifier loop.
 5. **`api/` & `cli/`**: Thin FastAPI REST/SSE and Typer CLI entrypoints.
+
+## Market updates
+
+`finlens serve` enables the FastAPI lifespan scheduler. `agents/catalog.py` calculates each daily deadline in UTC and reads the durable check time from `company_refresh`. The scheduler, manual API and CLI share one importer. A PostgreSQL session advisory lock excludes competing imports and releases on disconnect. Downloads and computation run off the API event loop. The importer validates the directory, Nasdaq rows and SEC archive before replacing `company_screen` and its metadata in one transaction. Readers see a consistent snapshot across count and page queries.
+
+A live single-company snapshot shares the financial and risk workers with reports. The runtime joins concurrent requests for the same symbol and releases the task on completion. Yahoo caches have a five-minute default TTL and hold at most 128 entries each. A manual fetch invalidates the requested symbols, SPY and the rate cache. Filing ingestion checks each form independently and replaces superseded chunks of that form.
+
+## Report lifecycle
+
+`agents/reports.py` tracks running jobs in the local server process. Synchronous requests, background jobs and SSE subscribers share execution. A report enters the saving phase before persistence, after which cancellation is refused. One report ID identifies one question, analysis mode and ordered ticker group. An explicit refresh rebuilds those inputs from the saved payload. `domain/history.py` checks identity, data periods, evidence and verification before publication. The database update checks the previous timestamp to guard against stale writers. A successful update replaces the report and trace in one row. The runtime then updates its cached copy. The API does not create a version history or refresh reports on a timer.
+
+The [API reference and refresh examples](../README.md#refresh-and-retention) describe observable states, costs and restart behavior.

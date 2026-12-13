@@ -10,7 +10,14 @@ from finlens.agents.state import FinLensState
 from finlens.domain.ratios import compute_financial_ratios, compute_ttm_and_quarterly_metrics
 from finlens.domain.risk import compute_risk_metrics
 from finlens.domain.safe_expr import evaluate_safe_expression
-from finlens.domain.schemas import DCFInputs, DCFResult, MetricValue, NodeTraceEvent, Provenance
+from finlens.domain.schemas import (
+    DCFInputs,
+    DCFResult,
+    MarketSnapshot,
+    MetricValue,
+    NodeTraceEvent,
+    Provenance,
+)
 from finlens.domain.valuation import compute_dcf_valuation, compute_valuation_multiples
 from finlens.providers.protocols import FinancialDataProvider, MacroProvider, MarketDataProvider
 
@@ -23,9 +30,17 @@ async def _analyze_one_ticker_fundamentals(
     macro_provider: MacroProvider,
     spy_bars: list[object],
 ) -> tuple[dict[str, MetricValue], DCFResult | None, list[dict[str, object]], str]:
+    async def fetch_quote() -> MarketSnapshot | None:
+        # A quote outage must not discard a successful SEC download.
+        try:
+            market = await market_provider.fetch_market_snapshot(ticker, period="1y")
+        except (ConnectionError, TimeoutError):
+            return None
+        return market if market.current_price is not None or market.market_cap is not None else None
+
     (identity, annuals, quarters), snapshot, rf = await asyncio.gather(
         sec_provider.fetch_all_statements(ticker, years=5, quarters=8),
-        market_provider.fetch_market_snapshot(ticker, period="1y"),
+        fetch_quote(),
         macro_provider.fetch_risk_free_rate(),
     )
 
@@ -33,6 +48,8 @@ async def _analyze_one_ticker_fundamentals(
     metrics: dict[str, MetricValue] = {}
     notes: list[str] = [f"{identity.company_name} ({canonical_tk}, CIK {identity.cik})"]
     history_rows: list[dict[str, object]] = []
+    if snapshot is None:
+        notes.append("Live quote unavailable. Market multiples and DCF omitted.")
 
     metrics[f"{canonical_tk}:risk_free_rate_pct"] = MetricValue(
         name="risk_free_rate_pct",
@@ -53,8 +70,10 @@ async def _analyze_one_ticker_fundamentals(
     if annuals:
         ratios = compute_financial_ratios(annuals)
         latest = annuals[-1]
-        multiples = compute_valuation_multiples(
-            latest, snapshot, ttm=ttm_summary, risk_free_rate=rf.rate
+        multiples = (
+            compute_valuation_multiples(latest, snapshot, ttm=ttm_summary, risk_free_rate=rf.rate)
+            if snapshot is not None
+            else {}
         )
         for k, mv in {**ratios.metrics, **multiples}.items():
             metrics[f"{canonical_tk}:{k}"] = mv
@@ -90,7 +109,7 @@ async def _analyze_one_ticker_fundamentals(
             )
 
     dcf_res: DCFResult | None = None
-    if annuals:
+    if annuals and snapshot is not None:
         latest = annuals[-1]
         # Prefer TTM FCF when positive; fallback to latest annual FCF
         ttm_fcf = (

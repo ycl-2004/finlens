@@ -633,6 +633,22 @@ def parse_companyfacts_to_quarterly_statements(
     return ordered[-quarters:] if quarters > 0 else ordered
 
 
+def parse_ticker_map(raw: dict[str, Any]) -> dict[str, CompanyIdentity]:
+    """Parse the SEC directory in its original order, including every share class."""
+    mapping: dict[str, CompanyIdentity] = {}
+    for item in raw.values():
+        if not isinstance(item, dict):
+            continue
+        ticker = canonical_ticker(str(item.get("ticker", "")))
+        cik_raw = item.get("cik_str")
+        title = str(item.get("title", "")).strip()
+        if not ticker or cik_raw is None or not title:
+            continue
+        cik = str(int(cik_raw)).zfill(10)
+        mapping[ticker] = CompanyIdentity(ticker=ticker, cik=cik, company_name=title)
+    return mapping
+
+
 class SecEdgarProvider:
     """Async SEC EDGAR client enforcing fair-access rate limiting and User-Agent headers."""
 
@@ -683,6 +699,11 @@ class SecEdgarProvider:
             data = resp.json()
             return data
 
+    async def invalidate_directory(self) -> None:
+        """Let the next lookup pick up new listings after a catalog refresh."""
+        async with self._ticker_lock:
+            self._ticker_cache = None
+
     async def _load_ticker_map(self) -> dict[str, CompanyIdentity]:
         if self._ticker_cache is not None:
             return self._ticker_cache
@@ -691,18 +712,7 @@ class SecEdgarProvider:
             if self._ticker_cache is not None:
                 return self._ticker_cache
             raw = await self._get_json(SEC_TICKERS_URL)
-            mapping: dict[str, CompanyIdentity] = {}
-            for item in raw.values():
-                if not isinstance(item, dict):
-                    continue
-                ticker = str(item.get("ticker", "")).strip().upper()
-                cik_raw = item.get("cik_str")
-                title = str(item.get("title", "")).strip()
-                if not ticker or cik_raw is None or not title:
-                    continue
-                cik = str(int(cik_raw)).zfill(10)
-                mapping[ticker] = CompanyIdentity(ticker=ticker, cik=cik, company_name=title)
-
+            mapping = parse_ticker_map(raw)
             self._ticker_cache = mapping
             return mapping
 

@@ -16,6 +16,7 @@ from finlens.agents.llm_client import ModelTier, OpenAICompatLLMClient, ReplayLL
 from finlens.api.app import create_app
 from finlens.api.deps import AppRuntime
 from finlens.config import Settings
+from finlens.domain.history import RefreshRejectedError, RunPage, RunQuery
 from finlens.domain.schemas import (
     AnnualFinancialStatement,
     CompanyIdentity,
@@ -501,15 +502,17 @@ class _FakeRunRepo:
         if self.fail:
             raise ConnectionError("database unreachable")
 
-    def save(self, payload: dict[str, Any]) -> None:
+    def save(self, payload: dict[str, Any], *, only_if_missing: bool = False) -> None:
         self._check()
-        self.saved[payload["run_id"]] = payload
+        if not only_if_missing or payload["run_id"] not in self.saved:
+            self.saved[payload["run_id"]] = payload
 
-    def list_recent(self, *, limit: int = 50) -> list[dict[str, Any]]:
+    def page(self, query: RunQuery) -> RunPage:
         self._check()
         from finlens.storage.run_repo import summarize_run
 
-        return [summarize_run(p) for p in reversed(self.saved.values())][:limit]
+        rows = [summarize_run(p) for p in reversed(self.saved.values())]
+        return RunPage(rows[query.offset : query.offset + query.limit], len(rows), "postgres")
 
     def get(self, run_id: str) -> dict[str, Any] | None:
         self._check()
@@ -558,11 +561,19 @@ async def test_runs_are_archived_and_read_back_from_the_run_repository() -> None
 
 @pytest.mark.unit
 async def test_run_archive_falls_back_to_memory_when_the_database_is_down() -> None:
-    runtime = _bare_runtime(_FakeRunRepo(fail=True))
+    repo = _FakeRunRepo(fail=True)
+    runtime = _bare_runtime(repo)
     assert await runtime.save_run(_run_payload("r1")) is False
     assert [h["run_id"] for h in await runtime.list_runs()] == ["r1"]
     assert await runtime.get_run("r1") is not None
     assert await runtime.get_run("elsewhere") is None
+    client = TestClient(create_app(runtime=runtime))
+    assert client.get("/api/runs/elsewhere").status_code == 503
+    assert client.get("/api/runs/r1").status_code == 200
+    assert client.post("/api/runs/r1/refresh").status_code == 503
+    assert not runtime.jobs.recent
+    repo.fail = False
+    assert await runtime.refresh_base("r1") == repo.saved["r1"] == _run_payload("r1")
 
 
 @pytest.mark.unit
@@ -598,6 +609,21 @@ def test_llmops_recent_calls_come_from_the_same_source_as_the_summary() -> None:
     body = client.get("/api/llmops/metrics").json()
     assert body["summary"]["total_calls"] == 1
     assert [c["run_id"] for c in body["recent_calls"]] == ["cli-run"]
+    runtime.llmops_repo = None
+    now = datetime.now(UTC)
+    runtime.llm_client = cast(
+        Any,
+        SimpleNamespace(
+            call_records=[
+                db_call.model_copy(update={"created_at": now - timedelta(days=2)}),
+                db_call.model_copy(update={"run_id": "current", "created_at": now}),
+            ]
+        ),
+    )
+    today = client.get("/api/llmops/metrics?days=1").json()
+    assert today["summary"]["total_calls"] == 1
+    assert [c["run_id"] for c in today["recent_calls"]] == ["current"]
+    assert client.get("/api/llmops/metrics?days=3").json()["summary"]["total_calls"] == 2
 
 
 @pytest.mark.unit
@@ -841,3 +867,259 @@ async def test_llm_client_cost_json_extraction_error_logging_and_lru_eviction() 
     await runtime.save_run(_run_payload("r3"))
     assert [r["run_id"] for r in await runtime.list_runs()] == ["r3", "r2"]
     assert await runtime.get_run("r1") is None
+
+
+@pytest.mark.unit
+def test_snapshot_dcf_round_trip_and_refresh_protocol() -> None:
+    attempts = 0
+    fresh: list[list[str]] = []
+    fail = False
+
+    def responder(node: str, tier: ModelTier, prompt: str) -> str:
+        nonlocal attempts
+        if node == "planner":
+            return json.dumps({"mode": "single_stock", "tickers": ["NVDA"]})
+        attempts += 1
+        if fail:
+            raise RuntimeError("provider response must not leak")
+        return json.dumps(
+            {
+                "executive_summary": "Summary",
+                "report_markdown": f"memo {attempts}",
+                "numeric_claims": [],
+                "citation_claims": [],
+            }
+        )
+
+    async def prepare(tickers: list[str]) -> None:
+        fresh.append(tickers)
+
+    llm = ReplayLLMClient(responder)
+    orch = FinLensOrchestrator(
+        llm_client=llm,
+        sec_provider=_FakeSecProvider(),
+        market_provider=_FakeMarketProvider(),
+        macro_provider=_FakeMacroProvider(),
+        retriever=_seeded_retriever(),
+    )
+    runtime = AppRuntime(
+        settings=Settings(), orchestrator=orch, llm_client=llm, prepare_refresh=prepare
+    )
+    with TestClient(create_app(runtime=runtime)) as client:
+        snap = client.post("/api/companies/nvda/snapshot")
+        assert snap.status_code == 200
+        dcf = snap.json()["dcf_results"]["NVDA"]
+        assert client.post("/api/valuation/dcf", json=dcf["inputs"]).json() == dcf
+        assert not llm.call_records and not runtime.runs
+        assert client.post("/api/compare", json={"tickers": ["brk.b", "BRK-B"]}).status_code == 422
+        assert (
+            client.post(
+                "/api/companies/refresh", headers={"Origin": "https://untrusted.invalid"}
+            ).status_code
+            == 403
+        )
+        original = client.post(
+            "/api/compare",
+            json={
+                "tickers": ["AMD", "nvda"],
+                "query": "compare cash flows",
+                "enable_verifier": False,
+            },
+        ).json()
+        path = "/api/runs/" + original["run_id"]
+        headers = {"Idempotency-Key": "refresh-once"}
+        refreshed = client.post(path + "/refresh?background=false", headers=headers)
+        assert refreshed.status_code == 200
+        updated = refreshed.json()
+        assert updated["run_id"] == original["run_id"]
+        assert updated["plan"]["tickers"] == ["AMD", "NVDA"]
+        assert updated["query"] == original["query"]
+        assert updated["report"]["mode"] == "peer_compare"
+        assert updated["report"]["verification"]["status"] == "skipped"
+        assert (
+            updated["refresh_count"] == 1 and updated["first_created_at"] == original["created_at"]
+        )
+        assert updated["report"]["report_markdown"] == "memo 2"
+        assert client.post(path + "/refresh?background=false", headers=headers).json() == updated
+        assert attempts == 2 and fresh == [["NVDA"], ["AMD", "NVDA"]]
+        assert (
+            client.post("/api/analyze", json={"ticker": "AMD"}, headers=headers).status_code == 409
+        )
+        assert len(client.get("/api/runs").json()) == 1
+        assert client.get(path + "/status").json()["state"] == "completed"
+        assert client.post(path + "/cancel").status_code == 409
+        assert "memo 2" in client.get(path + "/export").text
+        assert "memo 1" not in client.get(path + "/stream").text
+        assert client.post("/api/runs/missing/refresh").status_code == 404
+        fail = True
+        failure = client.post(path + "/refresh?background=false")
+        assert failure.status_code == 503 and "must not leak" not in failure.text
+        assert client.get(path + "/status").json()["state"] == "failed"
+        assert client.get(path).json() == updated
+
+
+@pytest.mark.unit
+async def test_background_reconnect_cancel_and_duplicate_submits() -> None:
+    import asyncio
+
+    import httpx
+
+    blocked = asyncio.Event()
+    resumed = asyncio.Event()
+
+    async def prepare(tickers: list[str]) -> None:
+        blocked.set()
+        await resumed.wait()
+
+    runtime = _bare_runtime(None)
+    runtime.prepare_refresh = prepare
+    prior = _run_payload("r1")
+    prior["report"] = {
+        "mode": "peer_compare",
+        "tickers": ["NVDA", "AMD"],
+        "verification": {"status": "verified"},
+    }
+    await runtime.save_run(prior)
+    app = create_app(runtime=runtime)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        first = await client.post("/api/runs/r1/refresh")
+        await asyncio.wait_for(blocked.wait(), timeout=2)
+        assert first.status_code == 202 and first.headers["Location"] == "/api/runs/r1/status"
+        second = await client.post("/api/runs/r1/refresh")
+        assert first.json()["started_at"] == second.json()["started_at"]
+        assert (await client.get("/api/runs/r1")).json() == prior
+        assert len((await client.get("/api/runs/active")).json()) == 1
+        assert (await client.get("/api/runs/r1/status")).json()["state"] == "running"
+        cancelled = await client.post("/api/runs/r1/cancel")
+        assert cancelled.json()["state"] == "cancelled"
+        assert not (await client.get("/api/runs/active")).json()
+        assert (await client.get("/api/runs/r1")).json() == prior
+        assert (await client.get("/api/runs/missing/status")).status_code == 404
+
+
+@pytest.mark.unit
+async def test_shared_live_snapshot_and_renewal() -> None:
+    import asyncio
+
+    started = asyncio.Event()
+    release = asyncio.Event()
+    prepared: list[list[str]] = []
+
+    async def prepare(tickers: list[str]) -> None:
+        prepared.append(tickers)
+        started.set()
+        await release.wait()
+
+    llm = ReplayLLMClient(lambda *_: "{}")
+    runtime = AppRuntime(
+        settings=Settings(),
+        llm_client=llm,
+        prepare_refresh=prepare,
+        orchestrator=FinLensOrchestrator(
+            llm_client=llm,
+            sec_provider=_FakeSecProvider(),
+            market_provider=_FakeMarketProvider(),
+            macro_provider=_FakeMacroProvider(),
+            retriever=_seeded_retriever(),
+        ),
+    )
+    first = asyncio.create_task(runtime.live_snapshot("NVDA"))
+    await asyncio.wait_for(started.wait(), timeout=2)
+    second = asyncio.create_task(runtime.live_snapshot("NVDA"))
+    await asyncio.sleep(0)
+    first.cancel()
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    assert (await second)["annual_history"]["NVDA"]
+    assert prepared == [["NVDA"]] and not runtime._snapshots
+    await runtime.live_snapshot("NVDA")
+    assert prepared == [["NVDA"], ["NVDA"]] and not llm.call_records
+
+
+@pytest.mark.unit
+async def test_refresh_refuses_data_regression_and_failed_storage() -> None:
+    import copy
+
+    class Archive(_FakeRunRepo):
+        def replace_report(self, payload: dict[str, Any], expected: str) -> bool:
+            self._check()
+            return False
+
+    repo = Archive()
+    runtime = _bare_runtime(repo)
+    prior = _run_payload("r1")
+    prior.update(
+        report={**prior["plan"], "verification": {"status": "verified"}},
+        annual_history={"AMD": [{"period_end": "2025-12-31"}]},
+        price_series={"NVDA": [{"date": "2026-12-11"}]},
+        ground_truth_metrics={"NVDA:current_price_usd": {"value": 10}},
+        retrieved_chunks=[{"chunk_id": "c"}],
+        errors=[],
+    )
+    await runtime.save_run(prior)
+    regressions: list[dict[str, Any]] = [
+        {"report": {**prior["report"], "verification": {"status": "flagged"}}},
+        {"annual_history": {"AMD": [{"period_end": "2024-12-31"}]}},
+        {"price_series": {}},
+        {"retrieved_chunks": []},
+        {"ground_truth_metrics": {}},
+        {"errors": ["upstream failure"]},
+    ]
+    for changes in regressions:
+        with pytest.raises(RefreshRejectedError, match="retained"):
+            await runtime._replace_report(prior, {**copy.deepcopy(prior), **changes})
+        assert await runtime.get_run("r1") == prior
+    repo.fail = True
+    with pytest.raises(ConnectionError):
+        await runtime._replace_report(prior, copy.deepcopy(prior))
+    assert await runtime.get_run("r1") == prior
+    repo.fail = False
+    repo.saved.clear()
+    with pytest.raises(RefreshRejectedError, match="Archive changed"):
+        await runtime._replace_report(prior, copy.deepcopy(prior))
+    assert await runtime.get_run("r1") == prior
+
+
+@pytest.mark.unit
+def test_quote_timeout_keeps_sec_data_and_limits_followup_fetches() -> None:
+    from finlens.providers.market_data import YFinanceMarketProvider
+
+    class TimedOut(YFinanceMarketProvider):
+        calls = 0
+
+        def _fetch_bars_sync(self, ticker: str, period: str) -> list[PriceBar]:
+            self.calls += 1
+            raise TimeoutError
+
+        def _fetch_snapshot_sync(self, ticker: str, period: str) -> tuple[MarketSnapshot, bool]:
+            self.calls += 1
+            raise TimeoutError
+
+    market = TimedOut()
+    llm = ReplayLLMClient(lambda *_: "{}")
+    runtime = AppRuntime(
+        settings=Settings(),
+        llm_client=llm,
+        prepare_refresh=market.invalidate,
+        orchestrator=FinLensOrchestrator(
+            llm_client=llm,
+            sec_provider=_FakeSecProvider(),
+            market_provider=market,
+            macro_provider=_FakeMacroProvider(),
+            retriever=_seeded_retriever(),
+        ),
+    )
+    with TestClient(create_app(runtime=runtime)) as client:
+        for _ in range(2):
+            response = client.post("/api/companies/nvda/snapshot")
+            assert response.status_code == 200
+            data = response.json()
+            assert data["annual_history"]["NVDA"] and data["errors"]
+            assert "Live quote unavailable" in data["worker_notes"][0]
+            assert "NVDA:revenue_usd" in data["ground_truth_metrics"]
+            assert "NVDA:current_price_usd" not in data["ground_truth_metrics"]
+            assert not data["dcf_results"] and not data["price_series"]
+    assert market.calls == 1 and not llm.call_records

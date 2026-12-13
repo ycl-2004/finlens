@@ -5,20 +5,34 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import OrderedDict
+from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any
+from typing import Annotated, Any
 
+import psycopg
+from fastapi import Depends, HTTPException, Request
+
+from finlens.agents.catalog import CatalogUpdater
 from finlens.agents.graph import FinLensOrchestrator
 from finlens.agents.llm_client import LLMClient, OpenAICompatLLMClient
+from finlens.agents.reports import ReportJob, ReportJobs
 from finlens.agents.state import FinLensState
 from finlens.config import Settings, get_settings
+from finlens.domain.history import (
+    RefreshRejectedError,
+    ReportRequest,
+    RunPage,
+    RunQuery,
+    validate_replacement,
+)
 from finlens.providers.fred import FredMacroProvider
 from finlens.providers.market_data import YFinanceMarketProvider
 from finlens.providers.sec_edgar import SecEdgarProvider
 from finlens.providers.sec_filings import SecFilingTextProvider
 from finlens.rag.embeddings import create_embedding_provider
 from finlens.rag.retriever import HybridFilingRetriever
+from finlens.storage.company_repo import CatalogUnavailableError, CompanyRepository
 from finlens.storage.db import DatabaseManager
 from finlens.storage.filing_repo import FilingRepository
 from finlens.storage.llmops_repo import LLMOpsRepository
@@ -41,15 +55,53 @@ class AppRuntime:
     llm_client: LLMClient
     llmops_repo: LLMOpsRepository | None = None
     run_repo: AnalysisRunRepository | None = None
+    company_repo: CompanyRepository | None = None
+    catalog: CatalogUpdater | None = None
+    prepare_refresh: Callable[[list[str]], Awaitable[None]] | None = None
+    jobs: ReportJobs = field(default_factory=ReportJobs)
     max_runs: int = 50
     runs: OrderedDict[str, dict[str, Any]] = field(default_factory=OrderedDict)
 
+    _unarchived: set[str] = field(default_factory=set, init=False)
+    _snapshots: dict[str, asyncio.Task[FinLensState]] = field(default_factory=dict, init=False)
+
+    async def live_snapshot(self, ticker: str) -> FinLensState:
+        """Share concurrent requests only. A later manual request always refreshes."""
+
+        async def fetch() -> FinLensState:
+            if self.prepare_refresh:
+                await self.prepare_refresh([ticker])
+            return await self.orchestrator.snapshot(ticker)
+
+        def release(task: asyncio.Task[FinLensState]) -> None:
+            if self._snapshots.get(ticker) is task:
+                del self._snapshots[ticker]
+            if not task.cancelled():
+                task.exception()  # The last subscriber may have disconnected.
+
+        task = self._snapshots.get(ticker)
+        if task is None or task.done():
+            task = asyncio.create_task(fetch())
+            self._snapshots[ticker] = task
+            task.add_done_callback(release)
+        return await asyncio.shield(task)
+
+    def __post_init__(self) -> None:
+        if self.company_repo is not None and self.catalog is None:
+            self.catalog = CatalogUpdater(
+                self.company_repo,
+                self.settings.sec_user_agent,
+                self.settings.market_refresh_hour_utc,
+            )
+
     def _remember(self, payload: dict[str, Any]) -> None:
         run_id = str(payload["run_id"])
+        self._unarchived.discard(run_id)
         self.runs[run_id] = payload
         self.runs.move_to_end(run_id)
         while len(self.runs) > self.max_runs:
-            self.runs.popitem(last=False)
+            removed, _ = self.runs.popitem(last=False)
+            self._unarchived.discard(removed)
 
     async def save_run(self, payload: dict[str, Any]) -> bool:
         """Archive a finished run; returns False when only the in-process copy was kept."""
@@ -59,20 +111,98 @@ class AppRuntime:
         try:
             await asyncio.to_thread(self.run_repo.save, payload)
         except Exception as exc:
+            if self.runs.get(payload["run_id"]) is payload:
+                self._unarchived.add(payload["run_id"])
             logger.warning("Run %s was not archived in analysis_runs: %s", payload["run_id"], exc)
             return False
         return True
 
+    async def refresh_base(self, run_id: str) -> dict[str, Any] | None:
+        """Check the durable copy before starting a potentially billable refresh."""
+        repo = self.run_repo
+        cached = self.runs.get(run_id)
+        if repo is None:
+            return cached
+        try:
+            if cached is not None and run_id in self._unarchived:
+                await asyncio.to_thread(repo.save, cached, only_if_missing=True)
+                self._unarchived.discard(run_id)
+            current = await asyncio.to_thread(repo.get, run_id)
+        except Exception as exc:
+            logger.warning("Cannot check report %s before refresh: %s", run_id, exc)
+            raise HTTPException(503, "Report archive unavailable. Refresh not started.") from exc
+        if current is not None and self.runs.get(run_id) is cached:
+            self._remember(current)
+        return current
+
+    def launch_report(
+        self,
+        spec: ReportRequest,
+        *,
+        prior: dict[str, Any] | None = None,
+        key: str | None = None,
+        stream: bool = True,
+    ) -> ReportJob:
+        async def execute(job: ReportJob) -> None:
+            if prior is not None and self.prepare_refresh is not None:
+                await self.prepare_refresh(spec.tickers)
+            args = {**spec.model_dump(), "run_id": job.status.run_id}
+            state: FinLensState | None = None
+            if stream:
+                async for _, update, current in self.orchestrator.stream_run(**args):
+                    state = current
+                    for event in update.get("trace_events", []):
+                        job.record(event.model_dump(mode="json"))
+            else:
+                state = await self.orchestrator.run(**args)
+                for event in state.get("trace_events", []):
+                    job.record(event.model_dump(mode="json"))
+            if not state or not state.get("final_report"):
+                raise RefreshRejectedError("The analysis returned no report.")
+            payload = serialize_run_state(state)
+            payload["enable_verifier"] = spec.enable_verifier
+            payload["started_at"] = (
+                job.status.started_at.isoformat() if job.status.started_at else None
+            )
+            job.status.state = "saving"
+            if prior is None:
+                job.status.archived = await self.save_run(payload)
+            else:
+                job.status.archived = await self._replace_report(prior, payload)
+
+        return self.jobs.start(
+            spec, execute, refresh_id=prior["run_id"] if prior else None, key=key
+        )
+
+    async def _replace_report(self, prior: dict[str, Any], payload: dict[str, Any]) -> bool:
+        validate_replacement(prior, payload)
+        payload["refresh_count"] = prior.get("refresh_count", 0) + 1
+        payload["first_created_at"] = prior.get("first_created_at", prior.get("created_at"))
+        if self.run_repo is not None:
+            replaced = await asyncio.to_thread(
+                self.run_repo.replace_report, payload, prior.get("created_at")
+            )
+            if not replaced:
+                current = await asyncio.to_thread(self.run_repo.get, payload["run_id"])
+                if current is not None:
+                    self._remember(current)
+                raise RefreshRejectedError("Archive changed. Reopen the report before refreshing.")
+        self._remember(payload)
+        return self.run_repo is not None
+
     async def list_runs(self, *, limit: int = 50) -> list[dict[str, Any]]:
         """Run history, newest first."""
+        return (await self.run_page(RunQuery(limit=limit))).items
+
+    async def run_page(self, query: RunQuery) -> RunPage:
         if self.run_repo is not None:
             try:
-                return await asyncio.to_thread(self.run_repo.list_recent, limit=limit)
+                return await asyncio.to_thread(self.run_repo.page, query)
             except Exception as exc:
                 logger.warning("Run history read from analysis_runs failed: %s", exc)
-        return [summarize_run(p) for p in reversed(self.runs.values())][:limit]
+        return query.in_memory(summarize_run(p) for p in self.runs.values())
 
-    async def get_run(self, run_id: str) -> dict[str, Any] | None:
+    async def get_run(self, run_id: str, *, strict: bool = False) -> dict[str, Any] | None:
         """A full run payload from this process or the archive."""
         payload = self.runs.get(run_id)
         if payload is not None or self.run_repo is None:
@@ -81,7 +211,26 @@ class AppRuntime:
             return await asyncio.to_thread(self.run_repo.get, run_id)
         except Exception as exc:
             logger.warning("Run %s read from analysis_runs failed: %s", run_id, exc)
+            if strict:
+                raise HTTPException(503, "Report archive unavailable.") from exc
             return None
+
+
+def _catalog(request: Request) -> Iterator[CompanyRepository]:
+    runtime: AppRuntime = request.app.state.runtime
+    if runtime.company_repo is None:
+        raise HTTPException(503, "Company index is not configured.")
+    try:
+        yield runtime.company_repo
+    except CatalogUnavailableError as exc:
+        raise HTTPException(503, str(exc)) from exc
+    except psycopg.errors.UndefinedTable as exc:
+        raise HTTPException(503, "Run finlens db-init and finlens refresh-companies.") from exc
+    except psycopg.OperationalError as exc:
+        raise HTTPException(503, "Company database unavailable.") from exc
+
+
+Catalog = Annotated[CompanyRepository, Depends(_catalog)]
 
 
 def build_runtime(
@@ -105,6 +254,7 @@ def build_runtime(
             llm_client=client,
             llmops_repo=llmops_repo,
             run_repo=run_repo,
+            company_repo=CompanyRepository(db),
         )
 
     sec = SecEdgarProvider(
@@ -121,6 +271,9 @@ def build_runtime(
     embedder = create_embedding_provider(cfg)
     retriever = HybridFilingRetriever(embedder=embedder, filing_repo=filing_repo)
 
+    async def prepare_refresh(tickers: list[str]) -> None:
+        await asyncio.gather(market.invalidate(tickers), macro.invalidate())
+
     orch = FinLensOrchestrator(
         llm_client=client,
         sec_provider=sec,
@@ -129,13 +282,18 @@ def build_runtime(
         retriever=retriever,
         filing_provider=filings,
     )
-    return AppRuntime(
+    runtime = AppRuntime(
         settings=cfg,
         orchestrator=orch,
+        prepare_refresh=prepare_refresh,
         llm_client=client,
         llmops_repo=llmops_repo,
         run_repo=run_repo,
+        company_repo=CompanyRepository(db),
     )
+    if runtime.catalog:
+        runtime.catalog.on_publish = sec.invalidate_directory
+    return runtime
 
 
 def serialize_run_state(state: FinLensState) -> dict[str, Any]:
@@ -151,6 +309,8 @@ def serialize_run_state(state: FinLensState) -> dict[str, Any]:
         "run_id": state["run_id"],
         "created_at": datetime.now(UTC).isoformat(),
         "query": state.get("query", ""),
+        "enable_verifier": state.get("enable_verifier", True),
+        "refresh_count": 0,
         "plan": plan.model_dump(mode="json") if plan is not None else None,
         "report": final_report.model_dump(mode="json") if final_report is not None else None,
         "dcf_results": {k: v.model_dump(mode="json") for k, v in dcf_map.items()},

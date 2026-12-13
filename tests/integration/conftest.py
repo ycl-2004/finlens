@@ -68,7 +68,7 @@ def pg_db(pg_test_database_url: str) -> Iterator[DatabaseManager]:
     with db.connection() as conn:
         with conn.cursor() as cur:
             cur.execute(
-                "TRUNCATE TABLE filing_chunks, llm_call_logs, analysis_runs RESTART IDENTITY;"
+                "TRUNCATE TABLE filing_chunks, llm_call_logs, analysis_runs, company_screen, company_refresh RESTART IDENTITY;"
             )
         conn.commit()
     yield db

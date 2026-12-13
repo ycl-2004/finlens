@@ -39,12 +39,13 @@ uv sync --extra dev
 uv run pytest tests/unit
 ```
 
-Live analysis needs credentials in `.env` and a local PostgreSQL:
+Live analysis uses credentials in `.env` and a local PostgreSQL database. Company discovery only needs PostgreSQL and a valid `SEC_USER_AGENT` for the bulk refresh.
 
 ```bash
 cp .env.example .env        # set SEC_USER_AGENT and LLM_API_KEY
 docker compose up -d        # PostgreSQL 16 + pgvector on 127.0.0.1:5433
 uv run finlens db-init
+uv run finlens refresh-companies     # optional manual import, also scheduled by serve
 
 uv run finlens snapshot NVDA          # SEC + market data and computed metrics, no LLM
 uv run finlens ingest NVDA            # index recent 10-K / 10-Q / 8-K text for retrieval
@@ -60,7 +61,7 @@ uv run finlens serve                  # REST + SSE API, docs at http://127.0.0.1
 | Python 3.12 and [uv](https://docs.astral.sh/uv/) | Everything | `requires-python = ">=3.12,<3.13"` |
 | `SEC_USER_AGENT` | All SEC calls | SEC requires an app name and a contact email, for example `FinLens you@example.com` |
 | `LLM_API_KEY` | `analyze`, `compare`, `eval`, API analysis routes | Defaults to DeepSeek (`deepseek-flash`) through its OpenAI-compatible API; any compatible endpoint works via `LLM_BASE_URL` |
-| Docker | `db-init`, `ingest`, `analyze`, `compare`, `serve` | `snapshot` and `eval` run without the database |
+| Docker | `db-init`, `refresh-companies`, `ingest`, `analyze`, `compare`, `serve` | `snapshot` and `eval` run without the database |
 | `FRED_API_KEY` (optional) | 10-year Treasury rate for the DCF | Without it, FinLens uses a fixed 4.25% rate and labels it as a fallback in the output |
 
 Embeddings run locally with `BAAI/bge-small-en-v1.5` (384 dimensions), so no embedding API key is needed.
@@ -74,6 +75,8 @@ Embeddings run locally with `BAAI/bge-small-en-v1.5` (384 dimensions), so no emb
 
 ## Features
 
+**Company discovery.** Search by ticker or company name and filter by SEC coverage, sector, industry, TTM availability and 16 financial metrics. [Screening queries](#company-search-and-screening) run against a local snapshot.
+
 **Fundamentals from SEC XBRL.** Five fiscal years of 10-K data, eight standalone quarters from 10-Q filings (six- and nine-month cash flows are de-accumulated, Q4 is derived from the annual figure), and trailing twelve months.
 
 **Valuation.** A 5-year DCF with WACC built from the FRED 10-year rate and market beta, plus a 5 × 5 WACC × terminal-growth sensitivity grid. `POST /api/valuation/dcf` recalculates the grid without an LLM call, for interactive use.
@@ -82,30 +85,83 @@ Embeddings run locally with `BAAI/bge-small-en-v1.5` (384 dimensions), so no emb
 
 **Filing search.** Recent 10-K, 10-Q, and 8-K text is split by section and indexed in PostgreSQL with both vector (HNSW) and full-text (GIN) indexes. Retrieval merges the two rankings with reciprocal rank fusion (k = 60).
 
-**Run archive and observability.** Every analysis run, from the CLI or the API, is stored and can be listed, reopened, or replayed as a stream. Each LLM call is logged with model, token counts, latency, and estimated cost.
+**Run archive and observability.** The CLI and API archive reports for listing, replay and Markdown export. [Manual refresh](#refresh-and-retention) keeps the same report URL. Each LLM call is logged with model, token counts, latency, and estimated cost.
 
 ### CLI
 
 | Command | What it does |
 | :--- | :--- |
 | `finlens db-init` | Create the database schema and indexes |
+| `finlens refresh-companies [--source-dir DIR]` | Build and publish the company directory, coverage and financial metrics in one transaction |
 | `finlens snapshot TICKER` | Fetch SEC and market data and print the computed metrics; no LLM |
 | `finlens ingest TICKER` | Download and index recent filing text |
 | `finlens analyze TICKER [-q QUESTION]` | Run the multi-agent analysis with verification (`--no-verify` to skip) |
 | `finlens compare T1 T2 [T3 T4]` | Verified side-by-side comparison of 2 to 4 tickers |
-| `finlens serve` | Start the API on `127.0.0.1:8000` |
+| `finlens serve` | Start the API on `127.0.0.1:8000` and check for daily market updates |
 | `finlens eval` | Run the ablation benchmark described below |
 
 ### API
 
 | Route | Purpose |
 | :--- | :--- |
+| `GET /api/companies` | Search, filter, sort and page through issuers |
+| `GET /api/companies/categories` | Matching issuer and ticker counts, coverage tiers, sectors, industries, metric units and availability |
+| `GET /api/companies/{ticker}` | Look up any share class and inspect periods, provenance and warnings |
+| `GET /api/companies/refresh/status` | Published snapshot, last check, active stage, last attempt and next scheduled check |
+| `POST /api/companies/refresh` | Start or join a market update in the background |
+| `POST /api/companies/{ticker}/snapshot` | Fetch financial history, prices, metrics and DCF inputs for one ticker without a model call |
 | `POST /api/analyze`, `POST /api/analyze/stream` | Single-ticker analysis; the stream variant sends each agent step as a Server-Sent Event |
 | `POST /api/compare`, `POST /api/compare/stream` | Peer comparison, 2 to 4 tickers |
 | `POST /api/valuation/dcf` | Recompute the DCF and sensitivity grid from given inputs |
 | `GET /api/runs`, `GET /api/runs/{run_id}`, `GET /api/runs/{run_id}/stream` | List, open, and replay archived runs |
+| `GET /api/runs/active`, `GET /api/runs/{run_id}/status` | Recover running jobs and inspect progress, completion or failure |
+| `GET /api/runs/{run_id}/freshness` | Compare each company's latest annual period in the report with the local screener |
+| `POST /api/runs/{run_id}/refresh` | Manually regenerate the report with the original inputs and keep only its latest successful version |
+| `POST /api/runs/{run_id}/cancel` | Cancel a running analysis or refresh before saving starts |
+| `GET /api/runs/{run_id}/export` | Download the saved report as Markdown |
 | `GET /api/llmops/metrics`, `GET /api/llmops/evals` | LLM call totals and the latest benchmark summary |
 | `GET /health` | Health check |
+
+### Company search and screening
+
+Run `uv run finlens db-init` to initialize or update the schema, then `uv run finlens serve`. The server imports a missing snapshot on startup. The bulk importer reads the [SEC ticker directory](https://www.sec.gov/files/company_tickers.json), [SEC bulk company facts](https://www.sec.gov/search-filings/edgar-application-programming-interfaces) and the [Nasdaq stock screener](https://www.nasdaq.com/market-activity/stocks/screener). It processes one issuer at a time and publishes the results atomically. A failed import leaves the previous snapshot readable. Until the first snapshot is ready, search returns HTTP 503. Check `GET /api/companies/refresh/status` for progress.
+
+For an offline import, pass `--source-dir DIR` with `company_tickers.json`, `companyfacts.zip` and `nasdaq.json` (the stock screener JSON response). `as_of_date` is the UTC collection date taken from the modification time of `nasdaq.json`. Preserve it when copying files. Nasdaq does not supply an exchange timestamp in this export. Each issuer's `latest_fy_end` and metric periods are separate from the collection date.
+
+```http
+GET /api/companies?q=apple&limit=10
+GET /api/companies?q=brk.b
+GET /api/companies/categories?sector=Technology&coverage=full&coverage=partial
+GET /api/companies?industry=Semiconductors&ttm_available=true
+GET /api/companies?filter=pe_ratio:lt:20&filter=gross_margin_pct:gt:60&sort_by=pe_ratio&order=asc
+GET /api/companies/GOOG
+GET /api/runs?ticker=AMD&mode=peer_compare&verification_status=verified&offset=0&limit=20
+```
+
+- Each CIK appears once. The first symbol in the SEC directory is `ticker`, the key used for Nasdaq classification and market cap. `tickers` includes every listed class. `matched_ticker` identifies the exact or prefix match, including dotted input such as `BRK.B`. Company-name-only matches have a null `matched_ticker`.
+- Both list and category endpoints accept `q`, `coverage` (full, partial, stale, none), `sector`, `industry`, `ttm_available` and repeated `filter`. Multiple values of a single category are alternatives. All other conditions must hold together. Category counts cover the full filtered set. Use `Unclassified` to select missing classifications.
+- Each numeric filter uses `metric:operator:value`. Operators are `lt`, `lte`, `eq`, `gte`, `gt`. Use `metric_units` and `metric_counts` from the categories endpoint to populate controls. Monetary amounts are in USD and percentages use percentage points. `pe_ratio` and `gross_margin_pct` use the latest fiscal year. `ttm_pe_ratio` and `ttm_gross_margin_pct` use four contiguous quarters ending on or after that year-end.
+- Missing metrics are null, fail numeric comparisons and sort last. Market cap must be positive. P/E also requires positive earnings. Stale and unreadable annual filings contribute no financial ratios. A company can have full SEC coverage and still lack a Nasdaq quote or industry. The detail endpoint returns `metric_details` with the period, units and source of each available number.
+- The list returns `items`, `total`, `limit` (1–100, default 25), `offset` and `as_of_date`. Default relevance ranks exact ticker, ticker prefix, then case-insensitive name substring. Ties use coverage and ticker. For explicit sorting, set `sort_by` to `ticker`, `company_name` or a metric and `order` to `asc` or `desc`.
+- `GET /api/runs` returns an array, newest first. Filters include an exact `ticker` anywhere in a comparison, `mode` (single_stock, peer_compare, filing_diff) and `verification_status` (verified, flagged, skipped, needs_revision, unknown). `offset` defaults to 0 and `limit` to 50 (max 500). `X-Total-Count` gives the count before pagination. `X-Run-Source` is `postgres` or `memory`. The in-process fallback only includes recent local runs.
+
+### Refresh and retention
+
+**Market data.** While `finlens serve` is running, the scheduler checks the market every day at 10:00 UTC (18:00 in Taipei). Set `MARKET_REFRESH_HOUR_UTC` to an integer from 0 through 23 to change the hour. The next startup catches up once if a check was missed. A failed scheduled update is retried after about 30 minutes. The schedule covers the company directory, classifications, market caps and screening metrics. It never generates a report.
+
+Use `POST /api/companies/refresh` or `uv run finlens refresh-companies` for an immediate check. The API returns HTTP 202 and a `Location` to poll. An import downloads about 1.4 GB into temporary storage and publishes one snapshot in PostgreSQL. If both directories match and the SEC confirms its archive is unchanged, only `checked_at` advances. The snapshot's `as_of_date` remains the collection date. A second request in the same process joins active work. A competing process receives a `busy` outcome.
+
+**Single company.** Call `POST /api/companies/NVDA/snapshot` to update charts and indicators from SEC, Yahoo and the configured rate source. This leaves the screener and report archive untouched. Concurrent requests for the same symbol share one fetch. Display `errors` and `worker_notes` alongside partial data. A quote outage leaves available SEC financials visible. The Yahoo adapter pauses new requests for 60 seconds after a timeout or explicit rate limit. When a valuation is available, send `dcf_results.NVDA.inputs` to `POST /api/valuation/dcf` for local recalculation.
+
+**Reports.** New analysis and manual regeneration can incur model charges. Use this sequence for report pages.
+
+1. Start a new analysis with `POST /api/analyze?background=true` or `POST /api/compare?background=true`. Both default to waiting for a result. A background request returns HTTP 202, a `run_id` and a status URL in `Location`.
+2. Subscribe to `GET /api/runs/{run_id}/stream` or poll the status URL. Streaming a running job delivers its traces from the beginning. Closing the stream leaves the job running. After a page reload, `GET /api/runs/active` returns jobs in progress. A saved report can be reopened, replayed and exported without model calls.
+3. Use `GET /api/runs/{run_id}/freshness` to check `newer_annual_available` per company. A null value means one or both fiscal periods are unavailable. The comparison covers annual period ends only. The report's last trading day and the screener collection date are shown separately. Quarterly filings, amendments and price changes require a separate data check.
+4. On an explicit user request, call `POST /api/runs/{run_id}/refresh`. This runs in the background by default. Add `?background=false` to wait. It preserves ticker order, question, analysis mode and verifier setting. The prior report stays readable until publication succeeds. Cancellation, worker errors, failed verification, lost evidence or a regression in annual or price dates preserve the previous result. Provider calls already submitted may still be billed.
+5. A successful refresh replaces the report and its trace together under the same `run_id`. `created_at` is the latest successful publication, `first_created_at` records the original date and `refresh_count` counts replacements. `revision_count` counts verifier revisions within a single analysis. Starting a separate analysis creates a separate report, even for the same ticker. LLM usage records remain available for cost accounting.
+
+For network retries, reuse the same `Idempotency-Key` header on analysis, comparison or report refresh. The API joins identical active requests and returns HTTP 409 if a retained key is reused for conflicting inputs. Job progress and keys are local to one API process, with the latest attempt per report and a target of 50 recent entries. A restart clears in-progress jobs and keys. Completed reports with `archived=true` survive in PostgreSQL. A new report with `archived=false` is only available from the bounded in-memory cache. Manual refresh checks the archive first and restores a memory-only report if the database has recovered.
 
 ## How it works
 
@@ -161,7 +217,7 @@ How many US-listed companies can FinLens analyze from SEC data alone? FinLens's 
 - **Why None**: 977 have no XBRL financial data on SEC at all (`SPY` and other funds, OTC foreign ADRs); 760 are foreign issuers reporting US GAAP on 20-F/40-F (`ASML`, `SONY`, `BABA`) and 411 report IFRS (`TSM`, `SAP`), while FinLens reads only 10-K/10-Q; 404 have US GAAP facts but no 10-K annual yet (new listings with only 10-Qs, funds filing N-CSR, foreign issuers filing 6-K); 376 carry no US GAAP figures, only filing-fee, closed-end-fund or SPAC tags.
 - **Field coverage** in the latest 10-K of the 4,841 current filers (Full + Partial): equity 98.1%, net income 97.4%, operating cash flow 96.9%, cash 79.4%, revenue 78.7%, operating income 77.7%, capex 69.1%, total debt 52.6%.
 - Of the 15 benchmark companies, 13 are Full; `LLY` and `JNJ` are Partial (no operating-income line; `LLY` files capex under a tag FinLens does not read).
-- Market data comes from `yfinance` and is not part of this count.
+- The census measures SEC coverage alone. The company index recalculates coverage at refresh time and excludes TTM windows older than the latest fiscal year-end. Query `/api/companies/categories` for the installed snapshot.
 
 ## Data and privacy
 
@@ -169,18 +225,19 @@ FinLens has no accounts and stores everything locally. These are the outside ser
 
 | Service | When | What is sent |
 | :--- | :--- | :--- |
-| SEC EDGAR | `snapshot`, `ingest`, `analyze`, `compare`, dataset rebuild | Ticker lookups and filing downloads, with your `SEC_USER_AGENT`; rate-limited to 8 requests per second by default |
+| SEC EDGAR | Scheduled or manual market updates, single-company snapshots, filing indexing, analysis, report refresh and dataset rebuild | Ticker lookups and filing downloads, with your `SEC_USER_AGENT`; rate-limited to 8 requests per second by default |
+| Nasdaq | Scheduled or manual market updates | One bulk stock screener request for sectors, industries and market caps |
 | Yahoo Finance via `yfinance` | Market data | Ticker symbols |
 | FRED | When `FRED_API_KEY` is set | A request for the 10-year Treasury series |
-| LLM provider (DeepSeek by default) | `analyze`, `compare`, `eval` | Prompts containing the question, computed figures, and retrieved filing text |
+| LLM provider (DeepSeek by default) | Analysis, comparison, manual report refresh and evaluations | Prompts containing the question, computed figures, and retrieved filing text |
 
-- PostgreSQL listens on `127.0.0.1:5433` only. It holds filing chunks, the run archive, and LLM call records. Call records keep model, token counts, latency, cost, and status; prompt text is not logged.
+- PostgreSQL listens on `127.0.0.1:5433` only. It holds the company snapshot, filing chunks, the run archive, and LLM call records. Call records keep model, token counts, latency, cost, and status; prompt text is not logged.
 - The API has no authentication. `finlens serve` binds to `127.0.0.1` by default; do not expose it on a public interface.
 - `.env` is git-ignored. The unit tests use recorded fixtures and make no network calls.
 
 ## Status
 
-As of 2026-12-11:
+As of 2026-12-13:
 
 | Area | State | Evidence |
 | :--- | :--- | :--- |
@@ -188,12 +245,14 @@ As of 2026-12-11:
 | Offline quality gate | Passing | GitHub Actions on every push to `main`: ruff, format check, mypy, pytest |
 | Benchmark | Run 2026-12-10 | [`evals/results/latest_ablation.md`](evals/results/latest_ablation.md) |
 | SEC coverage census | Run 2026-12-10 | [SEC data coverage](#sec-data-coverage) |
+| Company discovery and screening | Implemented | Local bulk import and PostgreSQL API integration tests |
+| Market and report updates | Implemented | Live market import and single-company snapshot, simulated scheduled checks and PostgreSQL report refresh with replayed model responses |
 | Web UI | Not started | Next item on the roadmap |
 | Packaged release | None | Run from source |
 
 ## Roadmap
 
-**Next: web UI.** A front end over the existing API: streamed analysis, the run archive and replay, and interactive DCF sliders backed by `POST /api/valuation/dcf`.
+**Web UI.** The front end can use company search and screening, live snapshots, streamed analysis, report freshness and manual refresh, archive replay and interactive DCF sliders.
 
 **Later: more data sources.** A live probe of the 15 benchmark companies on 2026-12-10 checked what each candidate source actually returns:
 
@@ -244,9 +303,9 @@ Two flags update the dataset before the run, and the full benchmark still runs a
 ```text
 src/finlens/
 ├── config.py          # Typed Pydantic Settings (env loading)
-├── domain/            # Pure Python only: schemas, ratios, DCF valuation, risk, safe_expr, verifier, tickers
-├── providers/         # External I/O adapters behind Protocols (SEC EDGAR, yfinance, FRED)
-├── storage/           # PostgreSQL + pgvector persistence (filings, LLMOps calls, run archive)
+├── domain/            # Pure Python only: schemas, ratios, DCF valuation, risk, safe_expr, verifier, tickers, screening and history queries
+├── providers/         # External I/O adapters behind Protocols (SEC EDGAR, Nasdaq, yfinance, FRED)
+├── storage/           # PostgreSQL + pgvector persistence (company snapshot, filings, LLMOps calls, run archive)
 ├── rag/               # Hybrid pgvector + BM25 + RRF retrieval
 ├── agents/            # LangGraph multi-agent orchestration + Verifier node
 ├── evals/             # Golden dataset builder, 3-way ablation runner, adversarial verifier suite
@@ -277,10 +336,10 @@ src/finlens/
 ## Known limitations
 
 - **US filers only.** FinLens reads 10-K and 10-Q filings; foreign issuers on 20-F or 40-F and companies listed only outside the US are not supported. See [SEC data coverage](#sec-data-coverage) for how many companies that leaves.
-- **Market data is unofficial.** Prices, beta inputs, and market cap come from `yfinance`, which wraps Yahoo Finance endpoints that can change or rate-limit without notice.
+- **Live report market data is unofficial.** Prices, beta inputs, and market cap come from `yfinance`, which wraps Yahoo Finance endpoints that can change or rate-limit without notice.
 - **The verifier checks numbers and citations, not judgment.** A fully verified report can still draw a weak conclusion from correct figures.
 - **Benchmark results are one run.** Model output varies, so verifier repair and flag counts change between runs.
-- **The coverage census was a one-off offline run.** Its script is not part of the repository yet.
+- **Screening uses a point-in-time snapshot.** The daily scheduler runs inside `finlens serve`. Nasdaq classifications and market caps are incomplete and can differ from live Yahoo Finance data used by individual reports.
 
 ## License
 

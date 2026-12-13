@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 from finlens.domain.schemas import (
     AnnualFinancialStatement,
     DCFInputs,
@@ -166,6 +168,7 @@ def compute_dcf_valuation(
         )
 
     return DCFResult(
+        inputs=inputs,
         ticker=inputs.ticker,
         as_of_date=inputs.as_of_date,
         projected_fcfs=[round(v, 2) for v in projected_fcfs],
@@ -181,12 +184,31 @@ def compute_dcf_valuation(
     )
 
 
+def market_cap_metric(
+    market: MarketSnapshot, value: float, source: ProvenanceSource, formula: str | None = None
+) -> MetricValue:
+    """Keep the source of a market-cap observation explicit, including bulk quotes."""
+    return MetricValue(
+        name="market_cap_usd",
+        value=round(value, 2),
+        unit="USD",
+        period="SPOT",
+        provenance=Provenance(
+            source=source,
+            identifier=f"{source}:{market.ticker}:market_cap:{market.as_of_date.isoformat()}",
+            as_of_date=market.as_of_date,
+            formula=formula,
+        ),
+    )
+
+
 def compute_valuation_multiples(
     statement: AnnualFinancialStatement,
     market: MarketSnapshot,
     *,
     ttm: TTMSummary | None = None,
     risk_free_rate: float | None = None,
+    market_source: Literal["yfinance", "nasdaq"] = "yfinance",
 ) -> dict[str, MetricValue]:
     """Compute FY & TTM valuation multiples, yields, and EV/Sales/FCF/P-B ratios."""
     metrics: dict[str, MetricValue] = {}
@@ -209,24 +231,15 @@ def compute_valuation_multiples(
             unit="USD",
             period="SPOT",
             provenance=Provenance(
-                source="yfinance",
-                identifier=f"yfinance:{statement.ticker}:current_price:{market.as_of_date.isoformat()}",
+                source=market_source,
+                identifier=f"{market_source}:{statement.ticker}:current_price:{market.as_of_date.isoformat()}",
                 as_of_date=market.as_of_date,
             ),
         )
     if market_cap is not None:
-        mcap_source: ProvenanceSource = "yfinance" if market_cap_formula is None else "computed"
-        metrics["market_cap_usd"] = MetricValue(
-            name="market_cap_usd",
-            value=round(market_cap, 2),
-            unit="USD",
-            period="SPOT",
-            provenance=Provenance(
-                source=mcap_source,
-                identifier=f"{mcap_source}:{statement.ticker}:market_cap:{market.as_of_date.isoformat()}",
-                as_of_date=market.as_of_date,
-                formula=market_cap_formula,
-            ),
+        mcap_source: ProvenanceSource = market_source if market_cap_formula is None else "computed"
+        metrics["market_cap_usd"] = market_cap_metric(
+            market, market_cap, mcap_source, market_cap_formula
         )
 
     if market_cap is not None and statement.net_income is not None and statement.net_income > 0.0:
@@ -291,7 +304,7 @@ def compute_valuation_multiples(
         ev = market.enterprise_value
 
     if ev is not None:
-        ev_source: ProvenanceSource = "yfinance" if ev_formula is None else "computed"
+        ev_source: ProvenanceSource = market_source if ev_formula is None else "computed"
         metrics["enterprise_value_usd"] = MetricValue(
             name="enterprise_value_usd",
             value=round(ev, 2),

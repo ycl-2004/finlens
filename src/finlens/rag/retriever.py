@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import math
 import re
 import threading
@@ -11,6 +12,7 @@ from collections.abc import Sequence
 from datetime import date
 
 import numpy as np
+import psycopg
 
 from finlens.domain.schemas import FilingChunk, RetrievedChunk
 from finlens.rag.embeddings import EmbeddingProvider
@@ -97,6 +99,9 @@ def _in_memory_bm25_search(
     return [c for _, _, c in scored[:top_k]]
 
 
+logger = logging.getLogger(__name__)
+
+
 class HybridFilingRetriever:
     """Hybrid retriever supporting PostgreSQL + pgvector with seamless in-memory fallback + TTL cache."""
 
@@ -118,21 +123,26 @@ class HybridFilingRetriever:
         self._mem_chunks: list[FilingChunk] = []
         self._mem_vectors: list[np.ndarray] = []
 
-    def latest_filing_date(self, ticker: str) -> date | None:
-        """Newest indexed filing date for a ticker, read uncached so fresh ingests are seen at once."""
+    def latest_filing_dates(self, ticker: str) -> dict[str, date]:
+        """An 8-K must never mask a missing or superseded 10-K or 10-Q."""
         norm = ticker.upper()
         if self._repo is not None:
             try:
-                latest = self._repo.latest_filing_date(norm)
-                if latest is not None:
-                    return latest
-            except Exception:
-                pass
+                dates = self._repo.latest_filing_dates(norm)
+                if dates:
+                    return dates
+            except (ConnectionError, psycopg.Error):
+                logger.warning("Filing dates unavailable in PostgreSQL for %s", norm)
+        latest: dict[str, date] = {}
         with self._lock:
-            return max(
-                (c.filing_date for c in self._mem_chunks if c.ticker.upper() == norm),
-                default=None,
-            )
+            for chunk in self._mem_chunks:
+                if chunk.ticker.upper() == norm:
+                    form = chunk.filing_type
+                    latest[form] = max(latest.get(form, date.min), chunk.filing_date)
+        return latest
+
+    def latest_filing_date(self, ticker: str) -> date | None:
+        return max(self.latest_filing_dates(ticker).values(), default=None)
 
     def index_chunks(self, chunks: Sequence[FilingChunk], *, replace_existing: bool = False) -> int:
         """Embed and index chunks into PostgreSQL + pgvector (or in-memory store), invalidating cache.

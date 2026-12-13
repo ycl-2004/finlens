@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -35,14 +36,15 @@ async def get_llmops_metrics(
         except Exception:
             db_summary, db_calls = {}, []
 
-    mem_records = runtime.llm_client.call_records
     # Summary and recent calls come from the same source and window: the database when it has
     # calls (CLI and API runs alike), else this process's in-memory records
     if db_summary and int(db_summary.get("total_calls", 0)) > 0:
         summary = db_summary
         recent = db_calls
     else:
-        recent = list(mem_records[-30:])
+        cutoff = datetime.now(UTC) - timedelta(days=days)
+        mem_records = [r for r in runtime.llm_client.call_records if r.created_at >= cutoff]
+        recent = list(reversed(mem_records[-30:]))
         latencies = [r.latency_ms for r in mem_records]
         p95 = float(np.percentile(latencies, 95)) if latencies else 0.0
         summary = {

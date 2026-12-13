@@ -6,15 +6,19 @@ import asyncio
 import logging
 import math
 import time
+from collections.abc import Callable
 from datetime import date
 from typing import Any
 
 import pandas as pd
 import yfinance as yf
+from yfinance.exceptions import YFRateLimitError
 
 from finlens.domain.schemas import MarketSnapshot, PriceBar
 
 logger = logging.getLogger(__name__)
+_MAX_CACHE_ENTRIES = 128
+_MARKET_BACKOFF_SECONDS = 60
 
 
 def _dataframe_to_price_bars(df: pd.DataFrame) -> list[PriceBar]:
@@ -72,12 +76,50 @@ class YFinanceMarketProvider:
     ) -> None:
         self._lock = asyncio.Lock()
         self._cache_ttl = cache_ttl_seconds
+        self._retry_at = 0.0
         # Yahoo intermittently returns an empty history or info for a valid ticker; a short retry
         # usually succeeds, and a silent degraded result would change downstream beta and WACC
         self._max_attempts = max(max_attempts, 1)
         self._retry_delay = retry_delay_seconds
         self._bars_cache: dict[tuple[str, str], tuple[float, list[PriceBar]]] = {}
         self._snapshot_cache: dict[tuple[str, str], tuple[float, MarketSnapshot]] = {}
+
+    def _remember[T](
+        self,
+        cache: dict[tuple[str, str], tuple[float, T]],
+        key: tuple[str, str],
+        value: T,
+    ) -> None:
+        """Keep entries in insertion order so expired and excess quotes leave first."""
+        now = time.monotonic()
+        cache.pop(key, None)
+        while cache:
+            oldest = next(iter(cache))
+            if len(cache) < _MAX_CACHE_ENTRIES and now - cache[oldest][0] <= self._cache_ttl:
+                break
+            del cache[oldest]
+        cache[key] = (now, value)
+
+    async def invalidate(self, tickers: list[str]) -> None:
+        """Expire requested symbols and the benchmark without discarding unrelated quotes."""
+        symbols = {t.upper() for t in tickers} | {"SPY"}
+        async with self._lock:
+            for cache in (self._bars_cache, self._snapshot_cache):
+                for key in list(cache):
+                    if key[0] in symbols:
+                        del cache[key]
+
+    async def _fetch[T](self, fetch: Callable[[str, str], T], ticker: str, period: str) -> T:
+        """Bound provider work even when several report workers are waiting for quotes."""
+        if time.monotonic() < self._retry_at:
+            raise ConnectionError("Yahoo Finance temporarily unavailable. Retry later.")
+        try:
+            return await asyncio.wait_for(asyncio.to_thread(fetch, ticker, period), timeout=20.0)
+        except (TimeoutError, YFRateLimitError) as exc:
+            # Cancelling a to_thread await cannot stop its synchronous HTTP request.
+            self._retry_at = time.monotonic() + _MARKET_BACKOFF_SECONDS
+            reason = "timed out" if isinstance(exc, TimeoutError) else "rate limited"
+            raise ConnectionError(f"Yahoo Finance {reason}. Retry later.") from exc
 
     def _fetch_bars_sync(self, ticker: str, period: str) -> list[PriceBar]:
         tk = yf.Ticker(ticker.upper())
@@ -96,6 +138,8 @@ class YFinanceMarketProvider:
             raw_info = tk.info
             if isinstance(raw_info, dict):
                 info = raw_info
+        except YFRateLimitError:
+            raise
         except Exception:
             info = {}
 
@@ -133,11 +177,9 @@ class YFinanceMarketProvider:
                 return cached[1]
             bars: list[PriceBar] = []
             for attempt in range(1, self._max_attempts + 1):
-                bars = await asyncio.wait_for(
-                    asyncio.to_thread(self._fetch_bars_sync, ticker, period), timeout=20.0
-                )
+                bars = await self._fetch(self._fetch_bars_sync, ticker, period)
                 if bars:
-                    self._bars_cache[key] = (time.monotonic(), bars)
+                    self._remember(self._bars_cache, key, bars)
                     return bars
                 if attempt < self._max_attempts:
                     await asyncio.sleep(self._retry_delay * attempt)
@@ -163,13 +205,10 @@ class YFinanceMarketProvider:
             if cached is not None and (time.monotonic() - cached[0]) <= self._cache_ttl:
                 return cached[1]
             for attempt in range(1, self._max_attempts + 1):
-                snap, complete = await asyncio.wait_for(
-                    asyncio.to_thread(self._fetch_snapshot_sync, ticker, period), timeout=20.0
-                )
+                snap, complete = await self._fetch(self._fetch_snapshot_sync, ticker, period)
                 if complete:
-                    ts = time.monotonic()
-                    self._snapshot_cache[key] = (ts, snap)
-                    self._bars_cache[key] = (ts, snap.bars)
+                    self._remember(self._snapshot_cache, key, snap)
+                    self._remember(self._bars_cache, key, snap.bars)
                     return snap
                 if attempt < self._max_attempts:
                     await asyncio.sleep(self._retry_delay * attempt)

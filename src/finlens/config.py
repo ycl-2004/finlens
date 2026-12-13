@@ -29,6 +29,9 @@ class Settings(BaseSettings):
     )
     sec_rate_limit_rps: float = Field(default=8.0, alias="SEC_RATE_LIMIT_RPS", gt=0.0, le=10.0)
 
+    # Daily UTC deadline. FinLens catches up once on startup if the snapshot is older.
+    market_refresh_hour_utc: int = Field(default=10, alias="MARKET_REFRESH_HOUR_UTC", ge=0, le=23)
+
     # Federal Reserve FRED API (optional; falls back cleanly when unset)
     fred_api_key: str = Field(default="", alias="FRED_API_KEY")
 

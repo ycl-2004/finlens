@@ -64,6 +64,32 @@ CREATE INDEX IF NOT EXISTS idx_llm_call_logs_run_id
 CREATE INDEX IF NOT EXISTS idx_llm_call_logs_created_at
     ON llm_call_logs (created_at DESC);
 
+CREATE TABLE IF NOT EXISTS company_screen (
+    cik TEXT PRIMARY KEY,
+    ticker TEXT UNIQUE NOT NULL,
+    tickers TEXT[] NOT NULL,
+    company_name TEXT NOT NULL,
+    sector TEXT,
+    industry TEXT,
+    coverage TEXT NOT NULL,
+    reasons TEXT[] NOT NULL,
+    latest_fy_end DATE,
+    ttm_available BOOLEAN,
+    as_of_date DATE NOT NULL,
+    metrics JSONB NOT NULL,
+    metric_details JSONB NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_company_screen_tickers
+    ON company_screen USING GIN (tickers);
+
+CREATE TABLE IF NOT EXISTS company_refresh (
+    singleton BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (singleton),
+    checked_at TIMESTAMPTZ NOT NULL,
+    directory_hash TEXT,
+    facts_modified TEXT
+);
+
 CREATE TABLE IF NOT EXISTS analysis_runs (
     run_id TEXT PRIMARY KEY,
     query TEXT NOT NULL,
@@ -74,6 +100,10 @@ CREATE TABLE IF NOT EXISTS analysis_runs (
     trace_payload JSONB NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+CREATE INDEX IF NOT EXISTS idx_analysis_runs_date
+    ON analysis_runs (created_at DESC, run_id DESC);
+CREATE INDEX IF NOT EXISTS idx_analysis_runs_tickers
+    ON analysis_runs USING GIN (tickers);
 """.strip()
 
 

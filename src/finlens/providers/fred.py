@@ -35,6 +35,11 @@ class FredMacroProvider:
         self._lock = asyncio.Lock()
         self._cached: tuple[float, RiskFreeRateQuote] | None = None
 
+    async def invalidate(self) -> None:
+        """Make the next manual refresh request a fresh observation."""
+        async with self._lock:
+            self._cached = None
+
     def _build_fallback(self, reason: str) -> RiskFreeRateQuote:
         today = date.today()
         return RiskFreeRateQuote(

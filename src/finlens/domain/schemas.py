@@ -7,7 +7,9 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-ProvenanceSource = Literal["sec_xbrl", "sec_filing", "yfinance", "fred", "computed"]
+AnalysisMode = Literal["single_stock", "peer_compare", "filing_diff"]
+VerificationStatus = Literal["verified", "needs_revision", "flagged", "skipped"]
+ProvenanceSource = Literal["sec_xbrl", "sec_filing", "yfinance", "nasdaq", "fred", "computed"]
 MetricUnit = Literal["USD", "USD_M", "USD_B", "ratio", "pct", "shares", "multiple", "days"]
 
 
@@ -206,6 +208,7 @@ class DCFResult(BaseModel):
 
     ticker: str
     as_of_date: date
+    inputs: DCFInputs
     projected_fcfs: list[float]
     pv_projected_fcfs: float
     terminal_value: float
@@ -280,7 +283,7 @@ class VerificationResult(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    status: Literal["verified", "needs_revision", "flagged", "skipped"]
+    status: VerificationStatus
     numeric_pass_rate: float = Field(ge=0.0, le=1.0)
     citation_pass_rate: float = Field(ge=0.0, le=1.0)
     unverified_numeric: list[str] = Field(default_factory=list)
@@ -340,7 +343,7 @@ class AnalysisPlan(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    mode: Literal["single_stock", "peer_compare", "filing_diff"]
+    mode: AnalysisMode
     tickers: list[str] = Field(min_length=1, max_length=4)
     focus_questions: list[str] = Field(default_factory=list)
     rag_queries: list[str] = Field(default_factory=list)
@@ -364,7 +367,7 @@ class EquityResearchReport(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     run_id: str
-    mode: Literal["single_stock", "peer_compare", "filing_diff"]
+    mode: AnalysisMode
     tickers: list[str] = Field(min_length=1)
     as_of_date: date
     executive_summary: str = Field(min_length=1)

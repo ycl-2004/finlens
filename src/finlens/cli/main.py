@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from typing import Annotated
 
 import typer
@@ -35,6 +36,36 @@ def db_init() -> None:
     db = DatabaseManager(settings.database_url, embedding_dim=settings.embedding_dim)
     db.init_schema()
     console.print(f"[green]Initialized FinLens schema at[/green] {db.redacted_url}")
+
+
+@app.command("refresh-companies")
+def refresh_companies(
+    source_dir: Annotated[
+        Path | None,
+        typer.Option(
+            file_okay=False,
+            exists=True,
+            help="Reuse companyfacts.zip, company_tickers.json and nasdaq.json in this directory.",
+        ),
+    ] = None,
+) -> None:
+    """Rebuild the local stock screener from bulk files without analysis or LLM calls."""
+    from finlens.agents.catalog import refresh_catalog
+    from finlens.domain.screener import CompanyFilters
+    from finlens.storage.company_repo import CompanyRepository
+
+    settings = get_settings()
+    repository = CompanyRepository(DatabaseManager(settings.database_url))
+    result = refresh_catalog(
+        repository, settings.sec_user_agent, source_dir=source_dir, progress=console.print
+    )
+    if result == "busy":
+        console.print("Another company refresh is already running.")
+        raise typer.Exit(code=1)
+    counts = repository.categories(CompanyFilters())
+    console.print(
+        f"{result.capitalize()} {counts.total:,} companies and {counts.ticker_count:,} tickers."
+    )
 
 
 async def _run_snapshot(ticker: str, years: int) -> None:
@@ -276,7 +307,7 @@ def serve(
 
     from finlens.api.app import create_app
 
-    uvicorn.run(create_app(), host=host, port=port)
+    uvicorn.run(create_app(schedule_market=True), host=host, port=port)
 
 
 @app.command("eval")

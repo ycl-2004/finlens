@@ -79,16 +79,22 @@ class FilingRepository:
             conn.commit()
         return len(chunks)
 
-    def latest_filing_date(self, ticker: str) -> date | None:
-        """Newest stored filing date for a ticker, or None when nothing is indexed."""
+    def latest_filing_dates(self, ticker: str) -> dict[str, date]:
+        """Read the most recent filing date independently for each SEC form."""
         with self._db.connection() as conn, conn.cursor() as cur:
             cur.execute(
-                "SELECT MAX(filing_date) AS latest FROM filing_chunks WHERE ticker = %s",
+                "SELECT filing_type, MAX(filing_date) AS latest FROM filing_chunks "
+                "WHERE ticker = %s GROUP BY filing_type",
                 (ticker.upper(),),
             )
-            row = cur.fetchone()
-            latest = row["latest"] if row else None
-            return latest if isinstance(latest, date) else None
+            return {
+                str(row["filing_type"]): row["latest"]
+                for row in cur
+                if isinstance(row["latest"], date)
+            }
+
+    def latest_filing_date(self, ticker: str) -> date | None:
+        return max(self.latest_filing_dates(ticker).values(), default=None)
 
     @staticmethod
     def _row_to_chunk(row: dict[str, object]) -> FilingChunk:

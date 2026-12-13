@@ -328,6 +328,7 @@ def test_analysis_run_repo_save_upsert_list_and_reconstruct_trace(
         "trace_events": [{"node": "planner"}, {"node": "synthesizer"}, {"node": "verifier"}],
     }
     repo.save(p1_updated)
+    repo.save(p1, only_if_missing=True)  # Recovery must preserve newer archived data.
 
     rows = repo.list_recent(limit=10)
     assert [r["run_id"] for r in rows] == ["run-002", "run-001"]
