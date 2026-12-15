@@ -99,6 +99,7 @@ Embeddings run locally with `BAAI/bge-small-en-v1.5` (384 dimensions), so no emb
 | `finlens compare T1 T2 [T3 T4]` | Verified side-by-side comparison of 2 to 4 distinct tickers |
 | `finlens serve` | Start the API on `127.0.0.1:8000` and check for daily market updates |
 | `finlens eval` | Run the ablation benchmark described below |
+| `finlens check-sources` | Compare the benchmark's frozen figures with the printed filings and Nasdaq's prices; no LLM |
 
 ### API
 
@@ -124,9 +125,9 @@ Embeddings run locally with `BAAI/bge-small-en-v1.5` (384 dimensions), so no emb
 
 ### Company search and screening
 
-Run `uv run finlens db-init` to initialize or update the schema, then `uv run finlens serve`. The server imports a missing snapshot on startup. The bulk importer reads the [SEC ticker directory](https://www.sec.gov/files/company_tickers.json), [SEC bulk company facts](https://www.sec.gov/search-filings/edgar-application-programming-interfaces) and the [Nasdaq stock screener](https://www.nasdaq.com/market-activity/stocks/screener). It processes one issuer at a time and publishes the results atomically. A failed import leaves the previous snapshot readable. Until the first snapshot is ready, search returns HTTP 503. Check `GET /api/companies/refresh/status` for progress.
+Run `uv run finlens db-init` to initialize or update the schema, then `uv run finlens serve`. The server imports a missing snapshot on startup. The bulk importer reads the [SEC ticker directory](https://www.sec.gov/files/company_tickers.json), [SEC bulk company facts](https://www.sec.gov/search-filings/edgar-application-programming-interfaces), the last four published quarters of [SEC's Financial Statement Data Sets](https://www.sec.gov/data-research/sec-markets-data/financial-statement-data-sets) for the balance sheets as printed, and the [Nasdaq stock screener](https://www.nasdaq.com/market-activity/stocks/screener). It processes one issuer at a time and publishes the results atomically. A failed import leaves the previous snapshot readable. Until the first snapshot is ready, search returns HTTP 503. Check `GET /api/companies/refresh/status` for progress.
 
-For an offline import, pass `--source-dir DIR` with `company_tickers.json`, `companyfacts.zip` and `nasdaq.json` (the stock screener JSON response). `as_of_date` is the UTC collection date taken from the modification time of `nasdaq.json`. Preserve it when copying files. Nasdaq does not supply an exchange timestamp in this export. Each issuer's `latest_fy_end` and metric periods are separate from the collection date.
+For an offline import, pass `--source-dir DIR` with `company_tickers.json`, `companyfacts.zip`, `nasdaq.json` (the stock screener JSON response) and the data sets under their SEC names (`2026q3.zip`). Without the data sets, total debt comes from standard tags alone. `as_of_date` is the UTC collection date taken from the modification time of `nasdaq.json`. Preserve it when copying files. Nasdaq does not supply an exchange timestamp in this export. Each issuer's `latest_fy_end` and metric periods are separate from the collection date.
 
 ```http
 GET /api/companies?q=apple&limit=10
@@ -149,7 +150,7 @@ GET /api/runs?ticker=AMD&mode=peer_compare&verification_status=verified&offset=0
 
 **Market data.** While `finlens serve` is running, the scheduler checks the market every day at 10:00 UTC (18:00 in Taipei). Set `MARKET_REFRESH_HOUR_UTC` to an integer from 0 through 23 to change the hour. The next startup catches up once if a check was missed. A failed scheduled update is retried after about 30 minutes. The schedule covers the company directory, classifications, market caps and screening metrics. It never generates a report.
 
-Use `POST /api/companies/refresh` or `uv run finlens refresh-companies` for an immediate check. The API returns HTTP 202 and a `Location` to poll. An import downloads about 1.4 GB into temporary storage and publishes one snapshot in PostgreSQL. If both directories match and the SEC confirms its archive is unchanged, only `checked_at` advances. The snapshot's `as_of_date` remains the collection date. A second request in the same process joins active work. A competing process receives a `busy` outcome.
+Use `POST /api/companies/refresh` or `uv run finlens refresh-companies` for an immediate check. The API returns HTTP 202 and a `Location` to poll. An import downloads about 1.7 GB into temporary storage and publishes one snapshot in PostgreSQL. If both directories match, the SEC confirms its archive is unchanged and the index was computed by the installed code, only `checked_at` advances. A change to `domain/` or to the SEC parsers makes the next check recompute the index, and `finlens serve` runs that check at startup. The snapshot's `as_of_date` remains the collection date. A second request in the same process joins active work. A competing process receives a `busy` outcome.
 
 **Single company.** Call `POST /api/companies/NVDA/snapshot` to update charts and indicators from SEC, Yahoo and the configured rate source. This leaves the screener and report archive untouched. Concurrent requests for the same symbol share one fetch. Display `errors` and `worker_notes` alongside partial data. A quote outage leaves available SEC financials visible. The Yahoo adapter pauses new requests for 60 seconds after a timeout or explicit rate limit. When a valuation is available, send `dcf_results.NVDA.inputs` to `POST /api/valuation/dcf` for local recalculation.
 
@@ -210,6 +211,12 @@ More detail: [`docs/architecture.md`](docs/architecture.md) and [`docs/adr/001-d
   | `full_verified` | 4,398 | 4,397 | 0 | 1 | 0 |
 
   The baseline mostly quotes its excerpts (315 of its 392 claims are printed there) but cannot reach what the questions ask for. Nine of the ten contradictions in `tools_parallel` come from one report that gives dollar amounts the unit billions of dollars; the tenth is an EV/EBITDA of 36.65 for `V` against the computed 27.39. The one in `full_verified` is an EV/Sales of 1.52 for `COST` against 1.47, and the verifier flagged that report. The other 4 flagged reports have a figure in their prose that no computed result or retrieved filing backs. "Printed in the retrieved filings" means the amount appears there, not that it belongs to the line or the period the claim names. Inside a report the verifier stays stricter than this audit: a claim must name a computed figure and equal it.
+- **Source check**: expected answers are computed from the same snapshot the system reads, so accuracy says nothing about the snapshot itself. `finlens check-sources` compares it with the 10-K and 10-Q pages, where it finds lines by their printed label instead of their XBRL tag, and with Nasdaq's closing prices. On 2026-12-15, 844 of 848 statement figures and 4,015 of 4,016 closing prices agreed ([`evals/results/source_check.md`](evals/results/source_check.md)). What differs:
+  - Total debt of `GOOGL` and `AMZN` in two years each: the balance sheet folds the part due within a year into accrued liabilities, and the snapshot includes it.
+  - One `SPY` close, by 0.2%.
+  - The share count behind Yahoo's market cap: `LLY` is 50 million shares (5%) below the count on its 10-Q cover, probably the shares in its employee benefit trust, and `V` is 4% above the plain sum of its share classes, which convert at different rates.
+  - Capex of `LLY` is missing from the snapshot, which predates the rule that reads its tag, so no question asks for its free cash flow.
+  - Not covered: the oldest of the eight quarters of most companies, the risk-free rate, the filing excerpts and the dividend adjustment of prices.
 - **Run success** means a report was produced and no data tool failed.
 - **Cost**: this run took about 15 minutes and $0.89 in `deepseek-flash` calls.
 - Full report, including every failed graph run and each verifier finding behind a flag: [`evals/results/latest_ablation.md`](evals/results/latest_ablation.md).
@@ -220,15 +227,15 @@ How many US-listed companies can FinLens analyze from SEC data alone? FinLens's 
 
 | Coverage | Companies | Share | What FinLens gets from SEC |
 | :--- | ---: | ---: | :--- |
-| **Full** | 1,400 | 17.6% | A 10-K for a fiscal year ending within the last 18 months, at least 3 fiscal years, TTM revenue and net income, and all 8 core inputs: revenue, operating income, net income, operating cash flow, capex, equity, cash, total debt |
-| **Partial** | 3,435 | 43.2% | Current 10-K data, but at least one core input or the TTM is missing, so some ratios or the DCF stay blank |
+| **Full** | 2,142 | 27.0% | A 10-K for a fiscal year ending within the last 18 months, at least 3 fiscal years, TTM revenue and net income, and all 8 core inputs: revenue, operating income, net income, operating cash flow, capex, equity, cash, total debt |
+| **Partial** | 2,693 | 33.9% | Current 10-K data, but at least one core input or the TTM is missing, so some ratios or the DCF stay blank |
 | **Stale** | 183 | 2.3% | 10-K data exists, but the latest fiscal year ended before 2025-06-15 |
 | **None** | 2,926 | 36.8% | No 10-K financial statements FinLens can read |
 
-- **Why Partial** (a company can miss several): no total-debt figure 2,396 (803 of them miss nothing else: FinLens cannot tell a debt-free company from debt filed under a tag it does not read, and never treats unknown debt as zero or short-term debt alone as the total), no capex 1,498, no TTM 1,270, no operating income 1,077 (banks such as `JPM` and `BAC`, drugmakers such as `PFE`, `LLY`, `JNJ`), no revenue 1,031, no cash 999.
+- **Why Partial** (a company can miss several): no capex 1,422, no TTM 1,270, no operating income 1,077 (banks such as `JPM` and `BAC`, drugmakers such as `PFE`, `LLY`, `JNJ`), no revenue 1,031, no cash 999, no total debt 399 (103 of them miss nothing else).
 - **Why None**: 981 have no XBRL financial data on SEC at all (`SPY` and other funds, OTC foreign ADRs); 759 are foreign issuers reporting US GAAP on 20-F/40-F (`ASML`, `SONY`, `BABA`) and 410 report IFRS (`TSM`, `SAP`), while FinLens reads only 10-K/10-Q; 407 have US GAAP facts but no 10-K annual yet (new listings with only 10-Qs, funds filing N-CSR, foreign issuers filing 6-K); 369 carry no US GAAP figures, only filing-fee, closed-end-fund or SPAC tags.
-- **Field coverage** in the latest 10-K of the 4,835 current filers (Full + Partial): equity 98.1%, net income 97.4%, operating cash flow 96.9%, cash 79.3%, revenue 78.7%, operating income 77.7%, capex 69.0%, total debt 50.4%.
-- Of the 15 benchmark companies, 13 are Full; `LLY` and `JNJ` are Partial (no operating-income line; `LLY` files capex under a tag FinLens does not read).
+- **Field coverage** in the latest 10-K of the 4,835 current filers (Full + Partial): equity 98.1%, net income 97.4%, operating cash flow 96.9%, cash 79.3%, revenue 78.7%, operating income 77.7%, capex 70.6%, total debt 91.7%. The total debt of 1,172 companies is zero because their balance sheet prints no debt line.
+- Of the 15 benchmark companies, 13 are Full; `LLY` and `JNJ` are Partial (no operating-income line).
 - The census applies the rules of the company index, which recalculates coverage at every import. Query `/api/companies/categories` for the installed snapshot.
 
 ## Data and privacy
@@ -237,8 +244,8 @@ FinLens has no accounts and stores everything locally. These are the outside ser
 
 | Service | When | What is sent |
 | :--- | :--- | :--- |
-| SEC EDGAR | Scheduled or manual market updates, single-company snapshots, filing indexing, analysis, report refresh and dataset rebuild | Ticker lookups and filing downloads, with your `SEC_USER_AGENT`; rate-limited to 8 requests per second by default |
-| Nasdaq | Scheduled or manual market updates | One bulk stock screener request for sectors, industries and market caps |
+| SEC EDGAR | Scheduled or manual market updates, single-company snapshots, filing indexing, analysis, report refresh, dataset rebuild and source check | Ticker lookups and filing downloads, with your `SEC_USER_AGENT`; rate-limited to 8 requests per second by default |
+| Nasdaq | Scheduled or manual market updates; source check | One bulk stock screener request for sectors, industries and market caps; daily closing prices of the 15 benchmark companies and `SPY` |
 | Yahoo Finance via `yfinance` | Market data | Ticker symbols |
 | FRED | When `FRED_API_KEY` is set | A request for the 10-year Treasury series |
 | LLM provider (DeepSeek by default) | Analysis, comparison, manual report refresh and evaluations | Prompts containing the question, computed figures, and retrieved filing text |
@@ -258,6 +265,7 @@ As of 2026-12-15:
 | CLI and REST/SSE API | Implemented | Offline unit tests; PostgreSQL integration tests; live `snapshot`, `ingest`, `analyze`, `compare` and API runs on 2026-12-15 |
 | Offline quality gate | Passing | GitHub Actions on every push to `main`: ruff, format check, mypy, pytest |
 | Benchmark | Run 2026-12-15 | [`evals/results/latest_ablation.md`](evals/results/latest_ablation.md) |
+| Benchmark source check | Run 2026-12-15 | [`evals/results/source_check.md`](evals/results/source_check.md) |
 | SEC coverage census | Run 2026-12-15 | [SEC data coverage](#sec-data-coverage) |
 | Company discovery and screening | Implemented | Local bulk import and PostgreSQL API integration tests |
 | Market and report updates | Implemented | Live market import and single-company snapshot, simulated scheduled checks and PostgreSQL report refresh with replayed model responses |
@@ -280,7 +288,7 @@ As of 2026-12-15:
 | Foreign issuers on 20-F / 40-F | Not supported (1,169 companies) | SEC has IFRS data for `TSM`, but only through FY2024 and with no quarterly data | Needs 20-F parsing and IFRS tag mapping |
 | Listings outside the US (Taiwan, Hong Kong) | Not supported | Yahoo has daily prices; SEC has nothing | Close to a separate project; not planned |
 
-**Parser gaps found in the same probe**: capex filed as `PaymentsToAcquireOtherPropertyPlantAndEquipment` (`LLY`) is not read; companies without an `OperatingIncomeLoss` line (banks, `LLY`, `JNJ`) get no operating income; total liabilities is blank when the `Liabilities` tag is absent (`AMD`, `AMZN`, `WMT`, `LLY`); quarterly depreciation and amortization is not fetched.
+**Parser gaps found in the same probe**: companies without an `OperatingIncomeLoss` line (banks, `LLY`, `JNJ`) get no operating income; total liabilities is blank when the `Liabilities` tag is absent (`AMD`, `AMZN`, `WMT`, `LLY`); quarterly depreciation and amortization is not fetched.
 
 ## Development
 
@@ -308,7 +316,7 @@ Only a run of all three modes over every question replaces `evals/results/latest
 Two flags update the dataset before the run, and the full benchmark still runs afterwards:
 
 - `--refresh-dataset` recomputes the expected answers offline from the frozen snapshot. Use it after changing a formula.
-- `--rebuild-dataset` refetches live SEC and market data and rewrites both dataset files, for a new point in time.
+- `--rebuild-dataset` refetches live SEC and market data and rewrites both dataset files, for a new point in time. Run `finlens check-sources` afterwards (about 2 minutes, free).
 
 </details>
 
@@ -319,12 +327,12 @@ Two flags update the dataset before the run, and the full benchmark still runs a
 ```text
 src/finlens/
 ├── config.py          # Typed Pydantic Settings (env loading)
-├── domain/            # Pure Python only: schemas, ratios, DCF valuation, risk, safe_expr, verifier, tickers, screening and history queries
+├── domain/            # Pure Python only: schemas, ratios, DCF valuation, risk, balance sheet lines, safe_expr, verifier, tickers, screening and history queries
 ├── providers/         # External I/O adapters behind Protocols (SEC EDGAR, Nasdaq, yfinance, FRED)
 ├── storage/           # PostgreSQL + pgvector persistence (company snapshot, filings, LLMOps calls, run archive)
 ├── rag/               # Hybrid pgvector + BM25 + RRF retrieval
 ├── agents/            # LangGraph multi-agent orchestration + Verifier node
-├── evals/             # Golden dataset builder, 3-way ablation runner, adversarial verifier suite
+├── evals/             # Golden dataset builder, source check, 3-way ablation runner, adversarial verifier suite
 ├── api/               # FastAPI REST + SSE routes
 └── cli/               # Typer CLI commands
 ```
@@ -355,14 +363,12 @@ src/finlens/
 - **Live report market data is unofficial.** Prices, beta inputs, and market cap come from `yfinance`, which wraps Yahoo Finance endpoints that can change or rate-limit without notice.
 - **The verifier checks numbers and citations, not judgment.** A fully verified report can still draw a weak conclusion from correct figures.
 - **The prose check reads dollar amounts, percentages (`%` or the word percent) and multiples (`x` or `×`).** A bare ratio in a sentence, such as a beta, is checked only when the report also lists it as a structured claim. A dollar figure must be within 1% of the verified value, so `$3.0 trillion` for $3.03 trillion is reported as unbacked. A prose figure is matched against all verified figures of the report, not against the company named beside it.
-- **Total debt can be off when a company uses tags of its own.** FinLens adds up the debt lines of one balance sheet: long-term debt plus everything due within a year, commercial paper and short-term borrowings included. Leases count only where the company's own debt line includes them. On 2026-12-15 the result was compared with the balance sheet in the latest 10-K:
-
-  | Companies with debt on the balance sheet | Within 1% | Further off | Left blank |
-  | :--- | ---: | ---: | ---: |
-  | 946 mostly large companies | 767 | 89 | 90 |
-  | 520 picked at random, mostly small | 263 | 75 | 182 |
-
-  The gaps mostly come from debt filed under custom tags, such as the vehicle loans of car dealers (`LAD`, `PAG`), or from a standard tag used in another sense, which leaves `TSLA` about 21% low. The total stays blank when no tag covers long-term debt as a whole, for example when only short-term debt (`DE`) has a standard tag.
+- **Total debt is read from the latest balance sheet only.** FinLens adds up the lines that the latest 10-K prints as debt, under standard or own tags: long-term debt plus everything due within a year, commercial paper, short-term borrowings and floor plans included. Leases count only where the company's own debt line includes them; repurchase agreements and federal funds do not count.
+  - A line counts by its tag or its label. Of 150 companies picked at random and compared with their balance sheet by eye on 2026-12-15, 140 matched, 6 were left blank and 4 were off: 3 by 10% to 13%, for debt with an unusual name such as "participation facility" (`CMTG`) or a line that may not be debt (`BCPC`), and 1 for operating leases filed under a debt tag.
+  - Debt inside another line is invisible unless a standard tag gives its amount. Where such a tag exists and the sheet prints no debt, the total stays blank (`GEV`).
+  - Earlier years and quarters add up standard tags alone and can be off: `LAD` comes out a third too low that way, and `TSLA` 21%.
+  - The company index has two more gaps that a live report on one company does not have: SEC's data sets hold no total for a line that is split by segment or type (about 270 companies stay blank, among them `F` and `BRK-B`), and they appear some weeks after a quarter ends, so 10-Ks filed since then use standard tags.
+- **Capex can be blank when a company tags only one kind of it.** The tags for machinery, other property and other productive assets count when they are the company's only purchase of long-lived assets. `PaymentsForCapitalImprovements` is never read, because landlords file only part of their spending under it; `GLW` and `SNA` stay blank for that reason.
 - **Revenue can be off when a company tags it twice.** Some companies file both `Revenues` and revenue from customer contracts, which leaves out premiums, interest, rent and membership fees. FinLens takes the figure that adds up with the costs and profit of the newest fiscal year, else the larger one, and reads every period by that tag. On 2026-12-15 no large error was left in the 120 cases where the income statement prints only one of the two; `PPL` (1.4%) and `D` (0.1%) are slightly high. Where the statement prints neither figure, the choice is unchecked.
 - **Filings are indexed whole, with three gaps.** The cover page and the table of contents are left out, and so is anything past 1,000,000 characters of cleaned text (the longest 10-K among the 15 benchmark companies has 516,000). In a 10-Q, Part I and Part II reuse item numbers, so `Item1` holds both the financial statements and legal proceedings. A chunk is at most 320 words of whole sentences; 4.4% of chunks, mostly statement tables, are longer than the 512 tokens the embedding model reads, so their vector covers the first part only while keyword search covers all of it.
 - **The first report on a company waits for indexing.** Its latest 10-K, 10-Q and 8-K come to about 340 chunks, and the local embedding model handles 3 to 10 chunks per second on an Apple M4 laptop (the low end in Low Power Mode), so indexing takes from half a minute to two minutes. `finlens ingest TICKER` does it ahead of time; later reports reuse the index until a newer filing appears. They reuse it as stored, so an index built before a change to the chunker stays until `finlens ingest TICKER` rebuilds it.
