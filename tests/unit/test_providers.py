@@ -577,7 +577,7 @@ def test_total_debt_takes_every_part_from_one_filing() -> None:
     # The next quarter's filing repeats the year-end balance under other tags
     quarterly = ("10-Q", "2026-05-05", "b")
     gaap = {
-        "Revenues": _revenue_facts({2025: 100e9}, quarterly=True),
+        "Revenues": _revenue_facts({2025: 100e9}),
         "LongTermDebtNoncurrent": {"units": {"USD": [balance(8e9, *annual)]}},
         "LongTermDebtCurrent": {"units": {"USD": [balance(1e9, *annual)]}},
         "LongTermDebtAndCapitalLeaseObligations": {"units": {"USD": [balance(8e9, *quarterly)]}},
@@ -589,10 +589,6 @@ def test_total_debt_takes_every_part_from_one_filing() -> None:
     )
     assert latest.total_debt == 9e9
     assert latest.source_tags["total_debt"] == "LongTermDebtNoncurrent+LongTermDebtCurrent"
-    year_end = parse_companyfacts_to_quarterly_statements(
-        ticker="ZZZ", cik="0000000001", payload=payload, quarters=1
-    )[-1]
-    assert (year_end.fiscal_quarter, year_end.total_debt) == ("Q4", 9e9)
 
 
 def _revenue_facts(values: dict[int, float], *, quarterly: bool = False) -> dict[str, object]:

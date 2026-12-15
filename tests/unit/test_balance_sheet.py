@@ -15,7 +15,13 @@ import pytest
 from finlens.domain.balance_sheet import BalanceSheet, StatementLine, debt_lines
 from finlens.domain.schemas import AnnualFinancialStatement
 from finlens.providers.screening import iter_companies
-from finlens.providers.sec_edgar import SecEdgarProvider, with_printed_debt
+from finlens.providers.sec_edgar import (
+    SecEdgarProvider,
+    TaggedDebt,
+    settles_debt,
+    tagged_debt,
+    with_printed_debt,
+)
 from finlens.providers.sec_statements import (
     BALANCE_SHEET_TITLE,
     StatementPage,
@@ -129,6 +135,97 @@ def _sheet(*rows: Row) -> list[StatementLine]:
             ],
             250.7,
         ),
+        # The current part printed first has nothing to be taken out of yet, DGX
+        (
+            [
+                ("LongTermDebtCurrent", "Less: Current portion of long-term debt", 5.0),
+                ("LongTermDebtAndCapitalLeaseObligations", "Long-term debt", 52.0),
+            ],
+            57.0,
+        ),
+        # Rounded parts miss a "total" by a little, and it can have a single part
+        (
+            [
+                ("ShortTermBorrowings", "Short-term borrowings", 13.4),
+                ("LongTermDebt", "Long-term debt", 73.4),
+                ("DebtLongtermAndShorttermCombinedAmount", "Total borrowings", 86.9),
+            ],
+            86.8,
+        ),
+        (
+            [
+                ("~MortgageNotes", "Mortgage notes", 82.0),
+                ("LongTermDebt", "Total debt", 82.0),
+            ],
+            82.0,
+        ),
+        # Without that word a near miss is a line of its own
+        (
+            [
+                ("~TermLoan", "Term loan", 10.0),
+                ("~Revolver", "Revolver", 20.0),
+                ("SeniorNotes", "Senior notes", 31.0),
+            ],
+            61.0,
+        ),
+        # A net figure after its costs, with or without a minus sign, and an unrelated line between
+        (
+            [
+                ("LineOfCredit", "Credit facility", 50.0),
+                ("OtherReceivables", "Receivable from affiliates", 4.0),
+                ("UnsecuredDebt", "Unsecured notes", 99.0),
+                ("DeferredFinanceCostsNet", "Deferred financing costs", -8.0),
+                ("LongTermDebt", "Net borrowings", 141.0),
+            ],
+            141.0,
+        ),
+        (
+            [
+                ("SubordinatedDebt", "Principal amount", 50.0),
+                ("UnamortizedDebtIssuanceExpense", "Unamortized debt issuance costs", 3.0),
+                ("~SubordinatedDebtNet", "Total subordinated notes less issuance costs", 47.0),
+            ],
+            47.0,
+        ),
+        # One line printed twice
+        (
+            [
+                ("LongTermDebt", "Notes of consolidated entities", 30.0),
+                ("OtherLiabilities", "Other liabilities", 5.0),
+                ("LongTermDebt", "Notes of consolidated entities", 30.0),
+            ],
+            30.0,
+        ),
+        # Loans a bank has made are assets, RJF
+        (
+            [
+                ("FinancingReceivableExcludingAccruedInterest", "Loans, net", 597.0),
+                ("SeniorNotes", "Senior notes payable", 43.0),
+            ],
+            43.0,
+        ),
+        # Names for debt that do not say debt, and what a net figure leaves out
+        (
+            [
+                ("~Participation", "Term participation facility", 3.0),
+                ("~FullRecourse", "Full recourse (less deferred financing costs of $4)", 10.0),
+                ("~LongTerm", "Long-term debt (includes $9 of deposits)", 70.0),
+                ("~Convertible", "Convertible debt and conversion feature (Note 3)", 16.0),
+                ("~Feature", "Conversion feature of convertible notes", 2.0),
+            ],
+            99.0,
+        ),
+        # Repurchase agreements count only beside a credit or warehouse line
+        ([("~Repurchase", "Securities sold under agreements to repurchase", 40.0)], 0.0),
+        ([("~Warehouse", "Warehouse lines and loan repurchase facilities", 40.0)], 40.0),
+        # More debt than liabilities means a line was misread
+        (
+            [
+                ("LongTermDebt", "Long-term debt", 90.0),
+                ("Liabilities", "Total liabilities", 50.0),
+            ],
+            None,
+        ),
         # A printed debt line without its amount leaves the total open
         ([("LongTermDebt", "Debt, net", None)], None),
     ],
@@ -220,6 +317,14 @@ def _payload(**tags: float) -> dict[str, object]:
             "LongTermDebtNoncurrent",
         ),
         ([("LongTermDebt", "Debt, net", None)], 7.0, {}, 7.0, "tagged"),
+        # The data sets turned the sign of one line, RRC
+        (
+            [("LongTermLineOfCredit", "Bank debt", -106.7), ("SeniorNotes", "Notes", 1091.6)],
+            1198.3,
+            {"LongTermLineOfCredit": 106.7, "SeniorNotes": 1091.6},
+            1198.3,
+            "tagged",
+        ),
         # An amount is unknown, and the rest is more than the tagged total already
         (
             [("LongTermDebt", "Debt, net", None), ("NotesPayable", "Notes payable", 8.7)],
@@ -239,14 +344,16 @@ def test_printed_debt_replaces_the_tagged_total_where_it_settles_it(
 ) -> None:
     # The data sets round a fiscal year end to the month end
     sheet = BalanceSheet(date(2026, 1, 3), _sheet(*rows))
-    statement = with_printed_debt(_statement(tagged), sheet, _payload(**filed))
+    tags = tagged_debt(_payload(**filed), YEAR_END)
+    statement = with_printed_debt(_statement(tagged), sheet, tags)
     assert statement.total_debt == total
     assert statement.source_tags.get("total_debt") == source
 
 
 def test_a_sheet_of_another_year_is_ignored() -> None:
     sheet = BalanceSheet(date(2024, 12, 31), _sheet(("LongTermDebt", "Debt", 5.0)))
-    assert with_printed_debt(_statement(7.0), sheet, {}).total_debt == 7.0
+    assert not settles_debt(sheet, _statement(7.0))
+    assert with_printed_debt(_statement(7.0), sheet, TaggedDebt(None, [])).total_debt == 7.0
 
 
 def _page_row(element: str, label: str, *cells: str, kind: str = "ro") -> str:
@@ -273,6 +380,9 @@ PAGE = f"""<html><body><table class="report">
 {_page_row("us-gaap_LongTermDebt", "Debt, net", "400,000", "1")}
 {_page_row("us-gaap_DebtTypeAxis=abc_OtherMember", "Other debt", "", "", kind="rh")}
 {_page_row("us-gaap_LongTermDebt", "Debt, net", "$ 66,136", "2")}
+{_page_row("us-gaap_LongTermDebt", "The same debt under another label", "$ 66,136", "2")}
+{_page_row("dei_LegalEntityAxis=abc_UtilityMember", "Subsidiary", "", "", kind="rh")}
+{_page_row("us-gaap_LongTermDebtNoncurrent", "Long-term debt", "20,651", "1")}
 {_page_row("us-gaap_Assets", "Total assets", "5", "5")}
 </table><table class="authRefData"><tr><td class="pl">Definition</td></tr></table></body></html>"""
 
@@ -304,17 +414,19 @@ SUMMARY = """<?xml version="1.0"?><FilingSummary><MyReports>
 <Report><ShortName>Statements of Income</ShortName><HtmlFileName>R2.htm</HtmlFileName><MenuCategory>Statements</MenuCategory></Report>
 <Report><ShortName>Balance Sheets</ShortName><HtmlFileName>R3.htm</HtmlFileName><MenuCategory>Statements</MenuCategory></Report>
 <Report><ShortName>Balance Sheets (Parenthetical)</ShortName><HtmlFileName>R4.htm</HtmlFileName><MenuCategory>Statements</MenuCategory></Report>
+<Report><ShortName>Statements of Condition</ShortName><HtmlFileName>R5.htm</HtmlFileName><MenuCategory>Statements</MenuCategory></Report>
+<Report><ShortName>Statement of Assets and Liabilities</ShortName><HtmlFileName>R6.htm</HtmlFileName><MenuCategory>Statements</MenuCategory></Report>
 <Report><ShortName>All Reports</ShortName><MenuCategory>Statements</MenuCategory></Report>
 </MyReports></FilingSummary>"""
 
 
-def test_filing_summary_names_the_balance_sheet_page() -> None:
-    assert statement_pages(SUMMARY, BALANCE_SHEET_TITLE) == ["R3.htm"]
+def test_filing_summary_names_the_balance_sheet_pages() -> None:
+    assert statement_pages(SUMMARY, BALANCE_SHEET_TITLE) == ["R3.htm", "R5.htm", "R6.htm"]
 
 
 @pytest.mark.parametrize("archive_status", [200, 404])
 async def test_company_statements_take_debt_from_the_newest_10k(archive_status: int) -> None:
-    tags = {"LongTermDebt": 9.0, "LiabilitiesAndStockholdersEquity": 2_885_888e3, "Assets": 1.0}
+    tags = {"LongTermDebt": 9.0, "Assets": 1.0}
     requested = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -423,6 +535,41 @@ def test_bulk_import_takes_debt_from_the_data_sets(
     assert not caplog.text
     assert printed.value == 1.0  # equity is 79,327 million
     assert tagged.value != printed.value
+
+
+@pytest.mark.parametrize("data_set", ["none", "open", "settled"])
+def test_bulk_import_reads_the_10k_when_the_data_sets_do_not_settle_debt(
+    screening_files: Path, data_set: str
+) -> None:
+    if data_set != "none":
+        amount = 79_327e6 if data_set == "settled" else None
+        write_data_set(
+            screening_files / "2025q1.zip",
+            cik="1045810",
+            form="10-K",
+            period="20250131",
+            filed="20250226",
+            lines=[("Assets", "Total assets", 111_601e6), ("~TermLoan", "Term loan", amount)],
+        )
+    page = PAGE.replace("Dec. 31, 2025", "Jan. 26, 2025").replace("Thousands", "Millions")
+    requested = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requested.append(request.url.path.rsplit("/", 1)[1])
+        return httpx.Response(200, text=SUMMARY if requested[-1].endswith(".xml") else page)
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    sec = SecEdgarProvider(user_agent="FinLens test", rate_limit_rps=1000, client=client)
+    companies = list(iter_companies(screening_files, date(2025, 3, 1), sec))
+    assert sorted(company.ticker for company in companies) == ["NV", "NVB", "NVDA", "XYZ"]
+    nvidia = next(company for company in companies if company.ticker == "NVDA")
+    ratio = nvidia.metric_details["debt_to_equity"].value
+    if data_set == "settled":
+        assert not requested
+        assert ratio == 1.0
+    else:
+        assert requested == ["FilingSummary.xml", "R3.htm"]
+        assert ratio == pytest.approx(467_136 / 79_327, abs=1e-4)
 
 
 def test_data_set_quarters_count_back_from_the_last_completed_one() -> None:

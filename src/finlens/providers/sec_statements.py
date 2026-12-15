@@ -26,9 +26,11 @@ DATA_SET_PATTERN = "[0-9][0-9][0-9][0-9]q[1-4].zip"
 ANNUAL_FORMS = frozenset({"10-K", "10-K/A"})
 
 _SCALES = {"Thousands": 1e3, "Millions": 1e6, "Billions": 1e9}
+_ENTITY_AXIS = "dei_LegalEntityAxis"
 _HEADER_DATE = re.compile(r"([A-Z][a-z]{2})\.? (\d{1,2}), (\d{4})")
 BALANCE_SHEET_TITLE = re.compile(
-    r"balance sheet|financial condition|financial position", re.IGNORECASE
+    r"balance sheet|financial (condition|position)|statements? of condition|assets and liabilities",
+    re.IGNORECASE,
 )
 
 
@@ -38,6 +40,7 @@ class PageRow(NamedTuple):
     label: str
     values: list[float | None]  # one per column, None for an empty cell
     axis: str | None  # the breakdown this row belongs to, None on the statement itself
+    member: str | None = None  # its part of that breakdown
 
 
 class StatementPage(HTMLParser):
@@ -54,6 +57,7 @@ class StatementPage(HTMLParser):
         self._periods: list[int] = []  # the header row above the dates, by table column
         self._position = 0
         self._axis: str | None = None
+        self._member: str | None = None
         self._cell: str | None = None
         self._text: list[str] = []
         self._is_member_row = False
@@ -118,12 +122,19 @@ class StatementPage(HTMLParser):
 
     def _end_row(self) -> None:
         if self._is_member_row:
-            self._axis = self._element.split("=")[0]
+            self._axis, _, self._member = self._element.partition("=")
             return
         prefix, _, name = self._element.partition("_")
         if not name.endswith("Abstract"):
             self.rows.append(
-                PageRow(name, prefix != "us-gaap", self._label, self._values, self._axis)
+                PageRow(
+                    name,
+                    prefix != "us-gaap",
+                    self._label,
+                    self._values,
+                    self._axis,
+                    self._member,
+                )
             )
 
 
@@ -141,18 +152,20 @@ def page_balance_sheet(page: StatementPage, period_end: date) -> BalanceSheet | 
     tags = [line.tag for line in lines]
     if TOTAL_ASSETS_TAG not in tags:
         return None
-    # A line printed only in parts, such as by type of lender, is the sum of one breakdown
-    parts: dict[str, list[PageRow]] = {}
+    # A line printed only in parts, such as by type of lender, is the sum of one breakdown.
+    # By legal entity it belongs to a subsidiary that files with its parent.
+    parts: dict[str, dict[tuple[str, str | None], PageRow]] = {}
     for row in rows:
-        if row.axis is not None and row.tag not in tags:
-            parts.setdefault(row.tag, []).append(row)
+        if row.axis not in (None, _ENTITY_AXIS) and row.tag not in tags:
+            # A page can print one part twice, under two labels
+            parts.setdefault(row.tag, {}).setdefault((row.axis, row.member), row)
     split = [
         StatementLine(
             tag,
-            members[0].custom,
-            members[0].label,
-            sum(row.values[column] or 0.0 for row in members)
-            if len({row.axis for row in members}) == 1
+            next(iter(members.values())).custom,
+            next(iter(members.values())).label,
+            sum(row.values[column] or 0.0 for row in members.values())
+            if len({axis for axis, _ in members}) == 1
             else None,
         )
         for tag, members in parts.items()

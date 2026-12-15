@@ -100,7 +100,6 @@ class QuarterlyFinancialStatement(BaseModel):
     capex: float | None = None
     free_cash_flow: float | None = None
     cash_and_equivalents: float | None = None
-    total_debt: float | None = None
     shareholders_equity: float | None = None
     eps_diluted: float | None = None
     depreciation_and_amortization: float | None = None

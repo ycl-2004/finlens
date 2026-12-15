@@ -190,10 +190,10 @@ class CompanyQuery(CompanyFilters):
         return self
 
 
-def _cutoff(as_of: date) -> date:
-    """18 calendar months before the snapshot, clipping month ends."""
+def is_current(period_end: date, as_of: date) -> bool:
+    """Within 18 calendar months before the snapshot, clipping month ends."""
     year, month = divmod(as_of.year * 12 + as_of.month - 1 - 18, 12)
-    return date(year, month + 1, min(as_of.day, monthrange(year, month + 1)[1]))
+    return period_end >= date(year, month + 1, min(as_of.day, monthrange(year, month + 1)[1]))
 
 
 def screen_company(
@@ -207,7 +207,7 @@ def screen_company(
 ) -> CompanyDetail:
     """Compute the same ratios as analysis, excluding expired financials from screening."""
     latest = annuals[-1] if annuals else None
-    current = latest is not None and latest.period_end >= _cutoff(market.as_of_date)
+    current = latest is not None and is_current(latest.period_end, market.as_of_date)
     ttm = (
         compute_ttm_and_quarterly_metrics(quarters, latest_annual_end=latest.period_end)
         if latest and current and quarters

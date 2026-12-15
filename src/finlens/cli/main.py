@@ -64,9 +64,11 @@ def refresh_companies(
 
     settings = get_settings()
     repository = CompanyRepository(DatabaseManager(settings.database_url))
-    result = refresh_catalog(
-        repository, settings.sec_user_agent, source_dir=source_dir, progress=console.print
+    sec = SecEdgarProvider(
+        user_agent=settings.sec_user_agent,
+        rate_limit_rps=settings.sec_rate_limit_rps,
     )
+    result = refresh_catalog(repository, sec, source_dir=source_dir, progress=console.print)
     if result == "busy":
         console.print("Another company refresh is already running.")
         raise typer.Exit(code=1)

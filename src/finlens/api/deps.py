@@ -41,6 +41,12 @@ from finlens.storage.run_repo import AnalysisRunRepository, summarize_run
 logger = logging.getLogger(__name__)
 
 
+def _sec_provider(settings: Settings) -> SecEdgarProvider:
+    return SecEdgarProvider(
+        user_agent=settings.sec_user_agent, rate_limit_rps=settings.sec_rate_limit_rps
+    )
+
+
 @dataclass
 class AppRuntime:
     """Shared runtime container: orchestrator, telemetry repo, and the run archive.
@@ -58,6 +64,7 @@ class AppRuntime:
     company_repo: CompanyRepository | None = None
     catalog: CatalogUpdater | None = None
     prepare_refresh: Callable[[list[str]], Awaitable[None]] | None = None
+    sec: SecEdgarProvider | None = None  # shared, so that imports and analyses keep one rate limit
     jobs: ReportJobs = field(default_factory=ReportJobs)
     max_runs: int = 50
     runs: OrderedDict[str, dict[str, Any]] = field(default_factory=OrderedDict)
@@ -88,10 +95,9 @@ class AppRuntime:
 
     def __post_init__(self) -> None:
         if self.company_repo is not None and self.catalog is None:
+            sec = self.sec or _sec_provider(self.settings)
             self.catalog = CatalogUpdater(
-                self.company_repo,
-                self.settings.sec_user_agent,
-                self.settings.market_refresh_hour_utc,
+                self.company_repo, sec, self.settings.market_refresh_hour_utc
             )
 
     def _remember(self, payload: dict[str, Any]) -> None:
@@ -257,10 +263,7 @@ def build_runtime(
             company_repo=CompanyRepository(db),
         )
 
-    sec = SecEdgarProvider(
-        user_agent=cfg.sec_user_agent,
-        rate_limit_rps=cfg.sec_rate_limit_rps,
-    )
+    sec = _sec_provider(cfg)
     filings = SecFilingTextProvider(
         user_agent=cfg.sec_user_agent,
         rate_limit_rps=cfg.sec_rate_limit_rps,
@@ -286,6 +289,7 @@ def build_runtime(
         settings=cfg,
         orchestrator=orch,
         prepare_refresh=prepare_refresh,
+        sec=sec,
         llm_client=client,
         llmops_repo=llmops_repo,
         run_repo=run_repo,

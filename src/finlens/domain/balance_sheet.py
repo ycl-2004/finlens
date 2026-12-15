@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import math
 import re
 from collections.abc import Sequence
 from datetime import date
 from typing import NamedTuple
 
 TOTAL_ASSETS_TAG = "Assets"
+TOTAL_LIABILITIES_TAG = "Liabilities"
 SHEET_TOTAL_TAG = "LiabilitiesAndStockholdersEquity"
 
 
@@ -39,20 +39,34 @@ _NOT_DEBT_TAG = re.compile(
     r"|IssuanceCost|Unamortized(Discount|Premium)",
     re.IGNORECASE,
 )
+# Standard tags of assets rule a line out, whatever its label says
+_ASSET_TAG = re.compile(r"Receivable|AvailableForSale", re.IGNORECASE)
 _DEBT_LABEL = re.compile(
     r"\b(debt|indebtedness|borrowings?|commercial paper|notes?|loans?|debentures?|mortgages"
-    r"|mortgage (notes?|loans?|debt|payable)|credit facilit\w+|credit agreement"
+    r"|mortgage (notes?|loans?|debt|payable)|credit agreement"
+    r"|(credit|advance|warehouse|participation|financing|factoring|production|repurchase)"
+    r" facilit(y|ies)"
     r"|lines? of credit|credit lines?|revolv\w+|floor ?plan|federal home loan|fhlb"
-    r"|bank overdrafts?|bonds payable|securitization)\b",
+    r"|bank overdrafts?|bonds?|securitization|(secured|securitized) financings?"
+    r"|financing agreements|(receivables?|premium) financing|(full|non-?) ?recourse)\b",
     re.IGNORECASE,
 )
 _NOT_DEBT_LABEL = re.compile(
     r"^(accrued )?interest\b(?!.bearing)|interest payable"
-    r"|\b(receivables?|deposits?|derivatives?|warrants?|deferred|allowance|unfunded"
-    r"|commitments?|reserves?|repurchase|federal funds|lease liabilit\w+|operating leases?"
-    r"|accounts payable|tax(es)?|premiums?|escrow|servicing|contingent|customers?|collateral"
-    r"|securities|equity|option|embedded|conversion feature|preferred|common|shares?|trading"
-    r"|issuance costs?|brokers|guarantees?|participations?)\b",
+    # Next to a credit or warehouse line, repurchase agreements are one more way to borrow
+    r"|^(?!.*\b(credit|warehouse)\b).*\brepurchase\b"
+    r"|\b(receivables?(?! financing)|deposits?|derivatives?|warrants?|deferred|allowance"
+    r"|unfunded|commitments?|(?<!federal )reserves?|federal funds(?!.*borrowings)|lease liabilit\w+"
+    r"|operating leases?|accounts payable\w*|tax(es)?|premiums?(?! financing)|escrow"
+    r"|contingent|customers?|collateral|securities|equity|option|embedded|(?<!and )conversion feature"
+    r"|preferred|common|shares?|trading|issuance costs?|brokers|guarantees?|participations"
+    r"|performance bonds?|fees|other than|payables to|loans? to)\b",
+    re.IGNORECASE,
+)
+# Printed below gross debt to arrive at the net figure, with or without a minus sign
+_DEBT_COST_TAG = re.compile(
+    r"^(Deferred(Debt|Finance|Financing)Cost|Debt(Issuance|InstrumentUnamortizedDiscount)"
+    r"|Unamortized(Debt|Discount))",
     re.IGNORECASE,
 )
 # "[Note 6]", "(see Notes 2 and 7)", "(1)", "- Note L"
@@ -60,7 +74,7 @@ _FOOTNOTE = re.compile(
     r"[\[(]\s*((see )?notes?\b[^\])]*|\d+)[\])]|\b(see )?notes? (\d+|[A-Z])\b", re.IGNORECASE
 )
 # What a net figure leaves out says nothing about the line itself
-_QUALIFIER = re.compile(r"[,(\s]\s*(net of|less|including|excluding)\b.*", re.IGNORECASE)
+_QUALIFIER = re.compile(r"[,(\s]\s*(net of|less|including|includes|excluding)\b.*", re.IGNORECASE)
 
 
 def plain_label(label: str) -> str:
@@ -71,6 +85,8 @@ def plain_label(label: str) -> str:
 def _is_debt(line: StatementLine) -> bool:
     """A line counts by its tag or, whatever it was tagged as, by a label that says debt."""
     label = _QUALIFIER.sub("", plain_label(line.label))
+    if not line.custom and _ASSET_TAG.search(line.tag):
+        return False
     by_tag = bool(_DEBT_TAG.search(line.tag)) and not _NOT_DEBT_TAG.search(line.tag)
     by_label = bool(_DEBT_LABEL.search(label))
     if by_tag and not line.custom:
@@ -78,11 +94,33 @@ def _is_debt(line: StatementLine) -> bool:
     return (by_tag or by_label) and not _NOT_DEBT_LABEL.search(label)
 
 
+def _subtotal_parts(
+    total: StatementLine, printed: Sequence[tuple[StatementLine, bool]], unit: float
+) -> Sequence[tuple[StatementLine, bool]]:
+    """The lines just above, each with its debt flag, that this debt line adds up. Often none."""
+    amount = total.value or 0.0
+    is_total = total.label.lower().startswith("total")
+    # Unrelated lines can stand between the parts, and a total can include lines not seen as debt
+    debt_only = [(line, debt) for line, debt in printed if debt or (line.value or 0.0) < 0]
+    for lines in (debt_only, printed):
+        for count in range(1 if is_total else 2, len(lines) + 1):
+            parts = lines[-count:]
+            is_net = any((line.value or 0.0) < 0 for line, _ in parts)
+            if not (is_total or is_net or all(debt for _, debt in parts)):
+                continue
+            # Every amount is rounded to the unit of the sheet. Without the word "total" or a
+            # deduction, only an exact sum is more than a coincidence.
+            rounding = unit * (count + 1) / 2 if is_total or is_net else 0.0
+            if abs(amount - sum(line.value or 0.0 for line, _ in parts)) <= rounding:
+                return parts
+    return []
+
+
 def debt_lines(sheet: Sequence[StatementLine]) -> list[StatementLine] | None:
     """The lines that add up to total debt, with their signed amounts. Empty without debt.
 
-    None when the sheet cannot settle it: no total-assets line to start from, or a debt line
-    whose amount is unknown.
+    None when the sheet cannot settle it: no total-assets line to start from, a debt line whose
+    amount is unknown, or more debt than liabilities.
     """
     tags = [line.tag for line in sheet]
     if TOTAL_ASSETS_TAG not in tags:
@@ -90,29 +128,33 @@ def debt_lines(sheet: Sequence[StatementLine]) -> list[StatementLine] | None:
     start = tags.index(TOTAL_ASSETS_TAG) + 1
     end = tags.index(SHEET_TOTAL_TAG) if SHEET_TOTAL_TAG in tags else len(tags)
 
-    printed: list[tuple[StatementLine, float, bool]] = []  # line, signed amount, counted as debt
+    amounts = [line.value for line in sheet if line.value and "PerShare" not in line.tag]
+    unit = next((u for u in (1e6, 1e5, 1e3) if all(value % u == 0 for value in amounts)), 1.0)
+
+    printed: list[tuple[StatementLine, bool]] = []  # with signed amounts, and whether it is debt
     for line in sheet[start:end]:
         is_debt = _is_debt(line)
         if line.value is None:
             if is_debt:
                 return None
             continue
-        is_deduction = line.label.lower().startswith("less") and line.value > 0
-        amount = -line.value if is_deduction else line.value
-        if not amount:
+        if not line.value:
             continue
+        is_deduction = line.label.lower().startswith("less") or _DEBT_COST_TAG.search(line.tag)
+        if is_deduction and any(debt and (x.value or 0.0) > line.value > 0 for x, debt in printed):
+            line = line._replace(value=-line.value)
+        if is_debt and any(debt and x[::3] == line[::3] for x, debt in printed):
+            is_debt = False  # the same tag and amount: printed twice
         if is_debt:
-            for count in range(2, len(printed) + 1):
-                parts = printed[-count:]
-                if not math.isclose(amount, sum(part[1] for part in parts), rel_tol=0.0015):
-                    continue
-                is_net = any(part[1] < 0 for part in parts)
-                if all(part[2] for part in parts):
-                    is_debt = False  # a subtotal of debt lines already counted
-                elif is_net or line.label.lower().startswith("total"):
-                    printed[-count:] = [(part[0], part[1], False) for part in parts]
-                else:
-                    continue
-                break
-        printed.append((line, amount, is_debt))
-    return [line._replace(value=amount) for line, amount, counted in printed if counted]
+            parts = _subtotal_parts(line, printed, unit)
+            if parts and all(debt for _, debt in parts):
+                is_debt = False  # its parts are counted already
+            else:
+                printed = [(x, debt and (x, debt) not in parts) for x, debt in printed]
+        printed.append((line, is_debt))
+
+    debt = [line for line, is_debt in printed if is_debt]
+    liabilities = next((line.value for line in sheet if line.tag == TOTAL_LIABILITIES_TAG), None)
+    if debt and liabilities and sum(line.value or 0.0 for line in debt) > liabilities * 1.01:
+        return None
+    return debt

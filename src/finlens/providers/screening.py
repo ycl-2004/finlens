@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import asyncio
 import hashlib
 import json
 import logging
@@ -11,20 +12,29 @@ from collections.abc import Iterator
 from datetime import UTC, date, datetime
 from functools import cache
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 from zipfile import ZipFile
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat
 
-from finlens.domain.schemas import CompanyIdentity, MarketSnapshot
-from finlens.domain.screener import CatalogState, CompanyDetail, screen_company
+from finlens.domain.schemas import (
+    AnnualFinancialStatement,
+    CompanyIdentity,
+    MarketSnapshot,
+    QuarterlyFinancialStatement,
+)
+from finlens.domain.screener import CatalogState, CompanyDetail, is_current, screen_company
 from finlens.domain.tickers import canonical_ticker
 from finlens.providers.sec_edgar import (
     SEC_TICKERS_URL,
+    SecEdgarProvider,
+    TaggedDebt,
     parse_companyfacts_to_annual_statements,
     parse_companyfacts_to_quarterly_statements,
     parse_ticker_map,
+    settles_debt,
+    tagged_debt,
     with_printed_debt,
 )
 from finlens.providers.sec_statements import (
@@ -175,8 +185,46 @@ def _no_annual_reason(payload: dict[str, Any]) -> str:
     return "us_gaap_no_10k_annual"
 
 
-def iter_companies(directory: Path, as_of: date) -> Iterator[CompanyDetail]:
-    """Use the first SEC symbol per CIK for the quote, never sum share classes."""
+class _Issuer(NamedTuple):
+    listings: list[CompanyIdentity]
+    annuals: list[AnnualFinancialStatement]
+    quarters: list[QuarterlyFinancialStatement]
+    market: MarketSnapshot
+    no_annual_reason: str
+
+    def screened(self) -> CompanyDetail:
+        return screen_company(
+            identity=self.listings[0],
+            tickers=[listing.ticker for listing in self.listings],
+            annuals=self.annuals[-5:],
+            quarters=self.quarters,
+            market=self.market,
+            no_annual_reason=self.no_annual_reason,
+        )
+
+
+async def _read_filings(
+    sec: SecEdgarProvider, unsettled: list[tuple[_Issuer, TaggedDebt]]
+) -> list[AnnualFinancialStatement]:
+    # A few at a time, so that an analysis running meanwhile does not queue behind them all
+    few = asyncio.Semaphore(8)
+
+    async def settle(issuer: _Issuer, tags: TaggedDebt) -> AnnualFinancialStatement:
+        async with few:
+            return await sec.settle_debt(issuer.annuals[-1], tags)
+
+    return await asyncio.gather(*(settle(issuer, tags) for issuer, tags in unsettled))
+
+
+def iter_companies(
+    directory: Path, as_of: date, sec: SecEdgarProvider | None = None
+) -> Iterator[CompanyDetail]:
+    """Use the first SEC symbol per CIK for the quote, never sum share classes.
+
+    The data sets cannot settle the debt of every company: they lack the newest filings and the
+    total of a line split by type of debt. With `sec` these companies come last, their balance
+    sheets read from the filings themselves.
+    """
     raw = json.loads((directory / "company_tickers.json").read_bytes())
     identities = parse_ticker_map(raw)
     if not identities or len(identities) != len(raw):
@@ -189,18 +237,16 @@ def iter_companies(directory: Path, as_of: date) -> Iterator[CompanyDetail]:
     if not data_sets:
         logger.warning("No SEC statement data sets: total debt comes from standard tags alone.")
     sheets = read_balance_sheets(data_sets)
+    unsettled: list[tuple[_Issuer, TaggedDebt]] = []
     with ZipFile(directory / "companyfacts.zip") as archive:
         files = set(archive.namelist())
         for cik, listings in issuers.items():
-            primary = listings[0]
-            ticker = primary.ticker
+            ticker = listings[0].ticker
             filename = f"CIK{cik}.json"
             payload = json.loads(archive.read(filename)) if filename in files else {}
             annuals = parse_companyfacts_to_annual_statements(
                 ticker=ticker, cik=cik, payload=payload, years=10
             )
-            if annuals and cik in sheets:
-                annuals[-1] = with_printed_debt(annuals[-1], sheets[cik], payload)
             quarters = (
                 parse_companyfacts_to_quarterly_statements(
                     ticker=ticker, cik=cik, payload=payload, annual_statements=annuals
@@ -208,11 +254,29 @@ def iter_companies(directory: Path, as_of: date) -> Iterator[CompanyDetail]:
                 if annuals
                 else []
             )
-            yield screen_company(
-                identity=primary,
-                tickers=[listing.ticker for listing in listings],
-                annuals=annuals[-5:],
-                quarters=quarters,
-                market=markets.get(ticker) or MarketSnapshot(ticker=ticker, as_of_date=as_of),
-                no_annual_reason=_no_annual_reason(payload) if not annuals else "",
+            issuer = _Issuer(
+                listings,
+                annuals,
+                quarters,
+                markets.get(ticker) or MarketSnapshot(ticker=ticker, as_of_date=as_of),
+                "" if annuals else _no_annual_reason(payload),
             )
+            if annuals:
+                newest, sheet = annuals[-1], sheets.get(cik)
+                tags = tagged_debt(payload, newest.period_end)
+                if sheet is not None:
+                    annuals[-1] = with_printed_debt(newest, sheet, tags)
+                if (
+                    sec is not None
+                    and is_current(newest.period_end, as_of)
+                    and not settles_debt(sheet, newest)
+                ):
+                    unsettled.append((issuer, tags))
+                    continue
+            yield issuer.screened()
+    if sec is not None and unsettled:
+        logger.info("Reading the 10-K balance sheets of %d companies.", len(unsettled))
+        statements = asyncio.run(_read_filings(sec, unsettled))
+        for (issuer, _), statement in zip(unsettled, statements, strict=True):
+            issuer.annuals[-1] = statement
+            yield issuer.screened()

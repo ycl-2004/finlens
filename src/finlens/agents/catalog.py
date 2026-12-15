@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict
 
 from finlens.domain.screener import CatalogState
 from finlens.providers.screening import download_sources, iter_companies, rules_hash
+from finlens.providers.sec_edgar import SecEdgarProvider
 from finlens.storage.company_repo import CompanyRepository
 
 logger = logging.getLogger(__name__)
@@ -39,7 +40,7 @@ def due_for_refresh(state: CatalogState, due: datetime) -> bool:
 
 def refresh_catalog(
     repo: CompanyRepository,
-    user_agent: str,
+    sec: SecEdgarProvider,
     *,
     source_dir: Path | None = None,
     due: datetime | None = None,
@@ -59,17 +60,18 @@ def refresh_catalog(
             return "current"
         with TemporaryDirectory(prefix="finlens-screen-") as scratch:
             fingerprint = modified = None
+            is_offline = source_dir is not None
             if source_dir is None:
                 source_dir = Path(scratch)
                 stage("downloading")
-                result = download_sources(source_dir, user_agent, previous)
+                result = download_sources(source_dir, sec.user_agent, previous)
                 if result is None:
                     repo.mark_unchanged()
                     return "unchanged"
                 fingerprint, modified = result
             as_of = datetime.fromtimestamp((source_dir / "nasdaq.json").stat().st_mtime, UTC).date()
             stage("computing")
-            companies = list(iter_companies(source_dir, as_of))
+            companies = list(iter_companies(source_dir, as_of, None if is_offline else sec))
             stage("publishing")
             repo.replace(companies, directory_hash=fingerprint, facts_modified=modified)
             return "published"
@@ -88,9 +90,9 @@ class RefreshStatus(BaseModel):
 class CatalogUpdater:
     """All pulls run off the event loop. The API and scheduler share a single active task."""
 
-    def __init__(self, repo: CompanyRepository, user_agent: str, hour: int) -> None:
+    def __init__(self, repo: CompanyRepository, sec: SecEdgarProvider, hour: int) -> None:
         self.repo = repo
-        self._agent = user_agent
+        self._sec = sec
         self.hour = hour
         self.status = RefreshStatus()
         self.task: asyncio.Task[None] | None = None
@@ -118,7 +120,7 @@ class CatalogUpdater:
 
         try:
             status.stage = await asyncio.to_thread(
-                refresh_catalog, self.repo, self._agent, due=due, progress=progress
+                refresh_catalog, self.repo, self._sec, due=due, progress=progress
             )
             if status.stage == "published" and self.on_publish:
                 await self.on_publish()

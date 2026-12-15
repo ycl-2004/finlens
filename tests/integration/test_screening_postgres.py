@@ -178,13 +178,23 @@ async def test_schedule_single_flight_and_failure_retains_snapshot(
             headers={"Last-Modified": "Sat, 12 Dec 2026 05:52:13 GMT"},
         )
 
+    filings: list[str] = []
+
+    async def no_filing(
+        _transport: httpx.AsyncHTTPTransport, request: httpx.Request
+    ) -> httpx.Response:
+        filings.append(str(request.url))
+        return httpx.Response(404)
+
     monkeypatch.setattr(httpx.HTTPTransport, "handle_request", source)
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", no_filing)
     runtime = build_runtime(settings=Settings(DATABASE_URL=pg_test_database_url))
     updater = runtime.catalog
     assert updater and runtime.company_repo
-    repo = runtime.company_repo
+    repo, sec = runtime.company_repo, runtime.sec
+    assert sec
     with repo.refresh_lock() as locked:
-        assert locked and refresh_catalog(repo, "example") == "busy"
+        assert locked and refresh_catalog(repo, sec) == "busy"
     assert not downloads
     # Keep fixture fiscal years current even when the suite runs years later.
     with ZipFile(files[SEC_BULK_URL]) as archive:
@@ -209,10 +219,9 @@ async def test_schedule_single_flight_and_failure_retains_snapshot(
         assert updater.status.trigger == "scheduled" and updater.status.stage == "published"
         assert len(downloads) == 3 + DATA_SETS
         assert repo.state().companies == 4
-        assert (
-            refresh_catalog(repo, "example", due=datetime.now(UTC) - timedelta(hours=1))
-            == "current"
-        )
+        # The data sets of this test are empty, so the import turns to the 10-K itself
+        assert [url.rsplit("/", 1)[1] for url in filings] == ["FilingSummary.xml"]
+        assert refresh_catalog(repo, sec, due=datetime.now(UTC) - timedelta(hours=1)) == "current"
         assert len(downloads) == 3 + DATA_SETS
         manual = updater.start()
         assert updater.start() is manual
@@ -222,8 +231,10 @@ async def test_schedule_single_flight_and_failure_retains_snapshot(
             for module in (catalog, screening):
                 changed_rules.setattr(module, "rules_hash", lambda: "changed")
             due = datetime.now(UTC) - timedelta(hours=1)
-            assert refresh_catalog(repo, "example", due=due) == "published"
-            assert refresh_catalog(repo, "example", due=due) == "current"
+            # An import runs off the event loop, as in the updater
+            published = await asyncio.to_thread(refresh_catalog, repo, sec, due=due)
+            assert published == "published"
+            assert refresh_catalog(repo, sec, due=due) == "current"
         fail = True
         failed = updater.start()
         await updater.task
