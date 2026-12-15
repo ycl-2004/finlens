@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import math
 import re
 import time
 from datetime import date
 from typing import Any, Literal
+from xml.etree import ElementTree
 
 import httpx
 
+from finlens.domain.balance_sheet import SHEET_TOTAL_TAG, BalanceSheet, debt_lines
 from finlens.domain.ratios import MAX_QUARTER_DAYS, MIN_QUARTER_DAYS
 from finlens.domain.schemas import (
     AnnualFinancialStatement,
@@ -18,6 +21,16 @@ from finlens.domain.schemas import (
     QuarterlyFinancialStatement,
 )
 from finlens.domain.tickers import canonical_ticker
+from finlens.providers.sec_statements import (
+    ANNUAL_FORMS,
+    BALANCE_SHEET_TITLE,
+    SEC_ARCHIVE_URL,
+    StatementPage,
+    page_balance_sheet,
+    statement_pages,
+)
+
+logger = logging.getLogger(__name__)
 
 SEC_TICKERS_URL = "https://www.sec.gov/files/company_tickers.json"
 SEC_COMPANYFACTS_URL = "https://data.sec.gov/api/xbrl/companyfacts/CIK{cik}.json"
@@ -156,7 +169,7 @@ def _parse_iso_date(raw: Any) -> date | None:
 
 def _is_full_year_fact(item: dict[str, Any], *, is_flow: bool) -> bool:
     form = str(item.get("form", ""))
-    if form not in _ANNUAL_FORMS:
+    if form not in ANNUAL_FORMS:
         return False
 
     end_dt = _parse_iso_date(item.get("end"))
@@ -196,10 +209,10 @@ def _fiscal_year_from_fact(item: dict[str, Any]) -> int | None:
     return None
 
 
-_ANNUAL_FORMS = frozenset({"10-K", "10-K/A"})
-_PERIODIC_FORMS = _ANNUAL_FORMS | {"10-Q", "10-Q/A"}
+_PERIODIC_FORMS = ANNUAL_FORMS | {"10-Q", "10-Q/A"}
 
-# Total debt is added up from the lines of one balance sheet. Each group lists alternatives.
+# Total debt from standard tags alone, for dates without a printed balance sheet at hand. It is
+# added up from the tags of one filing. Each group lists alternatives.
 _LEASE_DEBT_TAG = "LongTermDebtAndCapitalLeaseObligations"
 _NONCURRENT_DEBT_TAGS = ("LongTermDebtNoncurrent", _LEASE_DEBT_TAG)
 # Long-term debt including the part due within a year
@@ -280,10 +293,10 @@ def _total_debt(filed: dict[str, float]) -> tuple[float, str] | None:
     return (filed[combined_tag], combined_tag) if combined_tag else None
 
 
-def _total_debt_by_date(
+def _filed_debt_tags(
     us_gaap: dict[str, Any], forms: frozenset[str]
-) -> dict[date, tuple[float, str]]:
-    """Total debt per balance sheet date, every part of it from the newest filing that has one."""
+) -> dict[date, list[dict[str, float]]]:
+    """Debt tags per balance sheet date, one dict per filing, newest filing first."""
     filings: dict[date, dict[tuple[date, str], dict[str, float]]] = {}
     for tag in _DEBT_TAGS:
         for item in us_gaap.get(tag, {}).get("units", {}).get("USD", []):
@@ -299,13 +312,80 @@ def _total_debt_by_date(
                     (filed_on, str(item.get("accn", ""))), {}
                 )
                 filing[tag] = float(val)
-    totals: dict[date, tuple[float, str]] = {}
-    for end, by_filing in filings.items():
-        for key in sorted(by_filing, reverse=True):
-            if (total := _total_debt(by_filing[key])) is not None:
-                totals[end] = total
-                break
-    return totals
+    return {
+        end: [by_filing[key] for key in sorted(by_filing, reverse=True)]
+        for end, by_filing in filings.items()
+    }
+
+
+def _total_debt_by_date(
+    us_gaap: dict[str, Any], forms: frozenset[str]
+) -> dict[date, tuple[float, str]]:
+    """Total debt per balance sheet date, every part of it from the newest filing that has one."""
+    totals = {
+        end: next(filter(None, map(_total_debt, filings)), None)
+        for end, filings in _filed_debt_tags(us_gaap, forms).items()
+    }
+    return {end: total for end, total in totals.items() if total is not None}
+
+
+def with_printed_debt(
+    statement: AnnualFinancialStatement, sheet: BalanceSheet, payload: dict[str, Any]
+) -> AnnualFinancialStatement:
+    """The statement with total debt read from the printed balance sheet, where that settles it.
+
+    The sheet also shows debt under a company's own tags and that there is no debt at all. The
+    tags know more only where the sheet folds debt into another line. When an amount on the sheet
+    is unknown the tagged figure stands, unless the known debt lines already exceed it.
+    """
+    # SEC's data sets round the date to the nearest month end
+    if abs((sheet.period_end - statement.period_end).days) > 15:
+        return statement
+    tagged, lines = statement.total_debt, debt_lines(sheet.lines)
+    if lines is None:
+        known = debt_lines([line._replace(value=line.value or 0.0) for line in sheet.lines])
+        if tagged is None or sum(line.value or 0.0 for line in known or []) <= tagged * 1.01:
+            return statement
+        source_tags = {k: v for k, v in statement.source_tags.items() if k != "total_debt"}
+        return statement.model_copy(update={"total_debt": None, "source_tags": source_tags})
+    us_gaap = payload.get("facts", {}).get("us-gaap", {})
+    filings = _filed_debt_tags(us_gaap, ANNUAL_FORMS).get(statement.period_end, [])
+    printed = sum(line.value or 0.0 for line in lines)
+    if not lines:
+        if tagged is not None or any(value > 0 for filed in filings for value in filed.values()):
+            return statement
+        source = "BalanceSheetWithoutDebt"
+    else:
+        only_noncurrent = any(
+            math.isclose(printed, filed[tag], rel_tol=0.002)
+            for filed in filings
+            for tag in _NONCURRENT_DEBT_TAGS
+            if tag in filed
+        )
+        # The part due within a year can be inside, say, accrued liabilities
+        hidden = (tagged or 0.0) - printed
+        if only_noncurrent and 0 < hidden <= (statement.current_liabilities or 0.0):
+            return statement
+        source = "+".join(line.tag for line in lines)
+    return statement.model_copy(
+        update={
+            "total_debt": printed,
+            "source_tags": {**statement.source_tags, "total_debt": source},
+        }
+    )
+
+
+def _annual_accession(payload: dict[str, Any], period_end: date) -> str | None:
+    """The newest 10-K that reports the balance sheet total of this date."""
+    facts = payload.get("facts", {}).get("us-gaap", {}).get(SHEET_TOTAL_TAG, {})
+    filings = [
+        (str(item.get("filed")), str(item["accn"]))
+        for item in facts.get("units", {}).get("USD", [])
+        if item.get("form") in ANNUAL_FORMS
+        and item.get("end") == period_end.isoformat()
+        and item.get("accn")
+    ]
+    return max(filings)[1] if filings else None
 
 
 def _full_year_values(us_gaap: dict[str, Any], tag: str) -> dict[date, float]:
@@ -491,7 +571,7 @@ def parse_companyfacts_to_annual_statements(
                 if existing is None or (existing[3] == tag and filed_dt > existing[0]):
                     year_bucket[field_name] = (filed_dt, end_dt, float(val), tag)
 
-    debt_by_date = _total_debt_by_date(us_gaap, _ANNUAL_FORMS)
+    debt_by_date = _total_debt_by_date(us_gaap, ANNUAL_FORMS)
     statements: list[AnnualFinancialStatement] = []
     for fy in sorted(by_year.keys()):
         bucket = by_year[fy]
@@ -899,24 +979,20 @@ class SecEdgarProvider:
                 await asyncio.sleep(wait)
             self._last_request_ts = time.monotonic()
 
-    async def _get_json(self, url: str) -> dict[str, Any]:
+    async def _get(self, url: str) -> httpx.Response:
         await self.throttle()
-        headers = {
-            "User-Agent": self._user_agent,
-            "Accept": "application/json",
-            "Accept-Encoding": "gzip, deflate",
-        }
+        headers = {"User-Agent": self._user_agent, "Accept-Encoding": "gzip, deflate"}
         if self._external_client is not None:
             resp = await self._external_client.get(url, headers=headers, timeout=self._timeout)
-            resp.raise_for_status()
-            data: dict[str, Any] = resp.json()
-            return data
+        else:
+            async with httpx.AsyncClient(timeout=self._timeout, follow_redirects=True) as client:
+                resp = await client.get(url, headers=headers)
+        resp.raise_for_status()
+        return resp
 
-        async with httpx.AsyncClient(timeout=self._timeout, follow_redirects=True) as client:
-            resp = await client.get(url, headers=headers)
-            resp.raise_for_status()
-            data = resp.json()
-            return data
+    async def _get_json(self, url: str) -> dict[str, Any]:
+        data: dict[str, Any] = (await self._get(url)).json()
+        return data
 
     async def invalidate_directory(self) -> None:
         """Let the next lookup pick up new listings after a catalog refresh."""
@@ -951,6 +1027,37 @@ class SecEdgarProvider:
         padded = cik.zfill(10)
         return await self._get_json(SEC_COMPANYFACTS_URL.format(cik=padded))
 
+    async def fetch_filing_file(self, cik: str, accession: str, name: str) -> str:
+        folder = accession.replace("-", "")
+        url = SEC_ARCHIVE_URL.format(cik=int(cik), accession=folder, name=name)
+        return (await self._get(url)).text
+
+    async def fetch_balance_sheet(
+        self, cik: str, accession: str, period_end: date
+    ) -> BalanceSheet | None:
+        """The balance sheet printed in one filing, None when no page of it shows that date."""
+        summary = await self.fetch_filing_file(cik, accession, "FilingSummary.xml")
+        for name in statement_pages(summary, BALANCE_SHEET_TITLE):
+            page = StatementPage(await self.fetch_filing_file(cik, accession, name))
+            sheet = page_balance_sheet(page, period_end)
+            if sheet is not None:
+                return sheet
+        return None
+
+    async def _settle_debt(
+        self, statement: AnnualFinancialStatement, payload: dict[str, Any]
+    ) -> AnnualFinancialStatement:
+        accession = _annual_accession(payload, statement.period_end)
+        if accession is None:
+            return statement
+        try:
+            sheet = await self.fetch_balance_sheet(statement.cik, accession, statement.period_end)
+        except (httpx.HTTPError, ElementTree.ParseError) as exc:
+            # The tagged figure stands, and its source tags show where it comes from
+            logger.warning("No printed balance sheet for %s: %s", statement.ticker, exc)
+            return statement
+        return with_printed_debt(statement, sheet, payload) if sheet else statement
+
     async def fetch_all_statements(
         self, ticker: str, *, years: int = 5, quarters: int = 8
     ) -> tuple[
@@ -967,6 +1074,8 @@ class SecEdgarProvider:
             payload=raw,
             years=max(years, 10),
         )
+        if annual_all:
+            annual_all[-1] = await self._settle_debt(annual_all[-1], raw)
         q_statements = parse_companyfacts_to_quarterly_statements(
             ticker=identity.ticker,
             cik=identity.cik,

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import date
 from pathlib import Path
+from zipfile import ZipFile
 
 import psycopg
 import pytest
@@ -141,11 +142,22 @@ async def test_schedule_single_flight_and_failure_retains_snapshot(
 
     import httpx
 
+    from finlens.agents import catalog
     from finlens.agents.catalog import refresh_catalog
-    from finlens.providers.screening import NASDAQ_URL, SEC_BULK_URL
+    from finlens.providers import screening
+    from finlens.providers.screening import DATA_SETS, NASDAQ_URL, SEC_BULK_URL
     from finlens.providers.sec_edgar import SEC_TICKERS_URL
+    from finlens.providers.sec_statements import SEC_DATA_SET_URL, data_set_quarters
 
-    files = {
+    data_set = screening_files / "data_set.zip"
+    with ZipFile(data_set, "w") as archive:
+        for table in ("sub.txt", "pre.txt", "num.txt"):
+            archive.writestr(table, "adsh\n")
+    data_sets = [
+        SEC_DATA_SET_URL.format(year=year, quarter=quarter)
+        for year, quarter in data_set_quarters(datetime.now(UTC).date(), DATA_SETS)
+    ]
+    files = dict.fromkeys(data_sets, data_set) | {
         SEC_TICKERS_URL: screening_files / "company_tickers.json",
         NASDAQ_URL: screening_files / "nasdaq.json",
         SEC_BULK_URL: screening_files / "companyfacts.zip",
@@ -175,8 +187,6 @@ async def test_schedule_single_flight_and_failure_retains_snapshot(
         assert locked and refresh_catalog(repo, "example") == "busy"
     assert not downloads
     # Keep fixture fiscal years current even when the suite runs years later.
-    from zipfile import ZipFile
-
     with ZipFile(files[SEC_BULK_URL]) as archive:
         payload = json.loads(archive.read("CIK0001045810.json"))
     delta = datetime.now(UTC).year - 2025
@@ -197,17 +207,23 @@ async def test_schedule_single_flight_and_failure_retains_snapshot(
                 await asyncio.sleep(0.01)
             await updater.task
         assert updater.status.trigger == "scheduled" and updater.status.stage == "published"
-        assert len(downloads) == 3
+        assert len(downloads) == 3 + DATA_SETS
         assert repo.state().companies == 4
         assert (
             refresh_catalog(repo, "example", due=datetime.now(UTC) - timedelta(hours=1))
             == "current"
         )
-        assert len(downloads) == 3
+        assert len(downloads) == 3 + DATA_SETS
         manual = updater.start()
         assert updater.start() is manual
         await updater.task
-        assert manual.stage == "unchanged" and len(downloads) == 6
+        assert manual.stage == "unchanged" and len(downloads) == 6 + DATA_SETS
+        with monkeypatch.context() as changed_rules:
+            for module in (catalog, screening):
+                changed_rules.setattr(module, "rules_hash", lambda: "changed")
+            due = datetime.now(UTC) - timedelta(hours=1)
+            assert refresh_catalog(repo, "example", due=due) == "published"
+            assert refresh_catalog(repo, "example", due=due) == "current"
         fail = True
         failed = updater.start()
         await updater.task

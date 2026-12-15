@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from collections import defaultdict
 from collections.abc import Iterator
-from datetime import date
+from datetime import UTC, date, datetime
+from functools import cache
 from pathlib import Path
 from typing import Any, Literal
 from zipfile import ZipFile
@@ -22,18 +24,75 @@ from finlens.providers.sec_edgar import (
     parse_companyfacts_to_annual_statements,
     parse_companyfacts_to_quarterly_statements,
     parse_ticker_map,
+    with_printed_debt,
 )
+from finlens.providers.sec_statements import (
+    DATA_SET_PATTERN,
+    SEC_DATA_SET_URL,
+    data_set_quarters,
+    read_balance_sheets,
+)
+
+logger = logging.getLogger(__name__)
 
 SEC_BULK_URL = "https://www.sec.gov/Archives/edgar/daily-index/xbrl/companyfacts.zip"
 NASDAQ_URL = (
     "https://api.nasdaq.com/api/screener/stocks?tableonly=true&limit=10000&offset=0&download=true"
 )
+DATA_SETS = 4  # quarters that together hold everyone's newest 10-K
+
+
+@cache
+def rules_hash() -> str:
+    """Changes with the code that turns SEC files into metrics, so that stored ones are redone.
+
+    All of `domain` counts: an unneeded rebuild costs a download, a missed one keeps old figures.
+    """
+    package = Path(__file__).parents[1]
+    providers = ("screening.py", "sec_edgar.py", "sec_statements.py")
+    digest = hashlib.sha256()
+    for path in (
+        *sorted((package / "domain").glob("*.py")),
+        *(package / "providers" / name for name in providers),
+    ):
+        digest.update(hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
+
+
+def _save(client: httpx.Client, url: str, path: Path, user_agent: str) -> None:
+    with client.stream("GET", url, headers={"User-Agent": user_agent}) as response:
+        response.raise_for_status()
+        _write(response, path)
+
+
+def _write(response: httpx.Response, path: Path) -> None:
+    with path.open("wb") as output:
+        for block in response.iter_bytes(chunk_size=512 * 1024):
+            output.write(block)
+
+
+def _download_data_sets(client: httpx.Client, directory: Path, user_agent: str) -> None:
+    """SEC publishes a quarter some weeks after it ends, so the newest one can be missing."""
+    saved = 0
+    for position, (year, quarter) in enumerate(
+        data_set_quarters(datetime.now(UTC).date(), DATA_SETS + 1)
+    ):
+        if saved == DATA_SETS:
+            return
+        try:
+            url = SEC_DATA_SET_URL.format(year=year, quarter=quarter)
+            _save(client, url, directory / url.rsplit("/", 1)[1], user_agent)
+        except httpx.HTTPStatusError as exc:
+            if position or exc.response.status_code != httpx.codes.NOT_FOUND:
+                raise
+        else:
+            saved += 1
 
 
 def download_sources(
     directory: Path, user_agent: str, previous: CatalogState | None = None
 ) -> tuple[str, str | None] | None:
-    """Avoid the bulk ZIP and its recomputation if both directory data and SEC are unchanged."""
+    """Avoid the bulk files if the directories, SEC's archive and the rules are unchanged."""
     with httpx.Client(timeout=60, follow_redirects=True) as client:
         digest = hashlib.sha256()
         for name, url in (("company_tickers.json", SEC_TICKERS_URL), ("nasdaq.json", NASDAQ_URL)):
@@ -44,7 +103,7 @@ def download_sources(
             (directory / name).write_bytes(response.content)
             digest.update(hashlib.sha256(response.content).digest())
 
-        fingerprint = digest.hexdigest()
+        fingerprint = f"{rules_hash()}-{digest.hexdigest()}"
         headers = {"User-Agent": user_agent}
         if (
             previous
@@ -62,10 +121,10 @@ def download_sources(
                 response.headers.get("Last-Modified") == headers["If-Modified-Since"]
             ):
                 return None
-            with (directory / "companyfacts.zip").open("wb") as output:
-                for block in response.iter_bytes(chunk_size=512 * 1024):
-                    output.write(block)
-            return fingerprint, response.headers.get("Last-Modified")
+            _write(response, directory / "companyfacts.zip")
+            modified = response.headers.get("Last-Modified")
+        _download_data_sets(client, directory, user_agent)
+        return fingerprint, modified
 
 
 class _NasdaqRow(BaseModel):
@@ -124,6 +183,10 @@ def iter_companies(directory: Path, as_of: date) -> Iterator[CompanyDetail]:
     for identity in identities.values():
         issuers[identity.cik].append(identity)
     markets = _market_rows(directory / "nasdaq.json", as_of)
+    data_sets = sorted(directory.glob(DATA_SET_PATTERN))
+    if not data_sets:
+        logger.warning("No SEC statement data sets: total debt comes from standard tags alone.")
+    sheets = read_balance_sheets(data_sets)
     with ZipFile(directory / "companyfacts.zip") as archive:
         files = set(archive.namelist())
         for cik, listings in issuers.items():
@@ -134,6 +197,8 @@ def iter_companies(directory: Path, as_of: date) -> Iterator[CompanyDetail]:
             annuals = parse_companyfacts_to_annual_statements(
                 ticker=ticker, cik=cik, payload=payload, years=10
             )
+            if annuals and cik in sheets:
+                annuals[-1] = with_printed_debt(annuals[-1], sheets[cik], payload)
             quarters = (
                 parse_companyfacts_to_quarterly_statements(
                     ticker=ticker, cik=cik, payload=payload, annual_statements=annuals

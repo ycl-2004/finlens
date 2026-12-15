@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
-from datetime import date
+from datetime import UTC, date, datetime
+from itertools import islice
 from pathlib import Path
+from shutil import copyfile
 
 import httpx
 import pytest
@@ -14,18 +16,34 @@ from finlens.api.app import create_app
 from finlens.api.deps import build_runtime
 from finlens.domain.schemas import CompanyIdentity, MarketSnapshot
 from finlens.domain.screener import SCREEN_METRICS, CompanyQuery, screen_company
-from finlens.providers.screening import NASDAQ_URL, SEC_BULK_URL, download_sources, iter_companies
+from finlens.providers import screening
+from finlens.providers.screening import (
+    DATA_SETS,
+    NASDAQ_URL,
+    SEC_BULK_URL,
+    download_sources,
+    iter_companies,
+    rules_hash,
+)
 from finlens.providers.sec_edgar import (
     SEC_TICKERS_URL,
     parse_companyfacts_to_annual_statements,
     parse_companyfacts_to_quarterly_statements,
 )
+from finlens.providers.sec_statements import SEC_DATA_SET_URL, data_set_quarters
 
 pytestmark = pytest.mark.unit
 
 
+def _data_set_urls(count: int) -> list[str]:
+    """Newest first."""
+    quarters = islice(data_set_quarters(datetime.now(UTC).date(), count), count)
+    return [SEC_DATA_SET_URL.format(year=year, quarter=quarter) for year, quarter in quarters]
+
+
+@pytest.mark.parametrize("newest_is_published", [True, False])
 def test_refresh_downloads_only_bulk_files_and_keeps_sec_contact_private(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, newest_is_published: bool
 ) -> None:
     contact = "FinLens analyst@example.com"
     names = {
@@ -33,6 +51,9 @@ def test_refresh_downloads_only_bulk_files_and_keeps_sec_contact_private(
         SEC_BULK_URL: "companyfacts.zip",
         NASDAQ_URL: "nasdaq.json",
     }
+    newest, *older = _data_set_urls(DATA_SETS + 1)
+    data_sets = [newest, *older[:-1]] if newest_is_published else older
+    names |= {url: url.rsplit("/", 1)[1] for url in data_sets}
     requests = []
 
     def serve_file(_transport: httpx.HTTPTransport, request: httpx.Request) -> httpx.Response:
@@ -43,11 +64,13 @@ def test_refresh_downloads_only_bulk_files_and_keeps_sec_contact_private(
             assert contact not in request.headers["User-Agent"]
         else:
             assert request.headers["User-Agent"] == contact
+        if url == newest and not newest_is_published:
+            return httpx.Response(404)
         return httpx.Response(200, content=names[url].encode())
 
     monkeypatch.setattr(httpx.HTTPTransport, "handle_request", serve_file)
     download_sources(tmp_path, contact)
-    assert sorted(requests) == sorted(names)
+    assert sorted(requests) == sorted({*names, newest})
     assert {f.name: f.read_text() for f in tmp_path.iterdir()} == {n: n for n in names.values()}
 
 
@@ -183,7 +206,7 @@ def test_history_filter_pagination_and_cors_without_postgres() -> None:
 
 
 def test_schedule_deadline_and_offline_catchup() -> None:
-    from datetime import UTC, datetime, timedelta
+    from datetime import timedelta
 
     from finlens.agents.catalog import daily_window, due_for_refresh
     from finlens.domain.screener import CatalogState
@@ -195,9 +218,14 @@ def test_schedule_deadline_and_offline_catchup() -> None:
     assert daily_window(next_run, 10)[0] == next_run
     assert due_for_refresh(CatalogState(), due)
     stored = CatalogState(
-        companies=5, as_of_date=due.date(), checked_at=now, directory_hash="digest"
+        companies=5,
+        as_of_date=due.date(),
+        checked_at=now,
+        directory_hash=f"{rules_hash()}-directories",
     )
     assert not due_for_refresh(stored, due)
+    other_rules = stored.model_copy(update={"directory_hash": "other-directories"})
+    assert due_for_refresh(other_rules, due)
     assert due_for_refresh(stored, next_run)
     assert due_for_refresh(stored, next_run + timedelta(days=7))
 
@@ -232,3 +260,26 @@ def test_unchanged_catalog_uses_conditional_sec_download(
     conditional_supported = False
     nasdaq = b"first"
     assert download_sources(tmp_path, "issuer@example.com", state) is None
+    monkeypatch.setattr(screening, "rules_hash", lambda: "changed")
+    assert download_sources(tmp_path, "issuer@example.com", state) is not None
+    assert bulk_requests[-1] is None
+
+
+def test_rules_hash_follows_the_code_that_computes_the_index(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    package = Path(screening.__file__).parents[1]
+    for folder in ("domain", "providers"):
+        (tmp_path / folder).mkdir()
+        for path in (package / folder).glob("*.py"):
+            copyfile(path, tmp_path / folder / path.name)
+    monkeypatch.setattr(screening, "__file__", str(tmp_path / "providers" / "screening.py"))
+    rules = rules_hash.__wrapped__  # past the cache
+    assert rules() == rules_hash()
+    (tmp_path / "providers" / "fred.py").write_text("")  # not part of the index
+    assert rules() == rules_hash()
+    for changed in ("providers/sec_edgar.py", "domain/balance_sheet.py"):
+        before = rules()
+        with (tmp_path / changed).open("a") as source:
+            source.write("# another rule\n")
+        assert rules() != before

@@ -52,7 +52,8 @@ def refresh_companies(
         typer.Option(
             file_okay=False,
             exists=True,
-            help="Reuse companyfacts.zip, company_tickers.json and nasdaq.json in this directory.",
+            help="Reuse companyfacts.zip, company_tickers.json, nasdaq.json and SEC's statement "
+            "data sets (2026q3.zip, ...) in this directory.",
         ),
     ] = None,
 ) -> None:

@@ -13,7 +13,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict
 
 from finlens.domain.screener import CatalogState
-from finlens.providers.screening import download_sources, iter_companies
+from finlens.providers.screening import download_sources, iter_companies, rules_hash
 from finlens.storage.company_repo import CompanyRepository
 
 logger = logging.getLogger(__name__)
@@ -31,7 +31,8 @@ def due_for_refresh(state: CatalogState, due: datetime) -> bool:
     if not state.companies or state.as_of_date is None:
         return True
     if state.checked_at and state.directory_hash:
-        return state.checked_at < due
+        rules = state.directory_hash.partition("-")[0]
+        return rules != rules_hash() or state.checked_at < due
     # A local/offline import has a collection date but no upstream validation timestamp.
     return state.as_of_date < due.date()
 

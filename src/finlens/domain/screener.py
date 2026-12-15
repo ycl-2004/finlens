@@ -260,5 +260,6 @@ class CatalogState(BaseModel):
     as_of_date: date | None = None
     companies: int = 0
     checked_at: datetime | None = None
+    # "<hash of the calculation rules>-<hash of the company directories>"
     directory_hash: str | None = Field(default=None, exclude=True)
     facts_modified: str | None = Field(default=None, exclude=True)
