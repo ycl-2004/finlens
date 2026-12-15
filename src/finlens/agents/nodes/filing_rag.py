@@ -32,8 +32,7 @@ async def _index_filings(
     docs = await filing_provider.fetch_filing_documents(identity, metadata_list)
     chunks: list[FilingChunk] = []
     for doc in docs:
-        # Cap per-form so 10-K never starves 10-Q / 8-K chunks
-        chunks.extend(chunk_filing_document(doc, max_chunks_per_section=5)[:25])
+        chunks.extend(chunk_filing_document(doc))
     if not chunks:
         return len(docs), 0
     # Superseded filings of the same form are replaced, not left competing in retrieval
@@ -54,7 +53,7 @@ async def ingest_latest_filings(
 ) -> tuple[CompanyIdentity, int, int]:
     """Re-index the latest 10-K, 10-Q and 8-K now: what `finlens ingest` runs.
 
-    Same chunk caps and replacement as the on-demand ingest in analysis runs, so the index looks the
+    Same chunking and replacement as the on-demand ingest in analysis runs, so the index looks the
     same whichever path filled it. Unlike an analysis run, it raises when a configured repository
     rejects the write. Returns (identity, documents, chunks indexed).
     """

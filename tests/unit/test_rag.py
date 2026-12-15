@@ -19,6 +19,7 @@ from finlens.domain.schemas import (
     RetrievedChunk,
 )
 from finlens.providers.sec_filings import (
+    MAX_FILING_CHARS,
     SecFilingTextProvider,
     clean_sec_filing_html,
     extract_recent_filing_metadata,
@@ -193,7 +194,7 @@ class _FakeFilingProvider(SecFilingTextProvider):
         identity: CompanyIdentity,
         metadata_list: list[dict[str, Any]],
         *,
-        max_chars_per_doc: int = 350_000,
+        max_chars_per_doc: int = MAX_FILING_CHARS,
     ) -> list[FilingDocument]:
         self.document_downloads += 1
         return [
@@ -308,7 +309,7 @@ class _LongFilingProvider(_FakeFilingProvider):
         identity: CompanyIdentity,
         metadata_list: list[dict[str, Any]],
         *,
-        max_chars_per_doc: int = 350_000,
+        max_chars_per_doc: int = MAX_FILING_CHARS,
     ) -> list[FilingDocument]:
         docs = await super().fetch_filing_documents(identity, metadata_list)
         long_text = "ITEM 1A. RISK FACTORS\n" + "Export control and supply chain risk word. " * 500
@@ -316,7 +317,7 @@ class _LongFilingProvider(_FakeFilingProvider):
 
 
 @pytest.mark.unit
-async def test_cli_ingest_uses_the_same_caps_and_replacement_as_on_demand_ingest() -> None:
+async def test_cli_ingest_indexes_the_whole_filing_and_replaces_like_on_demand_ingest() -> None:
     from finlens.agents.nodes.filing_rag import ingest_latest_filings
 
     retriever = HybridFilingRetriever(embedder=DeterministicHashEmbedder(dimension=64))
@@ -327,51 +328,197 @@ async def test_cli_ingest_uses_the_same_caps_and_replacement_as_on_demand_ingest
     )
     assert identity.ticker == "NVDA"
     assert docs == 1
-    assert count == 5  # max 5 chunks per section
+    assert count == 13  # 3,504 words in 320-word windows that step by 272
     hits = retriever.retrieve("export control", ticker="NVDA", top_k=20)
     # The superseded 10-K is gone, not left competing in retrieval
     assert {h.chunk.filing_date for h in hits} == {date(2026, 2, 25)}
+    assert {h.chunk.chunk_index for h in hits} == set(range(13))
 
 
-@pytest.mark.unit
-def test_chunker_skips_toc_stubs_dedupes_sections_and_falls_back_to_general() -> None:
-    doc = FilingDocument(
+def _filing(text: str, form: str = "10-K") -> FilingDocument:
+    return FilingDocument(
         ticker="AAPL",
         cik="0000320193",
         accession_number="0000320193-26-000001",
-        filing_type="10-K",
+        filing_type=form,  # type: ignore[arg-type]
         filing_date=date(2026, 11, 1),
         primary_document="aapl.htm",
         source_url="https://www.sec.gov/aapl.htm",
-        text=(
-            "ITEM 1A. RISK FACTORS\nSee page 12.\n"  # TOC stub (< 120 chars), must be skipped
-            "ITEM 7. MD&A\nSee page 25.\n"  # TOC stub
-            "ITEM 1A. RISK FACTORS\n"
-            + (
-                "Global supply chain disruption and tariff uncertainty affect hardware margins. "
-                * 6
-            )
-            + "\nITEM 1A. RISK FACTORS\n"
-            + ("Short duplicate mention of risk factors that is longer than 120 chars " * 2)
-        ),
+        text=text,
     )
-    chunks = chunk_filing_document(doc, chunk_words=60, overlap_words=10)
-    assert chunks
-    assert {c.section for c in chunks} == {"Item1A"}
-    # Longest substantive Item1A body wins over both TOC stub and shorter duplicate
-    assert any("tariff uncertainty" in c.content for c in chunks)
 
-    # Document with no Item headings falls back cleanly to "General"
-    no_headings = doc.model_copy(
-        update={
-            "filing_type": "8-K",
-            "text": "The Board of Directors approved a quarterly dividend of $0.26 per share.",
-        }
+
+def _prose(topic: str, sentences: int = 30) -> str:
+    """About 1,600 characters: more than a line of a table of contents ever carries."""
+    return " ".join(f"The {topic} discussion continues in sentence {n}." for n in range(sentences))
+
+
+_CONTENTS = (
+    "Item 1.\nBusiness\n5\nItem 1A.\nRisk Factors\n12\nItem 1B.\nUnresolved Staff Comments\n24\n"
+    "Item 7.\nManagement's Discussion and Analysis\n30\nItem 8.\nFinancial Statements\n47\n"
+)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("last_contents_line", "front_matter"),
+    [
+        # The table's last line runs on into the forward-looking statements
+        (f"Item 16.\nForm 10-K Summary\n85\n{_prose('forward-looking')}\n", True),
+        # The first heading follows the table directly
+        ("Item 16.\nForm 10-K Summary\n85\n", False),
+    ],
+)
+def test_chunker_keeps_the_whole_body_and_tells_headings_from_look_alikes(
+    last_contents_line: str, front_matter: bool
+) -> None:
+    text = (
+        "UNITED STATES SECURITIES AND EXCHANGE COMMISSION\nFORM 10-K\n"
+        + _CONTENTS
+        + last_contents_line
+        + "ITEM 1.\nBUSINESS\n"
+        + _prose("business")
+        + '\nFor the risks we face, see "\nItem 1A. Risk Factors\n" below and the notes in\n'
+        + "Item 8\nof this report.\n"
+        + _prose("segment")
+        + "\nITEM 1A.\nRISK FACTORS\n"
+        + _prose("risk")
+        + "\n17\nITEM 1A.\nRISK FACTORS\n"  # running page header
+        + _prose("regulation")
+        + "\nITEM 1B.\nUNRESOLVED STAFF COMMENTS\nNone.\n"
+        + "ITEM 7. MANAGEMENT'S DISCUSSION AND ANALYSIS OF FINANCIAL CONDITION AND RESULTS OF "
+        + "OPERATIONS\n"
+        + _prose("margin")
+        + "\nITEM 8.\nFINANCIAL STATEMENTS\n"
+        + _prose("balance sheet")
+        + "\nITEM 16.\nFORM 10-K SUMMARY\n"
+        + _prose("signature")
     )
-    gen_chunks = chunk_filing_document(no_headings)
-    assert len(gen_chunks) == 1
-    assert gen_chunks[0].section == "General"
-    assert gen_chunks[0].chunk_id == "AAPL:8-K:2026-11-01:General:000"
+    chunks = chunk_filing_document(_filing(text), chunk_words=40, overlap_words=5)
+
+    by_section: dict[str, str] = {}
+    for c in chunks:
+        by_section[c.section] = f"{by_section.get(c.section, '')} {c.content}"
+    body = ["Item1", "Item1A", "Item7", "Item8", "Item16"]
+    assert list(by_section) == (["General", *body] if front_matter else body)
+    if front_matter:
+        assert "forward-looking discussion" in by_section["General"]
+
+    # A cross-reference does not end the section it sits in
+    assert "segment discussion continues in sentence 29" in by_section["Item1"]
+    assert "segment discussion" not in by_section["Item1A"] + by_section["Item8"]
+    # A repeated page header does not split its section
+    assert "regulation discussion continues in sentence 29" in by_section["Item1A"]
+    # No section is cut short, and the table of contents is not indexed
+    for section, topic in zip(body[2:], ["margin", "balance sheet", "signature"], strict=True):
+        assert f"{topic} discussion continues in sentence 29" in by_section[section]
+    assert "Unresolved Staff Comments" not in " ".join(by_section.values())
+    assert len({c.chunk_id for c in chunks}) == len(chunks)
+
+
+@pytest.mark.unit
+def test_chunker_numbers_a_repeated_item_onward_and_samples_on_request() -> None:
+    # Part I and Part II of a 10-Q both have an Item 1 and an Item 2
+    text = (
+        "PART I\nItem 1. Financial Statements\n"
+        + _prose("statement")
+        + "\nItem 2. Management's Discussion and Analysis\n"
+        + _prose("quarter")
+        + "\nPART II\nItem 1. Legal Proceedings\n"
+        + _prose("lawsuit")
+        + "\nItem 1A. Risk Factors\n"
+        + _prose("risk")
+    )
+    doc = _filing(text, "10-Q")
+    chunks = chunk_filing_document(doc, chunk_words=40, overlap_words=5)
+    assert [c.section for c in chunks if c.chunk_index == 0] == ["Item1", "Item2", "Item1A"]
+    item1 = [c for c in chunks if c.section == "Item1"]
+    assert [c.chunk_index for c in item1] == list(range(len(item1)))
+    assert "statement discussion" in item1[0].content
+    assert "lawsuit discussion continues in sentence 29" in item1[-1].content
+    assert len({c.chunk_id for c in chunks}) == len(chunks)
+
+    sample = chunk_filing_document(doc, chunk_words=40, overlap_words=5, max_chunks_per_section=2)
+    assert [c.chunk_id.rsplit(":", 2)[1:] for c in sample] == [
+        ["Item1", "000"],
+        ["Item1", "001"],
+        ["Item2", "000"],
+        ["Item2", "001"],
+        ["Item1", "002"],
+        ["Item1", "003"],
+        ["Item1A", "000"],
+        ["Item1A", "001"],
+    ]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "heading",
+    [
+        # The title shares the line and is long
+        "Item 5. Market for Registrant's Common Equity, Related Stockholder Matters and Issuer "
+        "Purchases of Equity Securities",
+        "Item\u20095.07.\nSubmission of Matters to a Vote of Security Holders",  # thin space
+        "PART II\nITEM 5.\nMARKET FOR REGISTRANT'S COMMON EQUITY",
+    ],
+)
+def test_chunker_reads_item_headings_as_filers_write_them(heading: str) -> None:
+    text = f"ITEM 4. MINE SAFETY DISCLOSURES\n{_prose('mine')}\n{heading}\n{_prose('dividend')}"
+    chunks = chunk_filing_document(_filing(text), chunk_words=400)
+    assert [c.section.split(".")[0] for c in chunks] == ["Item4", "Item5"]
+    assert "dividend discussion" not in chunks[0].content
+
+
+@pytest.mark.unit
+def test_chunker_cuts_between_sentences_and_repeats_the_closing_one() -> None:
+    sentences = [f"Point {n} is made in exactly nine words here." for n in range(12)]
+    text = "ITEM 7. MANAGEMENT'S DISCUSSION AND ANALYSIS\n" + " ".join(sentences)
+    # The 6-word heading and five sentences make 51 words; a sixth sentence would make 60
+    chunks = chunk_filing_document(_filing(text), chunk_words=56, overlap_words=10)
+    body = [c.content for c in chunks]
+    assert all(c.endswith("here.") for c in body)
+    assert all(len(c.split()) <= 56 for c in body)
+    assert body[0].endswith(sentences[4])
+    # The closing sentence fits the 10-word overlap and opens the next chunk
+    assert body[1].startswith(sentences[4]) and body[1].endswith(sentences[9])
+    assert body[2].startswith(sentences[9]) and body[2].endswith(sentences[11])
+    assert len(body) == 3
+
+    # No overlap is taken when the closing sentence is longer than the overlap allows
+    apart = chunk_filing_document(_filing(text), chunk_words=56, overlap_words=5)
+    assert apart[1].content.startswith(sentences[5])
+
+
+@pytest.mark.unit
+def test_chunker_cuts_a_table_by_words_and_keeps_the_sentences_around_it_whole() -> None:
+    table = " ".join(f"{n},{n:03d}" for n in range(100, 220))  # 120 numbers, no sentence end
+    text = (
+        "ITEM 8. FINANCIAL STATEMENTS\n"
+        "The balance sheet follows in millions of dollars. "
+        f"Total assets {table}. "
+        "The accompanying notes are an integral part of these statements."
+    )
+    chunks = chunk_filing_document(_filing(text), chunk_words=50, overlap_words=10)
+    body = [c.content for c in chunks]
+    assert (
+        body[0] == "ITEM 8. FINANCIAL STATEMENTS The balance sheet follows in millions of dollars."
+    )
+    assert body[-1] == "The accompanying notes are an integral part of these statements."
+    rows = body[1:-1]
+    assert len(rows) == 3 and all(len(c.split()) <= 50 for c in rows)
+    assert rows[0].startswith("Total assets 100,100") and rows[-1].endswith("219,219.")
+    # Word windows overlap, so no number is lost at a cut
+    assert all(f"{n},{n:03d}" in " ".join(rows) for n in range(100, 220))
+    assert rows[1].split()[:10] == rows[0].split()[-10:]
+
+
+@pytest.mark.unit
+def test_chunker_files_a_document_without_item_headings_under_general() -> None:
+    doc = _filing("The Board of Directors approved a quarterly dividend of $0.26 per share.", "8-K")
+    chunks = chunk_filing_document(doc)
+    assert len(chunks) == 1
+    assert chunks[0].section == "General"
+    assert chunks[0].chunk_id == "AAPL:8-K:2026-11-01:General:000"
 
 
 @pytest.mark.unit

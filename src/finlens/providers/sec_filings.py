@@ -21,6 +21,10 @@ SEC_ARCHIVE_DOC_URL = (
 
 FilingForm = Literal["10-K", "10-Q", "8-K"]
 
+# Longest cleaned filing text kept, about 150,000 words: the 10-Ks of large non-financial issuers
+# run to 200,000 to 520,000 characters. What a longer filing has beyond this is not indexed.
+MAX_FILING_CHARS = 1_000_000
+
 
 def clean_sec_filing_html(raw_html: str) -> str:
     """Strip XBRL hidden tags, scripts, styles, and collapse whitespace from SEC HTML."""
@@ -159,7 +163,7 @@ class SecFilingTextProvider:
         identity: CompanyIdentity,
         metadata_list: list[dict[str, Any]],
         *,
-        max_chars_per_doc: int = 350_000,
+        max_chars_per_doc: int = MAX_FILING_CHARS,
     ) -> list[FilingDocument]:
         """Download and clean the primary documents behind already-listed filing pointers."""
         cik_int = str(int(identity.cik))
@@ -202,7 +206,7 @@ class SecFilingTextProvider:
         *,
         forms: tuple[FilingForm, ...] = ("10-K", "10-Q", "8-K"),
         limit_per_form: dict[FilingForm, int] | None = None,
-        max_chars_per_doc: int = 350_000,
+        max_chars_per_doc: int = MAX_FILING_CHARS,
     ) -> tuple[CompanyIdentity, list[FilingDocument]]:
         """Download and clean recent 10-K/10-Q/8-K filings for a US equity ticker."""
         identity, metadata_list = await self.fetch_recent_filing_metadata(
