@@ -9,6 +9,7 @@ from pathlib import Path
 import httpx
 import pytest
 
+from finlens.domain.ratios import compute_ttm_and_quarterly_metrics
 from finlens.domain.schemas import AnnualFinancialStatement
 from finlens.providers.fred import FredMacroProvider
 from finlens.providers.sec_edgar import (
@@ -392,8 +393,6 @@ async def test_sec_filing_text_provider_fetches_cleans_and_truncates_documents()
 
 @pytest.mark.unit
 def test_sixteen_week_first_quarter_is_a_standalone_quarter_and_ttm_is_available() -> None:
-    from finlens.domain.ratios import compute_ttm_and_quarterly_metrics
-
     # Saturday-nearest-January filer: Q1 runs 16 weeks, Q2 to Q4 run 12 weeks each
     year_start = date(2024, 2, 4)
     quarter_ends = [date(2024, 5, 25), date(2024, 8, 17), date(2024, 11, 9), date(2025, 2, 1)]
@@ -536,3 +535,77 @@ def test_quarterly_revenue_uses_the_same_tag_as_the_annual_total() -> None:
     )
     assert [q.revenue for q in quarters] == pytest.approx([10e9, 10e9, 10e9, 20e9])
     assert {q.source_tags["revenue"] for q in quarters} == {"Revenues", "Revenues(derived_Q4)"}
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("contract", "total", "parts", "expected"),
+    [
+        # `Revenues` before eliminations between segments: costs and profit add up to the other
+        (4.7e9, 5.4e9, {"CostsAndExpenses": 4.0e9, "OperatingIncomeLoss": 0.7e9}, 4.7e9),
+        # Contract revenue before eliminations: `Revenues` is what the statement adds up to
+        (14.9e9, 11.95e9, {"CostsAndExpenses": 7.95e9, "OperatingIncomeLoss": 4.0e9}, 11.95e9),
+        (2.75e9, 2.66e9, {"CostOfRevenue": 2.39e9, "GrossProfit": 0.27e9}, 2.66e9),
+        # Adds up to neither: the larger figure
+        (2.4e9, 77e9, {"CostsAndExpenses": 60e9, "OperatingIncomeLoss": 5e9}, 77e9),
+    ],
+)
+def test_revenue_is_the_figure_that_adds_up_with_costs_and_profit(
+    contract: float, total: float, parts: dict[str, float], expected: float
+) -> None:
+    gaap = {
+        tag: _revenue_facts({2025: val})
+        for tag, val in {_CONTRACT_REVENUE: contract, "Revenues": total, **parts}.items()
+    }
+    (latest,) = parse_companyfacts_to_annual_statements(
+        ticker="ZZZ", cik="0000000001", payload={"facts": {"us-gaap": gaap}}, years=5
+    )
+    assert latest.revenue == expected
+
+
+@pytest.mark.unit
+def test_gross_profit_is_revenue_minus_cost_in_quarters_as_in_years() -> None:
+    gaap = {
+        "Revenues": _revenue_facts({2025: 100e9}, quarterly=True),
+        "CostOfRevenue": _revenue_facts({2025: 75e9}, quarterly=True),
+    }
+    quarters = parse_companyfacts_to_quarterly_statements(
+        ticker="ZZZ", cik="0000000001", payload={"facts": {"us-gaap": gaap}}, quarters=4
+    )
+    assert [q.gross_profit for q in quarters] == pytest.approx([5e9, 5e9, 5e9, 10e9])
+    assert quarters[0].source_tags["gross_profit"] == "Revenues-CostOfRevenue"
+    ttm = compute_ttm_and_quarterly_metrics(quarters)
+    assert ttm.metrics["ttm_gross_margin_pct"].value == pytest.approx(25.0)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("goods", "total"),
+    [
+        (0.05e9, 45e9),  # the goods tag holds a sliver: the margin would read 99.9%
+        (45e9, 38e9),  # `CostOfRevenue` before depreciation
+    ],
+)
+def test_cost_of_revenue_is_the_larger_of_two_filed_figures(goods: float, total: float) -> None:
+    gaap = {
+        "Revenues": _revenue_facts({2025: 67e9}),
+        "CostOfGoodsAndServicesSold": _revenue_facts({2025: goods}),
+        "CostOfRevenue": _revenue_facts({2025: total}),
+    }
+    (latest,) = parse_companyfacts_to_annual_statements(
+        ticker="ZZZ", cik="0000000001", payload={"facts": {"us-gaap": gaap}}, years=5
+    )
+    assert latest.cost_of_revenue == 45e9
+    assert latest.gross_profit == pytest.approx(22e9)
+
+
+@pytest.mark.unit
+def test_growth_compares_one_tag_when_the_newest_year_drops_contract_revenue() -> None:
+    gaap = {
+        "RevenueFromContractWithCustomerExcludingAssessedTax": _revenue_facts({2024: 14.1e9}),
+        "Revenues": _revenue_facts({2024: 16.4e9, 2025: 17.0e9}),
+    }
+    statements = parse_companyfacts_to_annual_statements(
+        ticker="ZZZ", cik="0000000001", payload={"facts": {"us-gaap": gaap}}, years=5
+    )
+    assert [s.revenue for s in statements] == [16.4e9, 17.0e9]

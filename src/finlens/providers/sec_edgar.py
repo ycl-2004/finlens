@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 import time
 from datetime import date
 from typing import Any, Literal
@@ -22,6 +23,8 @@ SEC_COMPANYFACTS_URL = "https://data.sec.gov/api/xbrl/companyfacts/CIK{cik}.json
 
 _CONTRACT_REVENUE_TAG = "RevenueFromContractWithCustomerExcludingAssessedTax"
 _TOTAL_REVENUE_TAG = "Revenues"
+_GOODS_COST_TAG = "CostOfGoodsAndServicesSold"
+_TOTAL_COST_TAG = "CostOfRevenue"
 
 # Ordered US-GAAP fallback chains: (field_name, expected_unit, is_flow_metric, tag_priority_list)
 _GAAP_TAG_SPECS: tuple[tuple[str, str, bool, tuple[str, ...]], ...] = (
@@ -127,8 +130,8 @@ _GAAP_TAG_SPECS: tuple[tuple[str, str, bool, tuple[str, ...]], ...] = (
         "USD",
         True,
         (
-            "CostOfGoodsAndServicesSold",
-            "CostOfRevenue",
+            _GOODS_COST_TAG,
+            _TOTAL_COST_TAG,
             "CostOfGoodsSold",
         ),
     ),
@@ -237,23 +240,76 @@ def _full_year_values(us_gaap: dict[str, Any], tag: str) -> dict[date, float]:
     return {end: val for end, (_, val) in latest.items()}
 
 
+# Fields some companies file twice for one year: (a tag that may hold only a part, the total)
+_PART_AND_TOTAL_TAGS = {
+    "revenue": (_CONTRACT_REVENUE_TAG, _TOTAL_REVENUE_TAG),
+    "cost_of_revenue": (_GOODS_COST_TAG, _TOTAL_COST_TAG),
+}
+# Pairs that add up to total revenue on an income statement
+_REVENUE_PARTS = (
+    ("CostsAndExpenses", "OperatingIncomeLoss"),
+    (_TOTAL_COST_TAG, "GrossProfit"),
+    (_GOODS_COST_TAG, "GrossProfit"),
+    ("OperatingExpenses", "OperatingIncomeLoss"),
+)
+
+
 def _tags_by_priority(
     us_gaap: dict[str, Any], field_name: str, tag_chain: tuple[str, ...]
 ) -> tuple[str, ...]:
     """The order to read a field's tags in for this company.
 
-    Revenue from customer contracts leaves out premiums, interest, rent and membership fees. When
-    the newest fiscal year also has a larger `Revenues`, that one is the income statement total.
-    The choice covers every year and quarter, so growth and derived Q4 compare like with like.
+    Revenue from customer contracts leaves out premiums, interest, rent and membership fees, and
+    cost of goods can leave out most of the cost of revenue. The tag of the newest fiscal year is
+    read first in every year and quarter, so growth and derived Q4 compare like with like. When
+    that year has both tags of a pair, the larger figure is the total; a few filers use `Revenues`
+    for a component or before eliminations, so a revenue figure that alone adds up with the year's
+    costs and profit wins over the larger one.
     """
-    if field_name != "revenue":
+    if field_name not in _PART_AND_TOTAL_TAGS:
         return tag_chain
-    contract = _full_year_values(us_gaap, _CONTRACT_REVENUE_TAG)
-    total = _full_year_values(us_gaap, _TOTAL_REVENUE_TAG)
-    newest = max((*contract, *total), default=None)
-    if newest in contract and newest in total and total[newest] > contract[newest]:
-        return (_TOTAL_REVENUE_TAG, *(tag for tag in tag_chain if tag != _TOTAL_REVENUE_TAG))
-    return tag_chain
+    part_tag, total_tag = _PART_AND_TOTAL_TAGS[field_name]
+    part = _full_year_values(us_gaap, part_tag)
+    total = _full_year_values(us_gaap, total_tag)
+    newest = max((*part, *total), default=None)
+    if newest is None:
+        return tag_chain
+
+    filed_twice = newest in part and newest in total
+    use_total = not filed_twice and newest in total
+    if filed_twice:
+        use_total = total[newest] > part[newest]
+        if field_name == "revenue":
+            part_fits, total_fits = (
+                _adds_up_to_revenue(us_gaap, newest, value)
+                for value in (part[newest], total[newest])
+            )
+            if part_fits != total_fits:
+                use_total = total_fits
+    first = total_tag if use_total else part_tag
+    return (first, *(tag for tag in tag_chain if tag != first))
+
+
+def _adds_up_to_revenue(us_gaap: dict[str, Any], period_end: date, value: float) -> bool:
+    """True when a cost and a profit of the same year sum to this revenue figure."""
+    for tags in _REVENUE_PARTS:
+        cost, profit = (_full_year_values(us_gaap, tag).get(period_end) for tag in tags)
+        if cost is None or profit is None:
+            continue
+        if math.isclose(value, cost + profit, rel_tol=0.005):
+            return True
+    return False
+
+
+def _gross_profit(values: dict[str, float | None], source_tags: dict[str, str]) -> float | None:
+    """Gross profit of one period: as filed, else revenue minus cost of revenue."""
+    filed, revenue, cost = (
+        values.get(field) for field in ("gross_profit", "revenue", "cost_of_revenue")
+    )
+    if filed is not None or revenue is None or cost is None:
+        return filed
+    source_tags["gross_profit"] = f"{source_tags['revenue']}-{source_tags['cost_of_revenue']}"
+    return revenue - abs(cost)
 
 
 def parse_companyfacts_to_annual_statements(
@@ -334,15 +390,7 @@ def parse_companyfacts_to_annual_statements(
         if ocf is not None and capex is not None:
             fcf = ocf - abs(capex)
 
-        # Derive gross_profit from revenue - cost_of_revenue when GrossProfit tag omitted
-        gross_profit = values.get("gross_profit")
-        rev = values.get("revenue")
-        cor = values.get("cost_of_revenue")
-        if gross_profit is None and rev is not None and cor is not None:
-            gross_profit = rev - abs(cor)
-            source_tags["gross_profit"] = (
-                f"{source_tags.get('revenue', 'Revenues')}-{source_tags.get('cost_of_revenue', 'CostOfRevenue')}"
-            )
+        gross_profit = _gross_profit(values, source_tags)
 
         # Combine cash + short-term investments when only carrying cash was found
         cash = values.get("cash_and_equivalents")
@@ -378,7 +426,7 @@ def parse_companyfacts_to_annual_statements(
                 fiscal_year=fy,
                 period_end=period_end,
                 filed_date=latest_filed,
-                revenue=rev,
+                revenue=values.get("revenue"),
                 gross_profit=gross_profit,
                 operating_income=values.get("operating_income"),
                 net_income=values.get("net_income"),
@@ -393,7 +441,7 @@ def parse_companyfacts_to_annual_statements(
                 diluted_shares=values.get("diluted_shares"),
                 eps_diluted=values.get("eps_diluted"),
                 depreciation_and_amortization=values.get("depreciation_and_amortization"),
-                cost_of_revenue=cor,
+                cost_of_revenue=values.get("cost_of_revenue"),
                 interest_expense=values.get("interest_expense"),
                 current_assets=values.get("current_assets"),
                 current_liabilities=values.get("current_liabilities"),
@@ -463,6 +511,7 @@ def parse_companyfacts_to_quarterly_statements(
 
     quarterly_fields = {
         "revenue",
+        "cost_of_revenue",
         "gross_profit",
         "operating_income",
         "net_income",
@@ -550,6 +599,7 @@ def parse_companyfacts_to_quarterly_statements(
         latest_filed = max(entry[0] for entry in bucket.values())
         vals = {f: bucket[f][1] if f in bucket else None for f in quarterly_fields}
         tags = {f: bucket[f][2] for f in quarterly_fields if f in bucket}
+        gross_profit = _gross_profit(vals, tags)
 
         ocf = vals["operating_cash_flow"]
         capex = vals["capex"]
@@ -564,7 +614,7 @@ def parse_companyfacts_to_quarterly_statements(
             filed_date=latest_filed,
             is_derived_q4=False,
             revenue=vals["revenue"],
-            gross_profit=vals["gross_profit"],
+            gross_profit=gross_profit,
             operating_income=vals["operating_income"],
             net_income=vals["net_income"],
             operating_cash_flow=ocf,
