@@ -111,9 +111,6 @@ class SecFilingTextProvider:
         if not user_agent.strip():
             raise ValueError("SEC EDGAR requires a non-empty User-Agent header.")
         self._user_agent = user_agent.strip()
-        self._min_interval = 1.0 / max(rate_limit_rps, 0.5)
-        self._last_request_ts = 0.0
-        self._rate_lock = asyncio.Lock()
         self._timeout = timeout_seconds
         self._external_client = client
         self._sec_provider = sec_provider or SecEdgarProvider(

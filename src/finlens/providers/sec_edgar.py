@@ -6,6 +6,7 @@ import asyncio
 import logging
 import math
 import re
+import threading
 import time
 from datetime import date
 from typing import Any, Literal
@@ -978,21 +979,21 @@ class SecEdgarProvider:
             raise ValueError("SEC EDGAR requires a non-empty User-Agent header.")
         self._user_agent = user_agent.strip()
         self._min_interval = 1.0 / max(rate_limit_rps, 0.5)
-        self._last_request_ts = 0.0
-        self._rate_lock = asyncio.Lock()
+        self._next_slot = 0.0
+        self._rate_lock = threading.Lock()  # a market import runs in a thread of its own
         self._ticker_lock = asyncio.Lock()
         self._timeout = timeout_seconds
         self._external_client = client
         self._ticker_cache: dict[str, CompanyIdentity] | None = None
 
     async def throttle(self) -> None:
-        """Public shared SEC fair-access rate limiter (used across XBRL + filing downloads)."""
-        async with self._rate_lock:
+        """Wait for the next free slot: one limit for XBRL, filing text and market imports."""
+        with self._rate_lock:
             now = time.monotonic()
-            wait = self._min_interval - (now - self._last_request_ts)
-            if wait > 0:
-                await asyncio.sleep(wait)
-            self._last_request_ts = time.monotonic()
+            slot = max(now, self._next_slot)
+            self._next_slot = slot + self._min_interval
+        if slot > now:
+            await asyncio.sleep(slot - now)
 
     async def _get(self, url: str) -> httpx.Response:
         await self.throttle()

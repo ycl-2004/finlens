@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import time
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -291,6 +293,22 @@ async def test_sec_provider_handles_share_class_unknown_ticker_and_blank_ua() ->
 
         with pytest.raises(KeyError, match="not found in SEC EDGAR"):
             await provider.resolve_company("ZZZZZ")
+
+
+@pytest.mark.unit
+async def test_sec_requests_of_every_thread_share_one_rate_limit() -> None:
+    provider = SecEdgarProvider(user_agent="FinLens test@example.com", rate_limit_rps=50)
+    passed: list[float] = []
+
+    async def requests() -> None:
+        for _ in range(4):
+            await provider.throttle()
+            passed.append(time.monotonic())
+
+    # A market import runs in its own thread and event loop beside the API
+    await asyncio.gather(requests(), requests(), asyncio.to_thread(asyncio.run, requests()))
+    assert len(passed) == 12
+    assert max(passed) - min(passed) >= 11 / 50 - 0.005
 
 
 @pytest.mark.unit
