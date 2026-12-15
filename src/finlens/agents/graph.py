@@ -226,6 +226,6 @@ def _snapshot_state(fundamentals: dict[str, object], risk: dict[str, object]) ->
         "dcf_results": f.get("dcf_results", {}),
         "annual_history": f.get("annual_history", {}),
         "price_series": r.get("price_series", {}),
-        "worker_notes": f.get("worker_notes", []),
+        "worker_notes": f.get("worker_notes", []) + r.get("worker_notes", []),
         "errors": f.get("errors", []) + r.get("errors", []),
     }

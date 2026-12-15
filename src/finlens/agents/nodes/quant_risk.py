@@ -22,6 +22,7 @@ async def run_quant_risk_node(
     plan = state["plan"]
     all_metrics: dict[str, MetricValue] = {}
     price_series: dict[str, list[dict[str, object]]] = {}
+    notes: list[str] = []
     errors: list[str] = []
 
     try:
@@ -62,6 +63,8 @@ async def run_quant_risk_node(
             )
             for k, mv in risk.metrics.items():
                 all_metrics[f"{canonical_tk}:{k}"] = mv
+            if risk.warnings:
+                notes.append(f"{canonical_tk} risk: {' '.join(risk.warnings)}")
 
             # Compact daily close + running drawdown series for frontend price and drawdown charts
             ordered = sorted(res, key=lambda b: b.trade_date)
@@ -93,6 +96,7 @@ async def run_quant_risk_node(
     return {
         "ground_truth_metrics": all_metrics,
         "price_series": price_series,
+        "worker_notes": notes,
         "errors": errors,
         "trace_events": [
             NodeTraceEvent(

@@ -3,19 +3,26 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from pathlib import Path
 from typing import Annotated
 
+import psycopg
 import typer
+from pydantic import ValidationError
 from rich.console import Console
 from rich.table import Table
 
 from finlens.config import get_settings
+from finlens.domain.history import ReportRequest
 from finlens.domain.ratios import compute_financial_ratios, compute_ttm_and_quarterly_metrics
 from finlens.domain.risk import compute_risk_metrics
-from finlens.domain.schemas import DCFInputs
 from finlens.domain.tickers import canonical_ticker
-from finlens.domain.valuation import compute_dcf_valuation, compute_valuation_multiples
+from finlens.domain.valuation import (
+    compute_dcf_valuation,
+    compute_valuation_multiples,
+    derive_dcf_inputs,
+)
 from finlens.providers.fred import FredMacroProvider
 from finlens.providers.market_data import YFinanceMarketProvider
 from finlens.providers.sec_edgar import SecEdgarProvider
@@ -91,7 +98,13 @@ async def _run_snapshot(ticker: str, years: int) -> None:
 
     latest = statements[-1]
     ratios = compute_financial_ratios(statements)
-    multiples = compute_valuation_multiples(latest, snapshot)
+    ttm = (
+        compute_ttm_and_quarterly_metrics(quarterly_statements, latest_annual_end=latest.period_end)
+        if quarterly_statements
+        else None
+    )
+    # Same inputs as the report ledger, so both show the same multiples and DCF
+    multiples = compute_valuation_multiples(latest, snapshot, ttm=ttm, risk_free_rate=rf.rate)
     risk = compute_risk_metrics(
         ticker=identity.ticker,
         bars=snapshot.bars,
@@ -103,8 +116,9 @@ async def _run_snapshot(ticker: str, years: int) -> None:
         f"\n[bold cyan]{identity.company_name} ({identity.ticker})[/bold cyan] "
         f"| CIK {identity.cik} | Latest FY{latest.fiscal_year} (ended {latest.period_end})"
     )
+    price = "n/a" if snapshot.current_price is None else f"${snapshot.current_price:.2f}"
     console.print(
-        f"Price: [bold]${snapshot.current_price or 0:.2f}[/bold] | "
+        f"Price: [bold]{price}[/bold] | "
         f"10Y Treasury ({rf.provenance.identifier}): [bold]{rf.rate * 100:.2f}%[/bold]\n"
     )
 
@@ -128,40 +142,26 @@ async def _run_snapshot(ticker: str, years: int) -> None:
 
     console.print(table)
 
-    # Optional illustrative DCF when positive FCF & diluted shares exist
-    base_fcf = latest.free_cash_flow
-    shares = latest.diluted_shares or snapshot.shares_outstanding
-    if latest.total_debt is None or latest.cash_and_equivalents is None:
-        console.print(
-            "\n[yellow]Illustrative DCF skipped: total debt or cash is missing from the latest 10-K XBRL.[/yellow]"
-        )
-    elif base_fcf is not None and base_fcf > 0 and shares is not None and shares > 0:
-        beta_val = risk.beta if risk.beta is not None else 1.1
-        # Illustrative CAPM cost of equity proxy (rf + beta * 5.0% ERP) clamped to [7%, 15%]
-        wacc = min(max(rf.rate + beta_val * 0.05, 0.07), 0.15)
-        dcf = compute_dcf_valuation(
-            DCFInputs(
-                ticker=identity.ticker,
-                as_of_date=snapshot.as_of_date,
-                base_fcf=base_fcf,
-                fcf_growth_rate=0.10,
-                wacc=round(wacc, 4),
-                terminal_growth_rate=0.025,
-                cash_and_equivalents=latest.cash_and_equivalents,
-                total_debt=latest.total_debt,
-                diluted_shares=shares,
-                current_price=snapshot.current_price,
-            )
-        )
+    plan = derive_dcf_inputs(
+        ticker=identity.ticker,
+        latest=latest,
+        market=snapshot,
+        risk_free_rate=rf.rate,
+        beta=risk.beta,
+        ratios=ratios,
+        ttm=ttm,
+    )
+    if plan.inputs is not None:
+        dcf = compute_dcf_valuation(plan.inputs)
         upside_str = f" ({dcf.upside_pct:+.1f}%)" if dcf.upside_pct is not None else ""
         console.print(
-            f"\n[bold]Illustrative 5Y DCF[/bold] (10% FCF growth, {wacc * 100:.2f}% WACC, 2.5% TGR): "
+            f"\n[bold]Illustrative 5Y DCF[/bold] ({plan.inputs.fcf_growth_rate * 100:.1f}% FCF growth, "
+            f"{plan.inputs.wacc * 100:.2f}% WACC, {plan.inputs.terminal_growth_rate * 100:.1f}% TGR): "
             f"Implied Share Price [bold green]${dcf.implied_share_price:.2f}[/bold green]{upside_str} "
             f"| Grid cells: {len(dcf.sensitivity_grid)}"
         )
 
-    if quarterly_statements:
-        ttm = compute_ttm_and_quarterly_metrics(quarterly_statements)
+    if ttm is not None and ttm.metrics:
         q_table = Table(
             title=f"Recent Quarterly & TTM Summary ({', '.join(ttm.quarters_included) or 'Partial'})"
         )
@@ -181,6 +181,12 @@ async def _run_snapshot(ticker: str, years: int) -> None:
             q_table.add_row(key, formatted, mv.period, mv.provenance.identifier)
         console.print("")
         console.print(q_table)
+
+    notes = [*ratios.warnings, *(ttm.warnings if ttm else []), *risk.warnings, *plan.notes]
+    if notes:
+        console.print("\n[yellow]Notes[/yellow]")
+        for note in notes:
+            console.print(f"[yellow]- {note}[/yellow]")
 
 
 @app.command("snapshot")
@@ -207,9 +213,19 @@ async def _run_ingest(ticker: str) -> None:
     db = DatabaseManager(settings.database_url, embedding_dim=settings.embedding_dim)
     embedder = create_embedding_provider(settings)
     retriever = HybridFilingRetriever(embedder=embedder, filing_repo=FilingRepository(db))
-    identity, doc_count, count = await ingest_latest_filings(
-        ticker, retriever=retriever, filing_provider=provider
-    )
+    try:
+        identity, doc_count, count = await ingest_latest_filings(
+            ticker, retriever=retriever, filing_provider=provider
+        )
+    except psycopg.Error as exc:
+        console.print(f"[red]Filing index write failed; nothing was stored:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+    if count == 0:
+        console.print(
+            f"[red]No filing text was indexed for {identity.ticker} "
+            f"({doc_count} filing(s) downloaded); the stored index is unchanged.[/red]"
+        )
+        raise typer.Exit(code=1)
     console.print(
         f"[green]Ingested {count} SEC filing chunks[/green] for "
         f"[bold]{identity.company_name} ({identity.ticker})[/bold] from {doc_count} filing(s); "
@@ -227,21 +243,25 @@ def ingest(
     asyncio.run(_run_ingest(ticker))
 
 
-async def _run_agent_workflow(
-    *,
-    tickers: list[str],
-    query: str,
-    mode: str,
-    verify: bool,
-) -> None:
+def _validated(build: Callable[[], ReportRequest], usage: str) -> ReportRequest:
+    """Apply the API's request validation (ticker form, 2 to 4 distinct peers) to CLI arguments."""
+    try:
+        return build()
+    except ValidationError as exc:
+        details = "; ".join(err["msg"] for err in exc.errors())
+        console.print(f"[red]{usage}[/red] ({details})")
+        raise typer.Exit(code=1) from exc
+
+
+async def _run_agent_workflow(spec: ReportRequest) -> None:
     from finlens.api.deps import build_runtime, serialize_run_state
 
     runtime = build_runtime()
     state = await runtime.orchestrator.run(
-        query=query,
-        tickers=tickers,
-        mode=mode,
-        enable_verifier=verify,
+        query=spec.query,
+        tickers=spec.tickers,
+        mode=spec.mode,
+        enable_verifier=spec.enable_verifier,
     )
     report = state.get("final_report")
     if report is None:
@@ -275,9 +295,13 @@ def analyze(
     verify: bool = typer.Option(True, "--verify/--no-verify", help="Enable Dual-Layer Verifier."),
 ) -> None:
     """Run the full parallel LangGraph Multi-Agent + Verifier analysis for one US equity."""
-    norm = ticker.strip().upper()
-    q = query.strip() or f"Provide a comprehensive verified financial analysis of {norm}."
-    asyncio.run(_run_agent_workflow(tickers=[norm], query=q, mode="single_stock", verify=verify))
+    from finlens.api.routes.analyze import AnalyzeRequest
+
+    spec = _validated(
+        lambda: AnalyzeRequest(ticker=ticker, query=query, enable_verifier=verify).spec(),
+        "Provide one US ticker, e.g. finlens analyze NVDA.",
+    )
+    asyncio.run(_run_agent_workflow(spec))
 
 
 @app.command("compare")
@@ -287,14 +311,13 @@ def compare(
     verify: bool = typer.Option(True, "--verify/--no-verify", help="Enable Dual-Layer Verifier."),
 ) -> None:
     """Run a verified side-by-side peer comparison across 2 to 4 US equities."""
-    norm = [t.strip().upper() for t in tickers if t.strip()]
-    if len(norm) < 2:
-        console.print(
-            "[red]Please provide at least 2 tickers (e.g. finlens compare NVDA AMD).[/red]"
-        )
-        raise typer.Exit(code=1)
-    q = query.strip() or f"Compare {' vs '.join(norm)} across fundamentals, valuation, and risk."
-    asyncio.run(_run_agent_workflow(tickers=norm, query=q, mode="peer_compare", verify=verify))
+    from finlens.api.routes.analyze import CompareRequest
+
+    spec = _validated(
+        lambda: CompareRequest(tickers=tickers, query=query, enable_verifier=verify).spec(),
+        "Provide 2 to 4 distinct US tickers, e.g. finlens compare NVDA AMD.",
+    )
+    asyncio.run(_run_agent_workflow(spec))
 
 
 @app.command("serve")
@@ -307,7 +330,7 @@ def serve(
 
     from finlens.api.app import create_app
 
-    uvicorn.run(create_app(schedule_market=True), host=host, port=port)
+    uvicorn.run(create_app(schedule_market=True, extra_hosts=[host]), host=host, port=port)
 
 
 @app.command("eval")
@@ -348,6 +371,9 @@ def run_eval(
             console.print(f"[red]Invalid mode '{m}'. Choose from {sorted(valid_modes)}.[/red]")
             raise typer.Exit(code=1)
         parsed_modes.append(cast(EvalMode, m))
+    if not parsed_modes:
+        console.print(f"[red]No mode given. Choose from {sorted(valid_modes)}.[/red]")
+        raise typer.Exit(code=1)
 
     root = Path.cwd()
     dataset_path = root / EVAL_DATASET_PATH

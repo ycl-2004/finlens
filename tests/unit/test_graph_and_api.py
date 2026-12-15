@@ -22,6 +22,7 @@ from finlens.domain.schemas import (
     CompanyIdentity,
     FilingChunk,
     MarketSnapshot,
+    MetricValue,
     PriceBar,
     Provenance,
     QuarterlyFinancialStatement,
@@ -267,7 +268,7 @@ def test_fastapi_analyze_sse_stream_and_llmops_metrics() -> None:
     )
     runtime = AppRuntime(settings=Settings(), orchestrator=orch, llm_client=llm, llmops_repo=None)
     app = create_app(runtime=runtime)
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://localhost")
 
     assert client.get("/health").status_code == 200
 
@@ -541,6 +542,29 @@ def _bare_runtime(run_repo: object | None) -> AppRuntime:
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize(
+    ("host", "extra_hosts", "status"),
+    [
+        ("localhost:8000", (), 200),
+        ("127.0.0.1:8000", (), 200),
+        ("[::1]:8000", (), 200),
+        # A page on another domain that resolves to this machine names that domain as Host
+        ("rebind.attacker.example:8000", (), 400),
+        ("192.168.1.20:8000", (), 400),
+        # `finlens serve --host 192.168.1.20` accepts the address it was bound to
+        ("192.168.1.20:8000", ("192.168.1.20",), 200),
+    ],
+)
+def test_api_answers_only_requests_addressed_to_a_name_it_serves(
+    host: str, extra_hosts: tuple[str, ...], status: int
+) -> None:
+    app = create_app(runtime=_bare_runtime(None), extra_hosts=extra_hosts)
+    client = TestClient(app, base_url=f"http://{host}")
+    assert client.get("/health").status_code == status
+    assert client.get("/api/runs").status_code == status
+
+
+@pytest.mark.unit
 async def test_runs_are_archived_and_read_back_from_the_run_repository() -> None:
     repo = _FakeRunRepo()
     runtime = _bare_runtime(repo)
@@ -567,7 +591,7 @@ async def test_run_archive_falls_back_to_memory_when_the_database_is_down() -> N
     assert [h["run_id"] for h in await runtime.list_runs()] == ["r1"]
     assert await runtime.get_run("r1") is not None
     assert await runtime.get_run("elsewhere") is None
-    client = TestClient(create_app(runtime=runtime))
+    client = TestClient(create_app(runtime=runtime), base_url="http://localhost")
     assert client.get("/api/runs/elsewhere").status_code == 503
     assert client.get("/api/runs/r1").status_code == 200
     assert client.post("/api/runs/r1/refresh").status_code == 503
@@ -605,7 +629,7 @@ def test_llmops_recent_calls_come_from_the_same_source_as_the_summary() -> None:
 
     runtime = _bare_runtime(None)
     runtime.llmops_repo = cast(Any, _Repo())
-    client = TestClient(create_app(runtime=runtime))
+    client = TestClient(create_app(runtime=runtime), base_url="http://localhost")
     body = client.get("/api/llmops/metrics").json()
     assert body["summary"]["total_calls"] == 1
     assert [c["run_id"] for c in body["recent_calls"]] == ["cli-run"]
@@ -692,7 +716,7 @@ def test_api_compare_stream_validation_404_422_503_and_evals() -> None:
         retriever=_seeded_retriever(),
     )
     runtime = AppRuntime(settings=Settings(), orchestrator=orch, llm_client=llm, llmops_repo=None)
-    client = TestClient(create_app(runtime=runtime))
+    client = TestClient(create_app(runtime=runtime), base_url="http://localhost")
 
     # Peer compare REST + SSE stream
     comp = client.post("/api/compare", json={"tickers": ["nvda", "amd"]})
@@ -711,10 +735,17 @@ def test_api_compare_stream_validation_404_422_503_and_evals() -> None:
     assert client.post("/api/analyze", json={"ticker": "   "}).status_code == 422
     assert client.post("/api/analyze", json={"ticker": "NVDA", "extra_key": 1}).status_code == 422
     assert client.post("/api/compare", json={"tickers": ["NVDA", "nvda"]}).status_code == 422
+    # The question is sent to a paid model: an oversized one is refused before any call
+    long_question = {"ticker": "NVDA", "query": "x" * 2001}
+    assert client.post("/api/analyze", json=long_question).status_code == 422
 
     # 404 on unknown runs and stream replay
     assert client.get("/api/runs/nonexistent").status_code == 404
     assert client.get("/api/runs/nonexistent/stream").status_code == 404
+    # An id no run can have is refused as a request error, never passed to storage
+    for route in ("", "/status", "/export", "/stream"):
+        assert client.get(f"/api/runs/bad%00id{route}").status_code == 422
+    assert client.post("/api/runs/bad%00id/refresh").status_code == 422
 
     # 422 when DCF violates WACC > TGR
     bad_dcf = client.post(
@@ -746,7 +777,7 @@ def test_api_compare_stream_validation_404_422_503_and_evals() -> None:
         orchestrator=cast(FinLensOrchestrator, _MissingKeyOrch()),
         llm_client=llm,
     )
-    err_client = TestClient(create_app(runtime=err_runtime))
+    err_client = TestClient(create_app(runtime=err_runtime), base_url="http://localhost")
     resp_503 = err_client.post("/api/analyze", json={"ticker": "NVDA"})
     assert resp_503.status_code == 503
     assert "LLM_API_KEY" in resp_503.json()["detail"]
@@ -777,6 +808,13 @@ async def test_verifier_skipped_mode_planner_fallback_and_quant_risk_errors() ->
     plan_diff = cast(AnalysisPlan, out_diff["plan"])
     assert plan_diff.mode == "filing_diff"
     assert plan_diff.tickers == ["COST"]
+
+    # With no ticker to fall back on, the run fails instead of analysing a default company
+    with pytest.raises(ValueError, match="No ticker"):
+        await run_planner_node(
+            {"run_id": "r3", "query": "how are margins trending this year?"},
+            llm_client=ReplayLLMClient(failing_llm),
+        )
 
     # Orchestrator with enable_verifier=False marks verification status='skipped' and never retries
     synth_calls = {"n": 0}
@@ -837,6 +875,9 @@ async def test_llm_client_cost_json_extraction_error_logging_and_lru_eviction() 
     assert extract_json_object('Here you go:\n```json\n{"a": 1}\n```') == '{"a": 1}'
     assert extract_json_object('```\n{"b": 2}\n```') == '{"b": 2}'
     assert extract_json_object('prefix {"c": 3} suffix') == '{"c": 3}'
+    # A bare object keeps a code fence that is part of the memo text
+    fenced_memo = json.dumps({"report_markdown": "Run:\n```bash\nfinlens analyze NVDA\n```\nDone."})
+    assert json.loads(extract_json_object(fenced_memo))["report_markdown"].count("```") == 2
 
     # Missing API key raises ValueError and logs an error call record
     no_key_client = OpenAICompatLLMClient(
@@ -905,7 +946,7 @@ def test_snapshot_dcf_round_trip_and_refresh_protocol() -> None:
     runtime = AppRuntime(
         settings=Settings(), orchestrator=orch, llm_client=llm, prepare_refresh=prepare
     )
-    with TestClient(create_app(runtime=runtime)) as client:
+    with TestClient(create_app(runtime=runtime), base_url="http://localhost") as client:
         snap = client.post("/api/companies/nvda/snapshot")
         assert snap.status_code == 200
         dcf = snap.json()["dcf_results"]["NVDA"]
@@ -982,7 +1023,7 @@ async def test_background_reconnect_cancel_and_duplicate_submits() -> None:
     await runtime.save_run(prior)
     app = create_app(runtime=runtime)
     async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://test"
+        transport=httpx.ASGITransport(app=app), base_url="http://localhost"
     ) as client:
         first = await client.post("/api/runs/r1/refresh")
         await asyncio.wait_for(blocked.wait(), timeout=2)
@@ -1112,7 +1153,7 @@ def test_quote_timeout_keeps_sec_data_and_limits_followup_fetches() -> None:
             retriever=_seeded_retriever(),
         ),
     )
-    with TestClient(create_app(runtime=runtime)) as client:
+    with TestClient(create_app(runtime=runtime), base_url="http://localhost") as client:
         for _ in range(2):
             response = client.post("/api/companies/nvda/snapshot")
             assert response.status_code == 200
@@ -1123,3 +1164,102 @@ def test_quote_timeout_keeps_sec_data_and_limits_followup_fetches() -> None:
             assert "NVDA:current_price_usd" not in data["ground_truth_metrics"]
             assert not data["dcf_results"] and not data["price_series"]
     assert market.calls == 1 and not llm.call_records
+
+
+@pytest.mark.unit
+async def test_company_without_data_is_flagged_and_disclosed_to_the_writer() -> None:
+    from finlens.agents.nodes.fundamentals import _compute_peer_spreads_via_safe_expr
+
+    class _PartialSec(_FakeSecProvider):
+        async def fetch_all_statements(
+            self, ticker: str, *, years: int = 5, quarters: int = 8
+        ) -> tuple[
+            CompanyIdentity, list[AnnualFinancialStatement], list[QuarterlyFinancialStatement]
+        ]:
+            if ticker.upper() == "ZZZZ":
+                raise ValueError("Unknown SEC ticker ZZZZ")
+            return await super().fetch_all_statements(ticker, years=years, quarters=quarters)
+
+    class _PartialMarket(_FakeMarketProvider):
+        async def fetch_price_bars(self, ticker: str, *, period: str = "1y") -> list[PriceBar]:
+            if ticker.upper() == "ZZZZ":
+                raise ConnectionError("no quote for ZZZZ")
+            return await super().fetch_price_bars(ticker, period=period)
+
+    synth_prompts: list[str] = []
+    chunk_id = "NVDA:10-K:2025-02-26:Item1A:000"
+
+    def responder(node_name: str, tier: ModelTier, user_prompt: str) -> str:
+        if node_name == "planner":
+            return json.dumps(
+                {
+                    "mode": "peer_compare",
+                    "tickers": ["NVDA", "ZZZZ"],
+                    "focus_questions": ["Margins"],
+                    "rag_queries": ["export controls"],
+                }
+            )
+        synth_prompts.append(user_prompt)
+        return json.dumps(
+            {
+                "executive_summary": "NVDA gross margin was 74.99%.",
+                "report_markdown": f"NVDA gross margin was 74.99% [{chunk_id}].",
+                "numeric_claims": [
+                    {
+                        "claim_text": "Gross margin",
+                        "metric_name": "gross_margin_pct",
+                        "reported_value": 74.988697,
+                        "unit": "pct",
+                        "source_metric_id": "NVDA:gross_margin_pct",
+                    }
+                ],
+                "citation_claims": [{"statement": "Export controls", "chunk_id": chunk_id}],
+            }
+        )
+
+    orch = FinLensOrchestrator(
+        llm_client=ReplayLLMClient(responder),
+        sec_provider=_PartialSec(),
+        market_provider=_PartialMarket(),
+        macro_provider=_FakeMacroProvider(),
+        retriever=_seeded_retriever(),
+    )
+    state = await orch.run(query="Compare NVDA vs ZZZZ", tickers=["NVDA", "ZZZZ"])
+
+    # Every figure in the memo is correct, yet half of the comparison has no evidence behind it
+    verification = state["final_report"].verification
+    assert verification.status == "flagged"
+    assert "No verified metrics for ZZZZ" in verification.unverified_numeric[0]
+    # Missing data cannot be revised into existence: one draft, no repair round
+    assert len(synth_prompts) == 1
+    assert state["final_report"].revision_count == 0
+    assert "### Data Gaps" in synth_prompts[0]
+    assert "fundamentals(ZZZZ): Unknown SEC ticker ZZZZ" in synth_prompts[0]
+
+    # Omitted metrics and defaulted inputs reach the notes with their reason
+    notes = " ".join(state["worker_notes"])
+    assert "No FY2024 statement" in notes
+    assert "DCF growth uses a default of 10%" in notes
+
+    # A spread between different fiscal years names both, dated by the older side
+    def _roe(ticker: str, year: int, value: float) -> MetricValue:
+        return MetricValue(
+            name="roe_pct",
+            value=value,
+            unit="pct",
+            period=f"FY{year}",
+            provenance=Provenance(
+                source="computed",
+                identifier=f"computed:{ticker}:roe_pct:FY{year}",
+                as_of_date=date(year, 1, 31),
+            ),
+        )
+
+    spreads = _compute_peer_spreads_via_safe_expr(
+        ["NVDA", "AMD"],
+        {"NVDA:roe_pct": _roe("NVDA", 2026, 101.49), "AMD:roe_pct": _roe("AMD", 2025, 7.19)},
+    )
+    spread = spreads["NVDA_vs_AMD:peer_spread_roe_pp"]
+    assert spread.value == pytest.approx(94.3)
+    assert spread.period == "FY2026 vs FY2025"
+    assert spread.provenance.as_of_date == date(2025, 1, 31)

@@ -81,3 +81,8 @@ class FinLensState(TypedDict, total=False):
     # Observability
     trace_events: Annotated[list[NodeTraceEvent], operator.add]
     errors: Annotated[list[str], operator.add]
+
+
+def data_tool_errors(state: FinLensState) -> list[str]:
+    """Errors the data workers recorded; a failed rewrite attempt by the writer is not one."""
+    return [e for e in state.get("errors") or [] if not e.startswith("synthesizer(")]

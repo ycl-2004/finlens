@@ -46,10 +46,12 @@ def estimate_llm_cost_usd(model: str, prompt_tokens: int, completion_tokens: int
 def extract_json_object(raw_text: str) -> str:
     """Extract a clean JSON object string from raw LLM output (handles markdown code fences)."""
     text = raw_text.strip()
-    if "```json" in text:
-        text = text.split("```json", 1)[1].split("```", 1)[0].strip()
-    elif "```" in text:
-        text = text.split("```", 1)[1].split("```", 1)[0].strip()
+    # A bare object is taken as is: backticks inside it are string content, not a fence
+    if not text.startswith("{"):
+        if "```json" in text:
+            text = text.split("```json", 1)[1].split("```", 1)[0].strip()
+        elif "```" in text:
+            text = text.split("```", 1)[1].split("```", 1)[0].strip()
 
     first_brace = text.find("{")
     last_brace = text.rfind("}")

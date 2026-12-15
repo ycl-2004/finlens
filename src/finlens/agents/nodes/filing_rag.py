@@ -26,6 +26,7 @@ async def _index_filings(
     *,
     retriever: HybridFilingRetriever,
     filing_provider: SecFilingTextProvider,
+    require_persistence: bool = False,
 ) -> tuple[int, int]:
     """Download, chunk and index the listed filings; returns (documents, chunks indexed)."""
     docs = await filing_provider.fetch_filing_documents(identity, metadata_list)
@@ -36,7 +37,12 @@ async def _index_filings(
     if not chunks:
         return len(docs), 0
     # Superseded filings of the same form are replaced, not left competing in retrieval
-    count = await asyncio.to_thread(retriever.index_chunks, chunks, replace_existing=True)
+    count = await asyncio.to_thread(
+        retriever.index_chunks,
+        chunks,
+        replace_existing=True,
+        require_persistence=require_persistence,
+    )
     return len(docs), count
 
 
@@ -49,13 +55,18 @@ async def ingest_latest_filings(
     """Re-index the latest 10-K, 10-Q and 8-K now: what `finlens ingest` runs.
 
     Same chunk caps and replacement as the on-demand ingest in analysis runs, so the index looks the
-    same whichever path filled it. Returns (identity, documents, chunks indexed).
+    same whichever path filled it. Unlike an analysis run, it raises when a configured repository
+    rejects the write. Returns (identity, documents, chunks indexed).
     """
     identity, metadata_list = await filing_provider.fetch_recent_filing_metadata(
         ticker, forms=_FORMS, limit_per_form=_LIMIT_PER_FORM
     )
     docs, count = await _index_filings(
-        identity, metadata_list, retriever=retriever, filing_provider=filing_provider
+        identity,
+        metadata_list,
+        retriever=retriever,
+        filing_provider=filing_provider,
+        require_persistence=True,
     )
     return identity, docs, count
 

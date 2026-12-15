@@ -29,7 +29,9 @@ def test_import_search_categories_and_transactional_refresh(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     settings = Settings(DATABASE_URL=pg_test_database_url)
-    client = TestClient(create_app(runtime=build_runtime(settings=settings)))
+    client = TestClient(
+        create_app(runtime=build_runtime(settings=settings)), base_url="http://localhost"
+    )
     assert client.get("/api/companies").status_code == 503
     monkeypatch.setattr(main, "get_settings", lambda: settings)
     result = CliRunner().invoke(
@@ -115,7 +117,8 @@ def test_run_filters_and_empty_pages_use_the_persistent_archive(
             }
         )
     client = TestClient(
-        create_app(runtime=build_runtime(settings=Settings(DATABASE_URL=pg_test_database_url)))
+        create_app(runtime=build_runtime(settings=Settings(DATABASE_URL=pg_test_database_url))),
+        base_url="http://localhost",
     )
     path = "/api/runs?ticker=brk.b&mode=peer_compare&verification_status=verified&limit=1"
     for offset, expected in enumerate([["b"], ["a"], []]):
@@ -220,7 +223,7 @@ def test_report_freshness_compares_fiscal_periods_without_fetching(
 ) -> None:
     companies = list(iter_companies(screening_files, date(2025, 3, 1)))
     runtime = build_runtime(settings=Settings(DATABASE_URL=pg_test_database_url))
-    client = TestClient(create_app(runtime=runtime))
+    client = TestClient(create_app(runtime=runtime), base_url="http://localhost")
     archive = AnalysisRunRepository(pg_db)
     archive.save(
         {

@@ -200,7 +200,7 @@ def test_api_persists_runs_and_replays_across_simulated_server_restart(
 
     # 2. Run single-stock REST + peer-compare SSE against real PostgreSQL
     runtime_1 = _build_pg_runtime(pg_db)
-    client_1 = TestClient(create_app(runtime=runtime_1))
+    client_1 = TestClient(create_app(runtime=runtime_1), base_url="http://localhost")
 
     resp = client_1.post("/api/analyze", json={"ticker": "NVDA"})
     assert resp.status_code == 200
@@ -237,7 +237,7 @@ def test_api_persists_runs_and_replays_across_simulated_server_restart(
     # 4. Simulate full server restart: fresh AppRuntime with empty in-memory LRU!
     runtime_2 = _build_pg_runtime(pg_db)
     assert len(runtime_2.runs) == 0
-    client_2 = TestClient(create_app(runtime=runtime_2))
+    client_2 = TestClient(create_app(runtime=runtime_2), base_url="http://localhost")
 
     # History list, single run fetch, SSE replay, and LLMOps metrics all survive restart via PG
     runs = client_2.get("/api/runs").json()
@@ -260,7 +260,7 @@ def test_api_persists_runs_and_replays_across_simulated_server_restart(
     assert metrics["summary"]["total_calls"] == 1
     assert metrics["summary"]["total_prompt_tokens"] == 1500
     assert metrics["recent_calls"][0]["run_id"] == run_id
-    with TestClient(create_app(runtime=runtime_2)) as client:
+    with TestClient(create_app(runtime=runtime_2), base_url="http://localhost") as client:
         refresh = client.post(f"/api/runs/{run_id}/refresh")
         assert refresh.status_code == 202
         replay = client.get(f"/api/runs/{run_id}/stream")
@@ -277,7 +277,7 @@ def test_latest_only_report_refresh_survives_restart_and_rejects_stale_writers(
     pg_db: DatabaseManager,
 ) -> None:
     runtime = _build_pg_runtime(pg_db)
-    with TestClient(create_app(runtime=runtime)) as client:
+    with TestClient(create_app(runtime=runtime), base_url="http://localhost") as client:
         initial = client.post(
             "/api/analyze", json={"ticker": "NVDA", "mode": "filing_diff", "enable_verifier": False}
         ).json()
@@ -297,7 +297,9 @@ def test_latest_only_report_refresh_survives_restart_and_rejects_stale_writers(
         assert client.get(url + "/status").json()["archived"] is True
         assert client.get("/api/runs/" + other["run_id"]).json() == other
         assert not AnalysisRunRepository(pg_db).replace_report(initial, initial["created_at"])
-    with TestClient(create_app(runtime=_build_pg_runtime(pg_db))) as after_restart:
+    with TestClient(
+        create_app(runtime=_build_pg_runtime(pg_db)), base_url="http://localhost"
+    ) as after_restart:
         assert after_restart.get(url).json() == updated
         status = after_restart.get(url + "/status").json()
         assert status["state"] == "completed" and status["refresh"] is True

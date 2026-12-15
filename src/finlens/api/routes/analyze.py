@@ -7,7 +7,7 @@ import json
 from collections.abc import AsyncIterator
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Header, HTTPException, Query, Request, Response
+from fastapi import APIRouter, Header, HTTPException, Path, Query, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -26,6 +26,10 @@ from finlens.domain.valuation import compute_dcf_valuation
 
 router = APIRouter(prefix="/api", tags=["analysis"])
 RetryKey = Annotated[str | None, Header(alias="Idempotency-Key", min_length=1, max_length=128)]
+# The question goes into a paid LLM prompt: keep it to a question
+Question = Annotated[str, Field(max_length=2000)]
+# Rejects ids no stored run can have (control bytes, path fragments) before they reach storage
+RunId = Annotated[str, Path(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_.:-]+$")]
 _SSE_RESPONSES: dict[int | str, dict[str, Any]] = {200: {"content": {"text/event-stream": {}}}}
 _SSE_HEADERS = {"Cache-Control": "no-cache", "Connection": "keep-alive", "X-Accel-Buffering": "no"}
 
@@ -33,7 +37,7 @@ _SSE_HEADERS = {"Cache-Control": "no-cache", "Connection": "keep-alive", "X-Acce
 class AnalyzeRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     ticker: Ticker
-    query: str = ""
+    query: Question = ""
     mode: Literal["single_stock", "filing_diff"] = "single_stock"
     enable_verifier: bool = True
 
@@ -50,7 +54,7 @@ class AnalyzeRequest(BaseModel):
 class CompareRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     tickers: list[Ticker] = Field(min_length=2, max_length=4)
-    query: str = ""
+    query: Question = ""
     enable_verifier: bool = True
 
     @field_validator("tickers")
@@ -201,13 +205,13 @@ async def active_runs(request: Request) -> list[ReportStatus]:
 
 
 @router.get("/runs/{run_id}")
-async def get_run(run_id: str, request: Request) -> dict[str, Any]:
+async def get_run(run_id: RunId, request: Request) -> dict[str, Any]:
     """Read the latest successfully saved report. Never starts a model call."""
     return await _required(_runtime(request), run_id)
 
 
 @router.get("/runs/{run_id}/status")
-async def get_run_status(run_id: str, request: Request) -> ReportStatus:
+async def get_run_status(run_id: RunId, request: Request) -> ReportStatus:
     """Return the latest attempt, including failures that left an earlier report intact."""
     runtime = _runtime(request)
     job = runtime.jobs.recent.get(run_id)
@@ -229,7 +233,7 @@ async def get_run_status(run_id: str, request: Request) -> ReportStatus:
 
 
 @router.get("/runs/{run_id}/freshness")
-async def report_freshness(run_id: str, request: Request, catalog: Catalog) -> ReportFreshness:
+async def report_freshness(run_id: RunId, request: Request, catalog: Catalog) -> ReportFreshness:
     """Compare annual periods using the local market index. No provider calls or analysis."""
     payload = await _required(_runtime(request), run_id)
     tickers = _report_spec(payload).tickers
@@ -251,7 +255,7 @@ async def report_freshness(run_id: str, request: Request, catalog: Catalog) -> R
 
 @router.post("/runs/{run_id}/refresh", responses={202: {"model": ReportStatus}})
 async def refresh_report(
-    run_id: str, request: Request, key: RetryKey = None, background: bool = True
+    run_id: RunId, request: Request, key: RetryKey = None, background: bool = True
 ) -> Response:
     """Re-run this report on demand. Keep its URL and replace only after a successful refresh."""
     runtime = _runtime(request)
@@ -263,7 +267,7 @@ async def refresh_report(
 
 
 @router.post("/runs/{run_id}/cancel")
-async def cancel_run(run_id: str, request: Request) -> ReportStatus:
+async def cancel_run(run_id: RunId, request: Request) -> ReportStatus:
     """Request cancellation before publication. Previously submitted provider calls may be billed."""
     runtime = _runtime(request)
     job = runtime.jobs.recent.get(run_id)
@@ -282,7 +286,7 @@ async def cancel_run(run_id: str, request: Request) -> ReportStatus:
     response_class=Response,
     responses={200: {"content": {"text/markdown": {}}}},
 )
-async def export_report(run_id: str, request: Request) -> Response:
+async def export_report(run_id: RunId, request: Request) -> Response:
     """Download the latest archived text with its verification status, dates and disclaimer."""
     payload = await _required(_runtime(request), run_id)
     report = payload.get("report") or {}
@@ -310,7 +314,7 @@ async def export_report(run_id: str, request: Request) -> Response:
 
 
 @router.get("/runs/{run_id}/stream", response_class=StreamingResponse, responses=_SSE_RESPONSES)
-async def stream_run_trace(run_id: str, request: Request) -> StreamingResponse:
+async def stream_run_trace(run_id: RunId, request: Request) -> StreamingResponse:
     """Reconnect to active work, or replay the most recent saved result without a new analysis."""
     runtime = _runtime(request)
     job = runtime.jobs.recent.get(run_id)

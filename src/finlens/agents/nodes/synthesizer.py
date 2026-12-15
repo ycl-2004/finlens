@@ -8,7 +8,7 @@ import time
 from pydantic import BaseModel, ConfigDict, Field
 
 from finlens.agents.llm_client import LLMClient
-from finlens.agents.state import FinLensState
+from finlens.agents.state import FinLensState, data_tool_errors
 from finlens.domain.schemas import CitationClaim, NodeTraceEvent, NumericClaim
 
 
@@ -81,6 +81,14 @@ async def run_synthesizer_node(
         f"\n### Verified Metrics Ledger (Use EXACT source_metric_id keys):\n{_format_metrics_ledger(state)}",
         f"\n### Retrieved SEC Filing Excerpts (Use EXACT chunk_id values):\n{_format_filing_excerpts(state)}",
     ]
+
+    # Failed data tools reach the writer, so a gap is stated in the memo instead of filled in
+    tool_errors = data_tool_errors(state)
+    if tool_errors:
+        prompt_parts.append(
+            "\n### Data Gaps (these tools failed; say plainly what is unavailable and give no "
+            "figures for it):\n" + "\n".join(f"- {e}" for e in tool_errors)
+        )
 
     if prev_verification is not None and prev_verification.revision_feedback:
         prompt_parts.append(

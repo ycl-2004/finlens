@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
 
 from finlens import __version__
 from finlens.api.deps import AppRuntime, build_runtime
@@ -23,6 +24,11 @@ _ORIGINS = [
 ]
 
 
+# The names a browser on this machine uses for the API. A page on another domain that points
+# its DNS at this machine sends that domain as Host and is refused before any route runs.
+LOCAL_HOSTS = ("localhost", "127.0.0.1", "[::1]")
+
+
 def _check_origin(request: Request) -> None:
     # A simple cross-origin form POST can start expensive work even when CORS hides the response.
     origin = request.headers.get("origin")
@@ -35,8 +41,17 @@ def _check_origin(request: Request) -> None:
         raise HTTPException(403, "Unrecognized browser origin.")
 
 
-def create_app(*, runtime: AppRuntime | None = None, schedule_market: bool = False) -> FastAPI:
-    """Create and configure the FinLens FastAPI application."""
+def create_app(
+    *,
+    runtime: AppRuntime | None = None,
+    schedule_market: bool = False,
+    extra_hosts: Sequence[str] = (),
+) -> FastAPI:
+    """Create and configure the FinLens FastAPI application.
+
+    `extra_hosts` adds Host names to accept besides `LOCAL_HOSTS`, for a server bound to
+    another address.
+    """
     services = runtime or build_runtime()
 
     @asynccontextmanager
@@ -73,6 +88,10 @@ def create_app(*, runtime: AppRuntime | None = None, schedule_market: bool = Fal
         allow_methods=["*"],
         allow_headers=["*"],
         expose_headers=["X-Total-Count", "X-Run-Source", "Location", "Content-Disposition"],
+    )
+
+    app.add_middleware(
+        TrustedHostMiddleware, allowed_hosts=[*LOCAL_HOSTS, *extra_hosts], www_redirect=False
     )
 
     app.state.runtime = services

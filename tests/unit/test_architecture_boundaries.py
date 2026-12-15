@@ -1,4 +1,4 @@
-"""Enforce strict unidirectional architecture boundaries defined in AGENTS.md."""
+"""Enforce the import boundaries in README.md, "Layout and dependency direction"."""
 
 from __future__ import annotations
 

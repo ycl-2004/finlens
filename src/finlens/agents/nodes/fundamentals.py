@@ -11,14 +11,17 @@ from finlens.domain.ratios import compute_financial_ratios, compute_ttm_and_quar
 from finlens.domain.risk import compute_risk_metrics
 from finlens.domain.safe_expr import evaluate_safe_expression
 from finlens.domain.schemas import (
-    DCFInputs,
     DCFResult,
     MarketSnapshot,
     MetricValue,
     NodeTraceEvent,
     Provenance,
 )
-from finlens.domain.valuation import compute_dcf_valuation, compute_valuation_multiples
+from finlens.domain.valuation import (
+    compute_dcf_valuation,
+    compute_valuation_multiples,
+    derive_dcf_inputs,
+)
 from finlens.providers.protocols import FinancialDataProvider, MacroProvider, MarketDataProvider
 
 
@@ -59,12 +62,19 @@ async def _analyze_one_ticker_fundamentals(
         provenance=rf.provenance,
     )
 
-    ttm_summary = compute_ttm_and_quarterly_metrics(quarters) if quarters else None
+    ttm_summary = (
+        compute_ttm_and_quarterly_metrics(
+            quarters, latest_annual_end=annuals[-1].period_end if annuals else None
+        )
+        if quarters
+        else None
+    )
     if ttm_summary is not None:
         for k, mv in ttm_summary.metrics.items():
             metrics[f"{canonical_tk}:{k}"] = mv
         if ttm_summary.quarters_included:
             notes.append(f"TTM quarters: {', '.join(ttm_summary.quarters_included)}")
+        notes.extend(ttm_summary.warnings)
 
     ratios = None
     if annuals:
@@ -78,6 +88,7 @@ async def _analyze_one_ticker_fundamentals(
         for k, mv in {**ratios.metrics, **multiples}.items():
             metrics[f"{canonical_tk}:{k}"] = mv
         notes.append(f"Latest annual FY{latest.fiscal_year} ended {latest.period_end}")
+        notes.extend(ratios.warnings)
 
         for stmt in annuals:
             rev = stmt.revenue
@@ -111,119 +122,58 @@ async def _analyze_one_ticker_fundamentals(
     dcf_res: DCFResult | None = None
     if annuals and snapshot is not None:
         latest = annuals[-1]
-        # Prefer TTM FCF when positive; fallback to latest annual FCF
-        ttm_fcf = (
-            ttm_summary.metrics["ttm_free_cash_flow_usd"].value
-            if ttm_summary and "ttm_free_cash_flow_usd" in ttm_summary.metrics
-            else None
-        )
-        base_fcf = ttm_fcf if (ttm_fcf is not None and ttm_fcf > 0.0) else latest.free_cash_flow
-
-        # Prefer split-adjusted live shares_outstanding (or market_cap/price) over stale annual 10-K shares
-        shares = snapshot.shares_outstanding
-        if (
-            shares is None
-            and snapshot.market_cap is not None
-            and snapshot.current_price is not None
-            and snapshot.current_price > 0.0
-        ):
-            shares = snapshot.market_cap / snapshot.current_price
-        if shares is None:
-            shares = latest.diluted_shares
-
-        is_financial = (snapshot.sector or "").lower() in {"financial services", "financials"}
-        if is_financial:
-            notes.append("FCFF DCF skipped for Financial Services issuer (use P/E, P/B, ROE).")
-        elif latest.total_debt is None or latest.cash_and_equivalents is None:
-            # Unknown debt/cash is never coerced to 0: it would silently overstate the implied price
-            notes.append(
-                "FCFF DCF skipped because total debt or cash is missing from the latest 10-K XBRL."
-            )
-        elif base_fcf is not None and base_fcf > 0.0 and shares is not None and shares > 0.0:
-            # CAPM WACC using Blume-adjusted beta from live SPY alignment when bars available
-            blume_beta: float | None = None
-            if len(snapshot.bars) >= 20 and spy_bars:
-                try:
-                    r_tmp = compute_risk_metrics(
-                        ticker=canonical_tk,
-                        bars=snapshot.bars,
-                        benchmark_bars=spy_bars,  # type: ignore[arg-type]
-                        risk_free_rate=rf.rate,
-                    )
-                    if r_tmp.beta is not None:
-                        blume_beta = (2.0 / 3.0) * r_tmp.beta + (1.0 / 3.0)
-                except Exception:
-                    blume_beta = None
-            if blume_beta is None:
-                # The fallback moves WACC by several points for high-beta names: say so in the ledger
-                wacc_formula = (
-                    "rf + 1.1 * 0.05 (default beta: no beta vs SPY could be computed; "
-                    "clamped 7%-14.5%)"
-                )
-                notes.append(
-                    "DCF WACC uses a default beta of 1.1 because no beta vs SPY could be computed."
-                )
-                blume_beta = 1.1
-            else:
-                wacc_formula = "rf + blume_beta * 0.05 (clamped 7%-14.5%)"
-            cost_of_equity = rf.rate + blume_beta * 0.05
-            wacc = round(min(max(cost_of_equity, 0.07), 0.145), 4)
-
-            # Damped historical revenue CAGR for FCF growth assumption (clamped 4%-18%)
-            fcf_growth = 0.10
-            if ratios is not None:
-                cagr_keys = [k for k in ratios.metrics if k.endswith("_cagr_pct")]
-                if cagr_keys:
-                    raw_cagr = ratios.metrics[cagr_keys[0]].value / 100.0
-                    fcf_growth = round(min(max(raw_cagr * 0.5, 0.04), 0.18), 4)
-
-            dcf_res = compute_dcf_valuation(
-                DCFInputs(
+        # Beta vs SPY from live bars feeds the CAPM discount rate; without it the plan states a default
+        beta: float | None = None
+        if len(snapshot.bars) >= 20 and spy_bars:
+            try:
+                beta = compute_risk_metrics(
                     ticker=canonical_tk,
-                    as_of_date=snapshot.as_of_date,
-                    base_fcf=base_fcf,
-                    fcf_growth_rate=fcf_growth,
-                    wacc=wacc,
-                    terminal_growth_rate=0.025,
-                    cash_and_equivalents=latest.cash_and_equivalents,
-                    total_debt=latest.total_debt,
-                    diluted_shares=shares,
-                    current_price=snapshot.current_price,
-                )
-            )
+                    bars=snapshot.bars,
+                    benchmark_bars=spy_bars,  # type: ignore[arg-type]
+                    risk_free_rate=rf.rate,
+                ).beta
+            except Exception:
+                beta = None
+
+        plan = derive_dcf_inputs(
+            ticker=canonical_tk,
+            latest=latest,
+            market=snapshot,
+            risk_free_rate=rf.rate,
+            beta=beta,
+            ratios=ratios,
+            ttm=ttm_summary,
+        )
+        notes.extend(plan.notes)
+        if plan.inputs is not None:
+            dcf_res = compute_dcf_valuation(plan.inputs)
             for k, mv in dcf_res.metrics.items():
                 metrics[f"{canonical_tk}:{k}"] = mv
-            metrics[f"{canonical_tk}:dcf_wacc_pct"] = MetricValue(
-                name="dcf_wacc_pct",
-                value=round(wacc * 100.0, 2),
-                unit="pct",
-                period="DCF_5Y",
-                provenance=Provenance(
-                    source="computed",
-                    identifier=f"computed:{canonical_tk}:dcf_wacc:{snapshot.as_of_date.isoformat()}",
-                    as_of_date=snapshot.as_of_date,
-                    formula=wacc_formula,
+            for name, value, kind, formula in (
+                ("dcf_wacc_pct", plan.inputs.wacc, "dcf_wacc", plan.wacc_formula),
+                (
+                    "dcf_growth_assumption_pct",
+                    plan.inputs.fcf_growth_rate,
+                    "dcf_growth",
+                    plan.growth_formula,
                 ),
-            )
-            metrics[f"{canonical_tk}:dcf_growth_assumption_pct"] = MetricValue(
-                name="dcf_growth_assumption_pct",
-                value=round(fcf_growth * 100.0, 2),
-                unit="pct",
-                period="DCF_5Y",
-                provenance=Provenance(
-                    source="computed",
-                    identifier=f"computed:{canonical_tk}:dcf_growth:{snapshot.as_of_date.isoformat()}",
-                    as_of_date=snapshot.as_of_date,
-                    formula="clamp(0.5 * historical_revenue_cagr, 4%, 18%)",
-                ),
-            )
+            ):
+                metrics[f"{canonical_tk}:{name}"] = MetricValue(
+                    name=name,
+                    value=round(value * 100.0, 2),
+                    unit="pct",
+                    period="DCF_5Y",
+                    provenance=Provenance(
+                        source="computed",
+                        identifier=f"computed:{canonical_tk}:{kind}:{snapshot.as_of_date.isoformat()}",
+                        as_of_date=snapshot.as_of_date,
+                        formula=formula,
+                    ),
+                )
             notes.append(
                 f"5Y DCF implied=${dcf_res.implied_share_price:.2f} "
-                f"(CAPM WACC={wacc * 100:.2f}%, growth={fcf_growth * 100:.1f}%, Rf={rf.rate * 100:.2f}%)"
-            )
-        else:
-            notes.append(
-                "FCFF DCF skipped because base FCF or diluted shares is non-positive/missing."
+                f"(CAPM WACC={plan.inputs.wacc * 100:.2f}%, "
+                f"growth={plan.inputs.fcf_growth_rate * 100:.1f}%, Rf={rf.rate * 100:.2f}%)"
             )
 
     return metrics, dcf_res, history_rows, " | ".join(notes)
@@ -254,11 +204,12 @@ def _compute_peer_spreads_via_safe_expr(
             name=out_name,
             value=round(val, 2),
             unit="pct",
-            period=m1.period,
+            # The two sides can be different fiscal years: name both, dated by the older one
+            period=m1.period if m1.period == m2.period else f"{m1.period} vs {m2.period}",
             provenance=Provenance(
                 source="computed",
                 identifier=f"computed:{t1}_vs_{t2}:{out_name}:{today.isoformat()}",
-                as_of_date=m1.provenance.as_of_date,
+                as_of_date=min(m1.provenance.as_of_date, m2.provenance.as_of_date),
                 formula=f"{t1}.{base_key} - {t2}.{base_key}",
             ),
         )

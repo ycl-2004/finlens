@@ -130,7 +130,7 @@ def test_invalid_source_rows_cannot_silently_change_the_universe(screening_files
 def test_filter_validation_and_openapi_do_not_need_an_import_or_network() -> None:
     query = CompanyQuery(q=" nvda ", filter=["pe_ratio:lt:20", "gross_margin_pct:gt:60"])
     assert query.q == "nvda" and [c.value for c in query.conditions] == [20, 60]
-    client = TestClient(create_app())
+    client = TestClient(create_app(), base_url="http://localhost")
     for param in (
         "filter=unknown:gt:10",
         "filter=pe_ratio:foo:1",
@@ -171,7 +171,7 @@ def test_history_filter_pagination_and_cors_without_postgres() -> None:
             "created_at": "2026-12-10T22:00:00+00:00",
             "report": {"mode": mode, "tickers": tickers, "verification": {"status": status}},
         }
-    client = TestClient(create_app(runtime=runtime))
+    client = TestClient(create_app(runtime=runtime), base_url="http://localhost")
     path = "/api/runs?ticker=brk.b&mode=peer_compare&verification_status=verified&limit=1"
     page = client.get(path + "&offset=1", headers={"Origin": "http://localhost:5173"})
     assert [r["run_id"] for r in page.json()] == ["a"]

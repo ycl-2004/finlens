@@ -41,6 +41,8 @@ def test_settings_env_overrides_and_validation_bounds(monkeypatch: pytest.Monkey
         Settings(_env_file=None, SEC_RATE_LIMIT_RPS=25.0)  # type: ignore[call-arg]
     with pytest.raises(ValidationError):
         Settings(_env_file=None, EMBEDDING_DIM=16)  # type: ignore[call-arg]
+    with pytest.raises(ValidationError):  # above the HNSW index limit (text-embedding-3-large)
+        Settings(_env_file=None, EMBEDDING_DIM=3072)  # type: ignore[call-arg]
 
 
 @pytest.mark.unit
@@ -113,11 +115,11 @@ def test_cli_snapshot_renders_dcf_ttm_skips_missing_debt_and_exits_on_empty(
     q1 = QuarterlyFinancialStatement(
         ticker="NVDA",
         cik="0001045810",
-        fiscal_year=2025,
+        fiscal_year=2026,
         fiscal_quarter="Q1",
-        period_end=date(2024, 4, 28),
-        filed_date=date(2024, 5, 29),
-        revenue=26_044_000_000.0,
+        period_end=date(2025, 4, 27),
+        filed_date=date(2025, 5, 28),
+        revenue=44_062_000_000.0,
     )
     mode_state: dict[str, Any] = {"statements": [stmt_full], "quarters": [q1]}
 
@@ -175,13 +177,26 @@ def test_cli_snapshot_renders_dcf_ttm_skips_missing_debt_and_exits_on_empty(
     assert "NVIDIA CORP (NVDA)" in res.output
     assert "Illustrative 5Y DCF" in res.output
     assert "Recent Quarterly" in res.output
+    # One fiscal year and one quarter: the defaulted growth and the missing TTM are stated
+    assert "DCF growth uses a default of 10%" in res.output
+    assert "need 4 quarters for TTM" in res.output
+
+    # A quarter older than the latest 10-K is not shown as the recent quarter
+    mode_state["quarters"] = [
+        q1.model_copy(update={"fiscal_year": 2025, "period_end": date(2024, 4, 28)})
+    ]
+    res_stale = runner.invoke(cli_main.app, ["snapshot", "NVDA"])
+    assert res_stale.exit_code == 0
+    assert "Recent Quarterly" not in res_stale.output
+    assert "Quarterly data ends 2024-04-28 (FY2025Q1)" in res_stale.output
 
     # Missing debt -> explicitly announces DCF skipped
     mode_state["statements"] = [stmt_full.model_copy(update={"total_debt": None})]
     mode_state["quarters"] = []
     res_no_debt = runner.invoke(cli_main.app, ["snapshot", "NVDA"])
     assert res_no_debt.exit_code == 0
-    assert "Illustrative DCF skipped" in res_no_debt.output
+    assert "Illustrative 5Y DCF" not in res_no_debt.output
+    assert "FCFF DCF skipped because total debt or cash is missing" in res_no_debt.output
 
     # Empty statements -> exits with code 1
     mode_state["statements"] = []
@@ -194,15 +209,22 @@ def test_cli_snapshot_renders_dcf_ttm_skips_missing_debt_and_exits_on_empty(
 def test_cli_analyze_compare_and_eval_validation(monkeypatch: pytest.MonkeyPatch) -> None:
     import finlens.api.deps as api_deps
 
-    # compare with < 2 tickers fails fast before building runtime
-    res_one = runner.invoke(cli_main.app, ["compare", "NVDA"])
-    assert res_one.exit_code == 1
-    assert "at least 2 tickers" in res_one.output
+    # compare outside 2 to 4 distinct tickers fails fast before building runtime, like the API
+    for bad in (["NVDA"], ["NVDA", "nvda"], ["NVDA", "AMD", "AAPL", "MSFT", "GOOGL"]):
+        res_bad = runner.invoke(cli_main.app, ["compare", *bad])
+        assert res_bad.exit_code == 1, bad
+        assert "2 to 4 distinct US tickers" in res_bad.output
+    res_bad_ticker = runner.invoke(cli_main.app, ["analyze", "NV DA;"])
+    assert res_bad_ticker.exit_code == 1
+    assert "Provide one US ticker" in res_bad_ticker.output
 
     # eval with invalid mode fails fast
     res_bad_mode = runner.invoke(cli_main.app, ["eval", "--modes", "nonexistent_mode"])
     assert res_bad_mode.exit_code == 1
     assert "Invalid mode" in res_bad_mode.output
+    res_no_mode = runner.invoke(cli_main.app, ["eval", "--modes", ","])
+    assert res_no_mode.exit_code == 1
+    assert "No mode given" in res_no_mode.output
 
     # analyze & compare happy path with mocked runtime (archive False vs True)
     captured: list[dict[str, Any]] = []
@@ -247,6 +269,10 @@ def test_cli_analyze_compare_and_eval_validation(monkeypatch: pytest.MonkeyPatch
     assert captured[-1]["enable_verifier"] is False
     assert captured[-1]["tickers"] == ["NVDA"]
 
+    # A share class is canonicalized the way the API and the filing index key it
+    assert runner.invoke(cli_main.app, ["analyze", "brk.b"]).exit_code == 0
+    assert captured[-1]["tickers"] == ["BRK-B"]
+
     archived_flag["ok"] = False
     res_cmp = runner.invoke(cli_main.app, ["compare", "nvda", "amd", "-q", "Check margins"])
     assert res_cmp.exit_code == 0
@@ -254,3 +280,44 @@ def test_cli_analyze_compare_and_eval_validation(monkeypatch: pytest.MonkeyPatch
     assert "Run not saved" in res_cmp.output
     assert captured[-1]["mode"] == "peer_compare"
     assert captured[-1]["tickers"] == ["NVDA", "AMD"]
+
+
+@pytest.mark.unit
+def test_cli_ingest_exits_nonzero_when_nothing_is_stored(monkeypatch: pytest.MonkeyPatch) -> None:
+    import psycopg
+
+    import finlens.agents.nodes.filing_rag as filing_rag
+    import finlens.rag.embeddings as embeddings
+    from finlens.rag.embeddings import DeterministicHashEmbedder
+
+    monkeypatch.setattr(
+        embeddings, "create_embedding_provider", lambda _: DeterministicHashEmbedder(dimension=64)
+    )
+    identity = CompanyIdentity(ticker="NVDA", cik="0001045810", company_name="NVIDIA CORP")
+    outcome: dict[str, Any] = {}
+
+    async def _ingest(ticker: str, **_: object) -> tuple[CompanyIdentity, int, int]:
+        if "error" in outcome:
+            raise outcome["error"]
+        return identity, outcome["docs"], outcome["chunks"]
+
+    monkeypatch.setattr(filing_rag, "ingest_latest_filings", _ingest)
+
+    # The database rejected the write: say so and fail, never a green "Ingested"
+    outcome["error"] = psycopg.OperationalError("connection refused")
+    res_db_down = runner.invoke(cli_main.app, ["ingest", "NVDA"])
+    assert res_db_down.exit_code == 1
+    assert "nothing was stored" in res_db_down.output
+    assert "Ingested" not in res_db_down.output
+
+    # Nothing downloaded or chunked: the stored index was not replaced
+    outcome.clear()
+    outcome.update(docs=0, chunks=0)
+    res_empty = runner.invoke(cli_main.app, ["ingest", "NVDA"])
+    assert res_empty.exit_code == 1
+    assert "No filing text was indexed" in res_empty.output
+
+    outcome.update(docs=3, chunks=41)
+    res_ok = runner.invoke(cli_main.app, ["ingest", "NVDA"])
+    assert res_ok.exit_code == 0
+    assert "Ingested 41 SEC filing chunks" in res_ok.output

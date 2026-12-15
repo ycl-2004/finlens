@@ -71,7 +71,8 @@ def _fallback_plan(
         ]
         tickers = list(dict.fromkeys(candidates))[:4]
     if not tickers:
-        tickers = ["NVDA"]
+        # Analysing some default company would answer a question nobody asked
+        raise ValueError("No ticker was given and none could be read from the question.")
 
     mode: Literal["single_stock", "peer_compare", "filing_diff"]
     if requested_mode in {"single_stock", "peer_compare", "filing_diff"}:
