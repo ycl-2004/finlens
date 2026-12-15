@@ -6,6 +6,10 @@ from typing import Literal
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+# pgvector builds the HNSW index on `filing_chunks.embedding` for at most 2,000 dimensions
+MIN_EMBEDDING_DIM = 64
+MAX_EMBEDDING_DIM = 2000
+
 
 class Settings(BaseSettings):
     """Global FinLens runtime configuration."""
@@ -52,7 +56,9 @@ class Settings(BaseSettings):
         default="local", alias="EMBEDDING_PROVIDER"
     )
     embedding_model: str = Field(default="BAAI/bge-small-en-v1.5", alias="EMBEDDING_MODEL")
-    embedding_dim: int = Field(default=384, alias="EMBEDDING_DIM", ge=64, le=4096)
+    embedding_dim: int = Field(
+        default=384, alias="EMBEDDING_DIM", ge=MIN_EMBEDDING_DIM, le=MAX_EMBEDDING_DIM
+    )
     embedding_api_key: str = Field(default="", alias="EMBEDDING_API_KEY")
     embedding_base_url: str = Field(default="https://api.openai.com/v1", alias="EMBEDDING_BASE_URL")
 

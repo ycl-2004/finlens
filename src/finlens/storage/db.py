@@ -9,10 +9,12 @@ import psycopg
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 from psycopg.rows import dict_row
 
+from finlens.config import MAX_EMBEDDING_DIM, MIN_EMBEDDING_DIM
+
 
 def build_schema_sql(embedding_dim: int = 384) -> str:
     """Return idempotent DDL bootstrapping pgvector, filing RAG, and LLMOps tables."""
-    if embedding_dim < 64 or embedding_dim > 4096:
+    if not MIN_EMBEDDING_DIM <= embedding_dim <= MAX_EMBEDDING_DIM:
         raise ValueError(f"Unsupported embedding dimension: {embedding_dim}")
 
     return f"""

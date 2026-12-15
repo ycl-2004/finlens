@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import date
@@ -410,7 +411,9 @@ def test_embedder_factory_and_deterministic_hash_embedder_properties() -> None:
 
 
 @pytest.mark.unit
-def test_retriever_isolates_tickers_filters_forms_and_falls_back_when_repo_errors() -> None:
+def test_retriever_isolates_tickers_filters_forms_and_falls_back_when_repo_errors(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     class _BrokenRepo:
         def latest_filing_dates(self, ticker: str) -> dict[str, date]:
             raise ConnectionError("db offline")
@@ -444,13 +447,19 @@ def test_retriever_isolates_tickers_filters_forms_and_falls_back_when_repo_error
             "content": "MI350X accelerator export control risk.",
         }
     )
-    assert retriever.index_chunks([nvda_10k, nvda_10q, amd_10k]) == 3
+    # A caller that needs the stored index gets the repository error, not a silent memory copy
+    with pytest.raises(ConnectionError, match="db offline"):
+        retriever.index_chunks([nvda_10k], require_persistence=True)
+    with caplog.at_level(logging.WARNING, logger="finlens.rag.retriever"):
+        assert retriever.index_chunks([nvda_10k, nvda_10q, amd_10k]) == 3
+    assert "Filing index write to PostgreSQL failed" in caplog.text
     assert retriever.latest_filing_date("NVDA") == date(2025, 5, 28)
     assert retriever.latest_filing_date("MSFT") is None
 
     # Form filter must return only 10-Q for NVDA
     q_hits = retriever.retrieve("data center demand", ticker="NVDA", filing_types=("10-Q",))
     assert [h.chunk.chunk_id for h in q_hits] == ["NVDA:10-Q:2025-05-28:Item2:000"]
+    assert "Filing search in PostgreSQL failed" in caplog.text
 
     # Replace only NVDA 10-K; NVDA 10-Q and AMD 10-K must remain untouched
     nvda_new_10k = nvda_10k.model_copy(

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 import httpx
@@ -304,6 +304,17 @@ async def test_fred_provider_handles_http_error_malformed_payload_and_caching() 
         assert q.is_fallback is True
         assert "http_error" in q.provenance.identifier
 
+    # A 200 that is not the FRED JSON document (proxy page, bare list) -> clean labeled fallback
+    for body in ("<html>Service maintenance</html>", "[]"):
+
+        def page_handler(request: httpx.Request, body: str = body) -> httpx.Response:
+            return httpx.Response(200, text=body)
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(page_handler)) as client:
+            q = await FredMacroProvider(api_key="k", client=client).fetch_risk_free_rate()
+            assert q.is_fallback is True
+            assert "malformed_payload" in q.provenance.identifier
+
     # Only holiday '.' observations -> clean labeled fallback
     def dot_handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json={"observations": [{"date": "2026-01-01", "value": "."}]})
@@ -377,3 +388,84 @@ async def test_sec_filing_text_provider_fetches_cleans_and_truncates_documents()
         assert docs[0].filing_type == "10-K"
         assert "bad()" not in docs[0].text
         assert len(docs[0].text) == 120
+
+
+@pytest.mark.unit
+def test_sixteen_week_first_quarter_is_a_standalone_quarter_and_ttm_is_available() -> None:
+    from finlens.domain.ratios import compute_ttm_and_quarterly_metrics
+
+    # Saturday-nearest-January filer: Q1 runs 16 weeks, Q2 to Q4 run 12 weeks each
+    year_start = date(2024, 2, 4)
+    quarter_ends = [date(2024, 5, 25), date(2024, 8, 17), date(2024, 11, 9), date(2025, 2, 1)]
+    revenue = [40_000e6, 29_000e6, 30_000e6, 36_500e6]
+
+    def fact(start: date, end: date, val: float, form: str, fp: str) -> dict[str, object]:
+        return {
+            "start": start.isoformat(),
+            "end": end.isoformat(),
+            "val": val,
+            "fy": 2024,
+            "fp": fp,
+            "form": form,
+            "filed": (end + timedelta(days=35)).isoformat(),
+        }
+
+    facts = [fact(year_start, quarter_ends[3], sum(revenue), "10-K", "FY")]
+    start = year_start
+    for i, end in enumerate(quarter_ends[:3]):
+        facts.append(fact(start, end, revenue[i], "10-Q", f"Q{i + 1}"))
+        if i > 0:  # the year-to-date column printed next to the quarter
+            facts.append(fact(year_start, end, sum(revenue[: i + 1]), "10-Q", f"Q{i + 1}"))
+        start = end + timedelta(days=1)
+    payload = {"facts": {"us-gaap": {"Revenues": {"units": {"USD": facts}}}}}
+
+    assert (quarter_ends[0] - year_start).days == 111
+    quarters = parse_companyfacts_to_quarterly_statements(
+        ticker="KR", cik="0000056873", payload=payload, quarters=8
+    )
+    assert [(q.fiscal_quarter, q.revenue) for q in quarters] == [
+        ("Q1", 40_000e6),
+        ("Q2", 29_000e6),
+        ("Q3", 30_000e6),
+        ("Q4", 36_500e6),  # FY - (Q1 + Q2 + Q3)
+    ]
+    ttm = compute_ttm_and_quarterly_metrics(quarters)
+    assert ttm.metrics["ttm_revenue_usd"].value == pytest.approx(135_500e6)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("debt_tags", "total", "source"),
+    [
+        # Both noncurrent-only tags get the current portion added
+        (
+            {"LongTermDebtNoncurrent": 8_000e6, "LongTermDebtCurrent": 1_000e6},
+            9_000e6,
+            "LongTermDebtNoncurrent+LongTermDebtCurrent",
+        ),
+        (
+            {"LongTermDebtAndCapitalLeaseObligations": 61_984e6, "LongTermDebtCurrent": 3_152e6},
+            65_136e6,
+            "LongTermDebtAndCapitalLeaseObligations+LongTermDebtCurrent",
+        ),
+        # `LongTermDebt` already includes current maturities: adding them again would double count
+        ({"LongTermDebt": 9_000e6, "LongTermDebtCurrent": 1_000e6}, 9_000e6, "LongTermDebt"),
+    ],
+)
+def test_total_debt_adds_current_portion_to_noncurrent_only_tags(
+    debt_tags: dict[str, float], total: float, source: str
+) -> None:
+    def fact(val: float, **period: str) -> dict[str, object]:
+        return {"val": val, "fy": 2025, "fp": "FY", "form": "10-K", "filed": "2026-02-20", **period}
+
+    gaap = {
+        "Revenues": {"units": {"USD": [fact(500e6, start="2025-01-01", end="2025-12-31")]}},
+        **{
+            tag: {"units": {"USD": [fact(val, end="2025-12-31")]}} for tag, val in debt_tags.items()
+        },
+    }
+    latest = parse_companyfacts_to_annual_statements(
+        ticker="ZZZ", cik="0000000001", payload={"facts": {"us-gaap": gaap}}, years=5
+    )[-1]
+    assert latest.total_debt == pytest.approx(total)
+    assert latest.source_tags["total_debt"] == source

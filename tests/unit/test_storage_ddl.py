@@ -22,6 +22,10 @@ def test_build_schema_sql_contains_pgvector_hnsw_and_gin_indexes() -> None:
 def test_build_schema_sql_rejects_invalid_dim() -> None:
     with pytest.raises(ValueError, match="Unsupported embedding dimension"):
         build_schema_sql(embedding_dim=16)
+    # pgvector refuses an HNSW index above 2,000 dimensions, so db-init would fail half way
+    assert "embedding vector(2000)" in build_schema_sql(embedding_dim=2000)
+    with pytest.raises(ValueError, match="Unsupported embedding dimension"):
+        build_schema_sql(embedding_dim=2001)
 
 
 @pytest.mark.unit

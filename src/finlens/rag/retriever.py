@@ -144,11 +144,19 @@ class HybridFilingRetriever:
     def latest_filing_date(self, ticker: str) -> date | None:
         return max(self.latest_filing_dates(ticker).values(), default=None)
 
-    def index_chunks(self, chunks: Sequence[FilingChunk], *, replace_existing: bool = False) -> int:
+    def index_chunks(
+        self,
+        chunks: Sequence[FilingChunk],
+        *,
+        replace_existing: bool = False,
+        require_persistence: bool = False,
+    ) -> int:
         """Embed and index chunks into PostgreSQL + pgvector (or in-memory store), invalidating cache.
 
         With `replace_existing`, chunks of every (ticker, filing_type) in the batch replace the
-        previously indexed ones instead of accumulating next to them.
+        previously indexed ones instead of accumulating next to them. A failed repository write
+        falls back to the in-memory store for this process and is logged; with
+        `require_persistence` it raises instead, for callers whose only purpose is the stored index.
         """
         if not chunks:
             return 0
@@ -158,11 +166,19 @@ class HybridFilingRetriever:
                 written = self._repo.upsert_chunks(
                     chunks, vectors, replace_existing=replace_existing
                 )
+            except Exception:
+                if require_persistence:
+                    raise
+                logger.warning(
+                    "Filing index write to PostgreSQL failed; %d chunk(s) kept in memory for this "
+                    "process only",
+                    len(chunks),
+                    exc_info=True,
+                )
+            else:
                 with self._lock:
                     self._query_cache.clear()
                 return written
-            except Exception:
-                pass
 
         with self._lock:
             if replace_existing:
@@ -228,6 +244,9 @@ class HybridFilingRetriever:
                 )
                 used_db = bool(vector_hits or bm25_hits)
             except Exception:
+                logger.warning(
+                    "Filing search in PostgreSQL failed; using the in-memory index", exc_info=True
+                )
                 used_db = False
 
         if not used_db:

@@ -87,7 +87,7 @@ class FredMacroProvider:
                     FRED_OBSERVATIONS_URL, params=params, timeout=self._timeout
                 )
                 resp.raise_for_status()
-                payload: dict[str, Any] = resp.json()
+                payload: Any = resp.json()
             else:
                 async with httpx.AsyncClient(timeout=self._timeout) as client:
                     resp = await client.get(FRED_OBSERVATIONS_URL, params=params)
@@ -95,8 +95,10 @@ class FredMacroProvider:
                     payload = resp.json()
         except httpx.HTTPError:
             return self._build_fallback("http_error")
+        except ValueError:  # a 200 whose body is not JSON, such as a proxy or maintenance page
+            return self._build_fallback("malformed_payload")
 
-        observations = payload.get("observations", [])
+        observations = payload.get("observations", []) if isinstance(payload, dict) else None
         if not isinstance(observations, list):
             return self._build_fallback("malformed_payload")
 

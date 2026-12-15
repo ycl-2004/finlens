@@ -9,6 +9,7 @@ from typing import Any, Literal
 
 import httpx
 
+from finlens.domain.ratios import MAX_QUARTER_DAYS, MIN_QUARTER_DAYS
 from finlens.domain.schemas import (
     AnnualFinancialStatement,
     CompanyIdentity,
@@ -209,6 +210,12 @@ def _fiscal_year_from_fact(item: dict[str, Any]) -> int | None:
     return None
 
 
+# Debt tags that exclude the portion due within one year (unlike `LongTermDebt`, which includes it)
+_NONCURRENT_DEBT_TAGS = frozenset(
+    {"LongTermDebtNoncurrent", "LongTermDebtAndCapitalLeaseObligations"}
+)
+
+
 def parse_companyfacts_to_annual_statements(
     *,
     ticker: str,
@@ -311,17 +318,14 @@ def parse_companyfacts_to_annual_statements(
                 f"{source_tags.get('cash_and_equivalents', 'Cash')}+{source_tags.get('short_term_investments', 'STI')}"
             )
 
-        # Combine long-term noncurrent debt + short-term/current debt when total LongTermDebt absent
+        # A noncurrent-only tag leaves out the part due within a year: add the current debt tag
         debt = values.get("total_debt")
         st_debt = values.get("short_term_debt")
-        if (
-            debt is not None
-            and st_debt is not None
-            and source_tags.get("total_debt") == "LongTermDebtNoncurrent"
-        ):
+        debt_tag = source_tags.get("total_debt")
+        if debt is not None and st_debt is not None and debt_tag in _NONCURRENT_DEBT_TAGS:
             debt = debt + st_debt
             source_tags["total_debt"] = (
-                f"LongTermDebtNoncurrent+{source_tags.get('short_term_debt', 'DebtCurrent')}"
+                f"{debt_tag}+{source_tags.get('short_term_debt', 'DebtCurrent')}"
             )
         elif debt is None and st_debt is not None:
             debt = st_debt
@@ -398,7 +402,7 @@ def parse_companyfacts_to_quarterly_statements(
 ) -> list[QuarterlyFinancialStatement]:
     """Normalize SEC EDGAR `companyfacts` JSON into single-quarter US-GAAP statements.
 
-    - Isolates standalone single-quarter flow facts (70-110 day windows), rejecting 6M/9M YTD traps.
+    - Isolates standalone single-quarter flow facts (12 to 16 weeks), rejecting 6M/9M YTD traps.
     - De-cumulative-derives Q2/Q3 cash flows from 6M/9M YTD when companies omit standalone 3M cash flow.
     - Derives Q4 flow metrics via `FY - (Q1 + Q2 + Q3)` when a company does not report standalone Q4.
     """
@@ -475,7 +479,7 @@ def parse_companyfacts_to_quarterly_statements(
                     continue
                 days = (end_dt - start_dt).days
 
-                if 70 <= days <= 110:
+                if MIN_QUARTER_DAYS <= days <= MAX_QUARTER_DAYS:
                     bucket = q_buckets.setdefault(end_dt, {})
                     existing = bucket.get(field_name)
                     if existing is None or (existing[2] == tag and filed_dt > existing[0]):
