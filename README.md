@@ -193,25 +193,25 @@ More detail: [`docs/architecture.md`](docs/architecture.md) and [`docs/adr/001-d
 
 | Mode | Numerical accuracy | Numeric hallucination | Citation ID validity | Filing keyword recall | Run success | P95 latency | Verifier repairs |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| `baseline`: retrieval only, no XBRL or risk tools | **8.61%** | 15.36% | 100.00% | 55.56% | 100.00% | 10,534 ms | 0 |
-| `tools_parallel`: + XBRL and risk tools, parallel graph | **100.00%** | 0.03% | 100.00% | 84.45% | 100.00% | 88,602 ms | 0 |
-| `full_verified`: + verifier loop | **100.00%** | 0.03% | 100.00% | 86.67% | 100.00% | 96,869 ms | **23** (91 verified, 9 flagged) |
+| `baseline`: retrieval only, no XBRL or risk tools | **9.91%** | 15.56% | 99.68% | 66.67% | 100.00% | 5,469 ms | 0 |
+| `tools_parallel`: + XBRL and risk tools, parallel graph | **100.00%** | 0.24% | 100.00% | 86.67% | 100.00% | 38,890 ms | 0 |
+| `full_verified`: + verifier loop | **100.00%** | 0.02% | 100.00% | 93.33% | 100.00% | 75,865 ms | **27** (95 verified, 5 flagged) |
 
-- **By category** (`full_verified` vs `baseline`): fundamentals and TTM (40 questions) 100.00% vs 13.41%; quant risk (25) 100.00% vs 2.00%; peer comparison (20) 100.00% vs 7.79%; filing recall (15) 86.67% vs 55.56%.
+- **By category** (`full_verified` vs `baseline`): fundamentals and TTM (40 questions) 100.00% vs 17.65%; quant risk (25) 100.00% vs 0.00%; peer comparison (20) 100.00% vs 7.79%; filing recall (15) 93.33% vs 66.67%.
 - **Filing keyword recall** counts how many of each filing question's three theme keywords the report mentions. It shows whether a report covers the themes of the filing, not how well retrieval works: the benchmark retrieves from a frozen sample of 30 chunks per company, and four of those picked at random already carry 47% of the keywords. All three modes see whole retrieved chunks.
 - **Adversarial verifier suite**: the verifier catches 40 of 40 injected errors with no LLM calls, in under 0.1 ms per case: 10 numeric drifts of 1% to 15%, 8 unit or scale errors, 6 sign flips, 8 figures that appear only in prose, 6 fabricated citations, and 2 empty-claim evasions. It runs offline from `src/finlens/evals/adversarial_verifier.py`.
-- **Scope**: the 85 numeric questions ask for 209 values: annual revenue, net income, margins, free cash flow, ROE and debt-to-equity; revenue growth year over year and quarter over quarter; TTM revenue and gross margin; P/E, P/S and P/FCF; volatility, beta, VaR, drawdown, annualized return and the Sharpe ratio. No question asks for a DCF value, an EV multiple or the Sortino ratio. Accuracy is scored on the values FinLens can compute from the frozen data: four questions also name a gross margin that data cannot give (the TTM one of `COST`, `WMT` and `LLY`, because the snapshot has no quarterly cost of revenue, and the annual one of `V` and `MA`, which file none), and those values are not among the 209.
+- **Scope**: the 85 numeric questions ask for 212 values: annual revenue, net income, margins, free cash flow, ROE and debt-to-equity; revenue growth year over year and quarter over quarter; TTM revenue and gross margin; P/E, P/S and P/FCF; volatility, beta, VaR, drawdown, annualized return and the Sharpe ratio. No question asks for a DCF value, an EV multiple or the Sortino ratio. Accuracy is scored on the values FinLens can compute from the frozen data: one question also asks for the annual gross margin of `V` and `MA`, which file no cost of revenue, and those two values are not among the 212.
 - **Numeric hallucination** is the share of a report's distinct structured numeric claims that neither source of evidence stands behind: the claim does not equal the computed figure it names, and the retrieved filing text does not print the figures it states. All three modes get the same audit after the run:
 
   | Mode | Claims | Equal the computed figure | Printed in the retrieved filings | Contradict the computed figure | In neither source |
   | :--- | :---: | :---: | :---: | :---: | :---: |
-  | `baseline` | 384 | 19 | 306 | 26 | 33 |
-  | `tools_parallel` | 3,668 | 3,666 | 1 | 1 | 0 |
-  | `full_verified` | 3,875 | 3,874 | 0 | 1 | 0 |
+  | `baseline` | 392 | 16 | 315 | 19 | 42 |
+  | `tools_parallel` | 4,122 | 4,112 | 0 | 10 | 0 |
+  | `full_verified` | 4,398 | 4,397 | 0 | 1 | 0 |
 
-  The baseline mostly quotes its excerpts (306 of its 384 claims are printed there) but cannot reach what the questions ask for. The contradiction in `tools_parallel` is a drawdown stated without its minus sign. The one in `full_verified` is a coverage ratio labelled `multiple` instead of `ratio`; the run predates the rule that reads the two units as the same, so one of the 9 flags is that label. The other 8 reports were flagged for figures in their prose that no computed result or retrieved filing backs, such as a worked example on a $1,000,000 position. The run also predates the prompt rule against such examples. "Printed in the retrieved filings" means the amount appears there, not that it belongs to the line or the period the claim names. Inside a report the verifier stays stricter than this audit: a claim must name a computed figure and equal it.
+  The baseline mostly quotes its excerpts (315 of its 392 claims are printed there) but cannot reach what the questions ask for. Nine of the ten contradictions in `tools_parallel` come from one report that gives dollar amounts the unit billions of dollars; the tenth is an EV/EBITDA of 36.65 for `V` against the computed 27.39. The one in `full_verified` is an EV/Sales of 1.52 for `COST` against 1.47, and the verifier flagged that report. The other 4 flagged reports have a figure in their prose that no computed result or retrieved filing backs. "Printed in the retrieved filings" means the amount appears there, not that it belongs to the line or the period the claim names. Inside a report the verifier stays stricter than this audit: a claim must name a computed figure and equal it.
 - **Run success** means a report was produced and no data tool failed.
-- **Cost**: this run took about 20 minutes and $0.89 in `deepseek-flash` calls.
+- **Cost**: this run took about 15 minutes and $0.89 in `deepseek-flash` calls.
 - Full report, including every failed graph run and each verifier finding behind a flag: [`evals/results/latest_ablation.md`](evals/results/latest_ablation.md).
 
 ## SEC data coverage
