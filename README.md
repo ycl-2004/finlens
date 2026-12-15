@@ -43,7 +43,7 @@ Live analysis uses credentials in `.env` and a local PostgreSQL database. Compan
 
 ```bash
 cp .env.example .env        # set SEC_USER_AGENT and LLM_API_KEY
-docker compose up -d        # PostgreSQL 16 + pgvector on 127.0.0.1:5433
+docker compose up -d --wait # PostgreSQL 16 + pgvector on 127.0.0.1:5433, returns once it is healthy
 uv run finlens db-init
 uv run finlens refresh-companies     # optional manual import, also scheduled by serve
 
@@ -77,11 +77,11 @@ Embeddings run locally with `BAAI/bge-small-en-v1.5` (384 dimensions), so no emb
 
 **Company discovery.** Search by ticker or company name and filter by SEC coverage, sector, industry, TTM availability and 16 financial metrics. [Screening queries](#company-search-and-screening) run against a local snapshot.
 
-**Fundamentals from SEC XBRL.** Five fiscal years of 10-K data, eight standalone quarters from 10-Q filings (six- and nine-month cash flows are de-accumulated, Q4 is derived from the annual figure), and trailing twelve months.
+**Fundamentals from SEC XBRL.** Five fiscal years of 10-K data, eight standalone quarters of 12 to 16 weeks from 10-Q filings (six- and nine-month cash flows are de-accumulated, Q4 is derived from the annual figure), and trailing twelve months. Quarterly data that stops before the latest fiscal year-end is left out with a note.
 
-**Valuation.** A 5-year DCF with WACC built from the FRED 10-year rate and market beta, plus a 5 × 5 WACC × terminal-growth sensitivity grid. `POST /api/valuation/dcf` recalculates the grid without an LLM call, for interactive use.
+**Valuation.** A 5-year DCF with WACC built from the FRED 10-year rate and market beta, plus a 5 × 5 WACC × terminal-growth sensitivity grid. `snapshot`, reports and the API derive its inputs with one function, so they show the same value. `POST /api/valuation/dcf` recalculates the grid without an LLM call, for interactive use.
 
-**Risk.** Annualized volatility, 95% historical and parametric VaR, maximum drawdown, beta against `SPY` on date-aligned returns, and the Sharpe ratio.
+**Risk.** Annualized volatility, 95% historical and parametric VaR, maximum drawdown, beta against `SPY` over the days both traded, and the Sharpe and Sortino ratios.
 
 **Filing search.** Recent 10-K, 10-Q, and 8-K text is split by section and indexed in PostgreSQL with both vector (HNSW) and full-text (GIN) indexes. Retrieval merges the two rankings with reciprocal rank fusion (k = 60).
 
@@ -93,10 +93,10 @@ Embeddings run locally with `BAAI/bge-small-en-v1.5` (384 dimensions), so no emb
 | :--- | :--- |
 | `finlens db-init` | Create the database schema and indexes |
 | `finlens refresh-companies [--source-dir DIR]` | Build and publish the company directory, coverage and financial metrics in one transaction |
-| `finlens snapshot TICKER` | Fetch SEC and market data and print the computed metrics; no LLM |
-| `finlens ingest TICKER` | Download and index recent filing text |
+| `finlens snapshot TICKER` | Fetch SEC and market data and print the computed metrics, the DCF, and a note for each omitted metric or defaulted input; no LLM |
+| `finlens ingest TICKER` | Download and index recent filing text; exits 1 when nothing was stored |
 | `finlens analyze TICKER [-q QUESTION]` | Run the multi-agent analysis with verification (`--no-verify` to skip) |
-| `finlens compare T1 T2 [T3 T4]` | Verified side-by-side comparison of 2 to 4 tickers |
+| `finlens compare T1 T2 [T3 T4]` | Verified side-by-side comparison of 2 to 4 distinct tickers |
 | `finlens serve` | Start the API on `127.0.0.1:8000` and check for daily market updates |
 | `finlens eval` | Run the ablation benchmark described below |
 
@@ -110,10 +110,10 @@ Embeddings run locally with `BAAI/bge-small-en-v1.5` (384 dimensions), so no emb
 | `GET /api/companies/refresh/status` | Published snapshot, last check, active stage, last attempt and next scheduled check |
 | `POST /api/companies/refresh` | Start or join a market update in the background |
 | `POST /api/companies/{ticker}/snapshot` | Fetch financial history, prices, metrics and DCF inputs for one ticker without a model call |
-| `POST /api/analyze`, `POST /api/analyze/stream` | Single-ticker analysis; the stream variant sends each agent step as a Server-Sent Event |
+| `POST /api/analyze`, `POST /api/analyze/stream` | Single-ticker analysis; the stream variant sends Server-Sent Events: `started`, one `trace` per agent step, then `result` (the whole run) and `done`, or `error` |
 | `POST /api/compare`, `POST /api/compare/stream` | Peer comparison, 2 to 4 tickers |
 | `POST /api/valuation/dcf` | Recompute the DCF and sensitivity grid from given inputs |
-| `GET /api/runs`, `GET /api/runs/{run_id}`, `GET /api/runs/{run_id}/stream` | List, open, and replay archived runs |
+| `GET /api/runs`, `GET /api/runs/{run_id}`, `GET /api/runs/{run_id}/stream` | List, open, and replay archived runs; a replay sends the saved `trace` events, then `report`, `result` and `done` |
 | `GET /api/runs/active`, `GET /api/runs/{run_id}/status` | Recover running jobs and inspect progress, completion or failure |
 | `GET /api/runs/{run_id}/freshness` | Compare each company's latest annual period in the report with the local screener |
 | `POST /api/runs/{run_id}/refresh` | Manually regenerate the report with the original inputs and keep only its latest successful version |
@@ -181,25 +181,29 @@ flowchart LR
 
 1. The planner reads the question and the three workers run in parallel. The workers call deterministic tools; they do not ask the model for numbers.
 2. The synthesizer writes the report from the workers' results and must cite filing chunks by ID.
-3. The verifier checks two layers. Structured claims must match the computed value within 0.5% (0.05 percentage points for percentages), with unit normalization such as USD vs USD billions. Figures in the prose must match either the verified results or the retrieved filing text, read at its table's declared scale. Citations must point to chunks that were actually retrieved.
+3. The verifier checks two layers. Structured claims must match the computed value within 0.5% (0.05 percentage points for percentages), with unit normalization such as USD vs USD billions. Figures in the prose must match either the verified results or the retrieved filing text, read at its table's declared scale. A figure stated as a fall is not backed by a positive change. Citations must point to chunks that were actually retrieved.
 4. On a mismatch, the report goes back to the synthesizer, up to two times. Whatever still fails is marked as unverified in the final report.
+5. When a data tool fails, the synthesizer is told which one, and a company with no computed figures at all makes the report flagged without a revision round: a rewrite cannot supply missing data.
 
 More detail: [`docs/architecture.md`](docs/architecture.md) and [`docs/adr/001-deterministic-domain.md`](docs/adr/001-deterministic-domain.md).
 
 ## Benchmark
 
-100 ground-truth questions across 15 S&P 500 companies (`NVDA`, `AMD`, `AAPL`, `MSFT`, `GOOGL`, `META`, `AMZN`, `AVGO`, `COST`, `WMT`, `LLY`, `JNJ`, `V`, `MA`, `CRM`), answered from a frozen snapshot of SEC, `yfinance`, and FRED data. Retrieval runs in memory with the same hybrid ranking as the database. Model: `deepseek-flash`. Run on 2026-12-10.
+100 ground-truth questions across 15 S&P 500 companies (`NVDA`, `AMD`, `AAPL`, `MSFT`, `GOOGL`, `META`, `AMZN`, `AVGO`, `COST`, `WMT`, `LLY`, `JNJ`, `V`, `MA`, `CRM`), answered from a frozen snapshot of SEC, `yfinance`, and FRED data. Retrieval runs in memory with the same hybrid ranking as the database. Model: `deepseek-flash`. Run on 2026-12-15.
 
 | Mode | Numerical accuracy | Numeric hallucination | Citation ID validity | Filing keyword recall | Run success | P95 latency | Verifier repairs |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| `baseline`: retrieval only, no XBRL or risk tools | **5.97%** | 95.24% | 100.00% | 44.44% | 100.00% | 4,318 ms | 0 |
-| `tools_parallel`: + XBRL and risk tools, parallel graph | **100.00%** | 0.08% | 100.00% | 93.33% | 100.00% | 43,984 ms | 0 |
-| `full_verified`: + verifier loop | **100.00%** | 0.00% | 100.00% | 91.11% | 100.00% | 59,576 ms | **31** (97 verified, 3 flagged) |
+| `baseline`: retrieval only, no XBRL or risk tools | **5.50%** | 97.46% | 100.00% | 51.11% | 99.00% | 8,735 ms | 0 |
+| `tools_parallel`: + XBRL and risk tools, parallel graph | **100.00%** | 0.25% | 99.83% | 93.33% | 100.00% | 69,379 ms | 0 |
+| `full_verified`: + verifier loop | **100.00%** | 0.03% | 100.00% | 91.11% | 100.00% | 100,700 ms | **26** (94 verified, 6 flagged) |
 
-- **By category** (`full_verified` vs `baseline`): fundamentals and TTM (40 questions) 100.00% vs 10.98%; quant risk (25) 100.00% vs 0.00%; peer comparison (20) 100.00% vs 4.35%; filing recall (15) 91.11% vs 44.44%.
+- **By category** (`full_verified` vs `baseline`): fundamentals and TTM (40 questions) 100.00% vs 9.88%; quant risk (25) 100.00% vs 0.00%; peer comparison (20) 100.00% vs 4.35%; filing recall (15) 91.11% vs 51.11%.
 - **Filing keyword recall** counts how many of each filing question's three theme keywords the report mentions. All three modes see whole retrieved chunks; `full_verified` makes more revisions because its reports quote more filing figures.
 - **Adversarial verifier suite**: the verifier catches 40 of 40 injected errors with no LLM calls, in under 0.1 ms per case: 10 numeric drifts of 1% to 15%, 8 unit or scale errors, 6 sign flips, 8 figures that appear only in prose, 6 fabricated citations, and 2 empty-claim evasions. It runs offline from `src/finlens/evals/adversarial_verifier.py`.
-- **Cost**: a full three-mode run takes about 15 minutes and $0.84 in `deepseek-flash` calls.
+- **Scope**: the 85 numeric questions ask for 200 values: annual revenue, net income, margins, free cash flow, ROE and debt-to-equity; revenue growth year over year and quarter over quarter; TTM revenue and gross margin; P/E, P/S and P/FCF; volatility, beta, VaR, drawdown, annualized return and the Sharpe ratio. No question asks for a DCF value, an EV multiple or the Sortino ratio.
+- **Numeric hallucination** is the share of a report's structured numeric claims that an audit after the run cannot match to a figure computed for the question's companies. All three modes get the same audit. In `full_verified` that is 1 of 3,711 claims; in `tools_parallel` 9 of 3,590, eight of them a negative risk metric stated without its sign. The baseline never sees the computed figures: of its 393 claims, 304 name a metric the computed set does not hold, mostly figures quoted from filing text that this audit can neither confirm nor refute, and 79 contradict a computed value. Read its rate as the share not confirmed, not the share invented.
+- **Run success** means a report was produced and no data tool failed. The one baseline failure was an answer that was not valid JSON.
+- **Cost**: this run took 20 minutes and $0.87 in `deepseek-flash` calls.
 - Full report, including every failed graph run and each verifier finding behind a flag: [`evals/results/latest_ablation.md`](evals/results/latest_ablation.md).
 
 ## SEC data coverage
@@ -230,20 +234,22 @@ FinLens has no accounts and stores everything locally. These are the outside ser
 | Yahoo Finance via `yfinance` | Market data | Ticker symbols |
 | FRED | When `FRED_API_KEY` is set | A request for the 10-year Treasury series |
 | LLM provider (DeepSeek by default) | Analysis, comparison, manual report refresh and evaluations | Prompts containing the question, computed figures, and retrieved filing text |
+| Hugging Face | First use of the local embedding model (`EMBEDDING_PROVIDER=local`, the default) | A one-time download of `BAAI/bge-small-en-v1.5` by `fastembed`; embedding then runs on your machine |
+| Embedding API | Only with `EMBEDDING_PROVIDER=openai` | Filing text chunks and search queries, to `EMBEDDING_BASE_URL` |
 
 - PostgreSQL listens on `127.0.0.1:5433` only. It holds the company snapshot, filing chunks, the run archive, and LLM call records. Call records keep model, token counts, latency, cost, and status; prompt text is not logged.
-- The API has no authentication. `finlens serve` binds to `127.0.0.1` by default; do not expose it on a public interface.
+- The API has no authentication. `finlens serve` binds to `127.0.0.1` by default; do not expose it on a public interface. It answers only requests addressed to `localhost`, `127.0.0.1`, `[::1]` or the `--host` it was started with, and refuses a `POST` from a browser origin other than itself and the local dev ports 5173 and 3000, so a page on another site cannot call it, even through a domain pointed at this machine.
 - `.env` is git-ignored. The unit tests use recorded fixtures and make no network calls.
 
 ## Status
 
-As of 2026-12-13:
+As of 2026-12-15:
 
 | Area | State | Evidence |
 | :--- | :--- | :--- |
-| CLI and REST/SSE API | Implemented | Offline unit tests; live runs behind the benchmark |
+| CLI and REST/SSE API | Implemented | Offline unit tests; PostgreSQL integration tests; live `snapshot`, `ingest`, `analyze`, `compare` and API runs on 2026-12-15 |
 | Offline quality gate | Passing | GitHub Actions on every push to `main`: ruff, format check, mypy, pytest |
-| Benchmark | Run 2026-12-10 | [`evals/results/latest_ablation.md`](evals/results/latest_ablation.md) |
+| Benchmark | Run 2026-12-15 | [`evals/results/latest_ablation.md`](evals/results/latest_ablation.md) |
 | SEC coverage census | Run 2026-12-10 | [SEC data coverage](#sec-data-coverage) |
 | Company discovery and screening | Implemented | Local bulk import and PostgreSQL API integration tests |
 | Market and report updates | Implemented | Live market import and single-company snapshot, simulated scheduled checks and PostgreSQL report refresh with replayed model responses |
@@ -285,9 +291,11 @@ uv run pytest tests/unit -v
 Benchmark inputs are committed under `evals/dataset/`: a frozen data snapshot of the 15 companies (`eval_snapshot_15.json`) and the 100 golden questions (`sp500_golden_100.jsonl`).
 
 ```bash
-# All three modes, 100 questions: needs LLM_API_KEY, about 15 minutes and $0.84
+# All three modes, 100 questions: needs LLM_API_KEY, about 20 minutes and $0.87
 uv run finlens eval --modes baseline,tools_parallel,full_verified --limit 100
 ```
+
+Only a run of all three modes over every question replaces `evals/results/latest_ablation.*`. A run with fewer modes or a lower `--limit` is written to `partial_ablation.*` beside it, which git ignores.
 
 Two flags update the dataset before the run, and the full benchmark still runs afterwards:
 
@@ -313,17 +321,17 @@ src/finlens/
 └── cli/               # Typer CLI commands
 ```
 
-`tests/unit/test_architecture_boundaries.py` enforces:
+`tests/unit/test_architecture_boundaries.py` enforces the first two rules; the third is checked in review:
 
 - `domain/` never imports `providers`, `storage`, `rag`, `agents`, `api`, `cli`, or any network, database or LLM SDK (`httpx`, `requests`, `psycopg`, `yfinance`, `openai`, `langchain`, `langgraph`).
-- `providers/` and `storage/` may import `domain/` and `config.py`, never `agents/` or `api/`.
+- `providers/` and `storage/` may import `domain/` and `config.py`, never `agents/`, `api/` or `cli/`.
 - `api/` and `cli/` only compose; business logic lives in `domain/` or `agents/`.
 
 ### Numeric integrity
 
 - **Zero LLM arithmetic**: ratios, DCF valuations, sensitivity grids, volatility, VaR, drawdown, Beta and Sharpe are computed in `domain/`.
 - **Explicit provenance**: every reported figure carries a `Provenance` record (`source`, `identifier`, `as_of_date`, optional `formula`) naming where that exact value came from.
-- **No silent fallbacks**: a missing value is `None` with a warning, never `0.0`; a default used in place of a missing input (such as beta 1.1 in the DCF WACC) is stated in the ledger.
+- **No silent fallbacks**: a missing value is `None` with a warning, never `0.0`; a default used in place of a missing input (such as beta 1.1 in the DCF WACC) is stated in the ledger. Warnings from `domain/` reach the report's worker notes and the `snapshot` output.
 - **Strict contracts**: Pydantic v2 models use `ConfigDict(extra="forbid")` and explicit units (`USD`, `USD_M`, `USD_B`, `ratio`, `pct`, `shares`, `multiple`, `days`).
 
 ### Before every commit
@@ -338,6 +346,9 @@ src/finlens/
 - **US filers only.** FinLens reads 10-K and 10-Q filings; foreign issuers on 20-F or 40-F and companies listed only outside the US are not supported. See [SEC data coverage](#sec-data-coverage) for how many companies that leaves.
 - **Live report market data is unofficial.** Prices, beta inputs, and market cap come from `yfinance`, which wraps Yahoo Finance endpoints that can change or rate-limit without notice.
 - **The verifier checks numbers and citations, not judgment.** A fully verified report can still draw a weak conclusion from correct figures.
+- **The prose check reads dollar amounts, percentages (`%` or the word percent) and multiples (`x` or `×`).** A bare ratio in a sentence, such as a beta, is checked only when the report also lists it as a structured claim. A dollar figure must be within 1% of the verified value, so `$3.0 trillion` for $3.03 trillion is reported as unbacked. A prose figure is matched against all verified figures of the report, not against the company named beside it.
+- **Total debt can be understated.** FinLens reads one long-term debt tag and adds the current portion when that tag excludes it. Short-term borrowings and commercial paper reported next to `LongTermDebt` are not added: by the filers' own XBRL tags on 2026-12-15 this leaves out 2.5% of `AAPL`'s debt, 0.7% of `AMZN`'s, 13.6% of `JNJ`'s and 14.7% of `WMT`'s, which carries into net debt, EV multiples and the DCF equity value. Filers tag these lines inconsistently, so adding them blindly would double count others.
+- **Each filing is indexed in part.** A filing contributes the first five chunks of each section, 25 chunks at most, in the order the sections appear. Of a 10-K's risk factors and MD&A that is roughly the first 10,000 characters each, and a section late in the filing can be left out altogether: in the latest 10-Ks of the 15 benchmark companies (2026-12-15) MD&A has chunks for 12 and none for `META`, `WMT` and `CRM`. In `MSFT`, `V`, `WMT` and `MA`, lines inside the text that begin with an item number split MD&A into short pieces, of which only the longest is kept.
 - **Benchmark results are one run.** Model output varies, so verifier repair and flag counts change between runs.
 - **Screening uses a point-in-time snapshot.** The daily scheduler runs inside `finlens serve`. Nasdaq classifications and market caps are incomplete and can differ from live Yahoo Finance data used by individual reports.
 
