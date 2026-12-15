@@ -435,6 +435,8 @@ _SINGLE_CAPEX_TAGS = (
     "PaymentsToAcquireMachineryAndEquipment",
     "PaymentsToAcquireOtherProductiveAssets",
 )
+# The same, except that at a property company it leaves out the buildings it buys
+_IMPROVEMENTS_TAG = "PaymentsForCapitalImprovements"
 _ASSET_PURCHASE_TAG = re.compile(
     r"^Payments(ToAcquire|For|ToDevelop|ToExplore).*(Propert|Equipment|ProductiveAssets"
     r"|CapitalImprov|Construction|RealEstate|OilAndGas|Mining|Building|Furniture|Software"
@@ -443,14 +445,27 @@ _ASSET_PURCHASE_TAG = re.compile(
 
 
 def _capex_tags(us_gaap: dict[str, Any], tag_chain: tuple[str, ...]) -> tuple[str, ...]:
-    purchases = {
-        tag: values
-        for tag in us_gaap
-        if _ASSET_PURCHASE_TAG.search(tag) and (values := _full_year_values(us_gaap, tag))
-    }
-    newest = max((end for values in purchases.values() for end in values), default=None)
-    filed = [tag for tag, values in purchases.items() if newest in values]
-    if len(filed) == 1 and filed[0] in _SINGLE_CAPEX_TAGS:
+    purchases = [tag for tag in us_gaap if _ASSET_PURCHASE_TAG.search(tag)]
+    newest = max(
+        (end for tag in purchases for end in _full_year_values(us_gaap, tag)), default=None
+    )
+    if newest is None:
+        return tag_chain
+    # Any length of period counts: a merger can split the year into two
+    filed = [
+        tag
+        for tag in purchases
+        if any(
+            item.get("form") in ANNUAL_FORMS and item.get("end") == newest.isoformat()
+            for item in us_gaap[tag].get("units", {}).get("USD", [])
+        )
+    ]
+    if len(filed) != 1:
+        return tag_chain
+    is_property_company = any(tag.startswith("RealEstate") for tag in us_gaap)
+    if filed[0] in _SINGLE_CAPEX_TAGS or (
+        filed[0] == _IMPROVEMENTS_TAG and not is_property_company
+    ):
         return (filed[0], *tag_chain)
     return tag_chain
 

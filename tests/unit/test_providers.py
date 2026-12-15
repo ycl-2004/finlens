@@ -745,8 +745,15 @@ def test_growth_compares_one_tag_when_the_newest_year_drops_contract_revenue() -
             },
             None,
         ),
-        # Landlords file improvements under a standard tag and purchases under their own
-        ({"PaymentsForCapitalImprovements": 0.3e9}, None),
+        # Corning's only one. Landlords file improvements under it and purchases under their own
+        ({"PaymentsForCapitalImprovements": 1.3e9}, 1.3e9),
+        (
+            {
+                "PaymentsForCapitalImprovements": 0.3e9,
+                "RealEstateInvestmentPropertyNet": 9e9,
+            },
+            None,
+        ),
         (
             {
                 "PaymentsToAcquirePropertyPlantAndEquipment": 2e9,
@@ -767,3 +774,18 @@ def test_one_kind_of_capital_expenditure_counts_only_when_it_is_the_only_one(
         ticker="TEST", cik="0000000001", payload={"facts": {"us-gaap": gaap}}
     )
     assert statements[-1].capex == expected
+
+
+@pytest.mark.unit
+def test_a_year_split_by_a_merger_is_no_single_kind_of_capital_expenditure() -> None:
+    buyers_part = {"start": "2025-02-08", "end": "2025-12-31", "val": 168e6}  # BALY
+    split = {"units": {"USD": [buyers_part | {"form": "10-K", "filed": "2026-02-20"}]}}
+    gaap = {
+        "Revenues": _revenue_facts({2025: 2.5e9}),
+        "PaymentsForCapitalImprovements": _revenue_facts({2025: 161e6}),
+        "PaymentsToAcquirePropertyPlantAndEquipment": split,
+    }
+    statements = parse_companyfacts_to_annual_statements(
+        ticker="TEST", cik="0000000001", payload={"facts": {"us-gaap": gaap}}
+    )
+    assert statements[-1].capex is None
