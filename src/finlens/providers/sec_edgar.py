@@ -20,6 +20,9 @@ from finlens.domain.tickers import canonical_ticker
 SEC_TICKERS_URL = "https://www.sec.gov/files/company_tickers.json"
 SEC_COMPANYFACTS_URL = "https://data.sec.gov/api/xbrl/companyfacts/CIK{cik}.json"
 
+_CONTRACT_REVENUE_TAG = "RevenueFromContractWithCustomerExcludingAssessedTax"
+_TOTAL_REVENUE_TAG = "Revenues"
+
 # Ordered US-GAAP fallback chains: (field_name, expected_unit, is_flow_metric, tag_priority_list)
 _GAAP_TAG_SPECS: tuple[tuple[str, str, bool, tuple[str, ...]], ...] = (
     (
@@ -27,8 +30,8 @@ _GAAP_TAG_SPECS: tuple[tuple[str, str, bool, tuple[str, ...]], ...] = (
         "USD",
         True,
         (
-            "RevenueFromContractWithCustomerExcludingAssessedTax",
-            "Revenues",
+            _CONTRACT_REVENUE_TAG,
+            _TOTAL_REVENUE_TAG,
             "SalesRevenueNet",
             "RevenueFromContractWithCustomerIncludingAssessedTax",
         ),
@@ -216,6 +219,43 @@ _NONCURRENT_DEBT_TAGS = frozenset(
 )
 
 
+def _full_year_values(us_gaap: dict[str, Any], tag: str) -> dict[date, float]:
+    """Latest filed full-year USD value of a flow tag, per period end."""
+    latest: dict[date, tuple[date, float]] = {}
+    for item in us_gaap.get(tag, {}).get("units", {}).get("USD", []):
+        if not _is_full_year_fact(item, is_flow=True):
+            continue
+        end, filed, val = (
+            _parse_iso_date(item.get("end")),
+            _parse_iso_date(item.get("filed")),
+            item.get("val"),
+        )
+        if end is None or filed is None or not isinstance(val, int | float):
+            continue
+        if end not in latest or filed > latest[end][0]:
+            latest[end] = (filed, float(val))
+    return {end: val for end, (_, val) in latest.items()}
+
+
+def _tags_by_priority(
+    us_gaap: dict[str, Any], field_name: str, tag_chain: tuple[str, ...]
+) -> tuple[str, ...]:
+    """The order to read a field's tags in for this company.
+
+    Revenue from customer contracts leaves out premiums, interest, rent and membership fees. When
+    the newest fiscal year also has a larger `Revenues`, that one is the income statement total.
+    The choice covers every year and quarter, so growth and derived Q4 compare like with like.
+    """
+    if field_name != "revenue":
+        return tag_chain
+    contract = _full_year_values(us_gaap, _CONTRACT_REVENUE_TAG)
+    total = _full_year_values(us_gaap, _TOTAL_REVENUE_TAG)
+    newest = max((*contract, *total), default=None)
+    if newest in contract and newest in total and total[newest] > contract[newest]:
+        return (_TOTAL_REVENUE_TAG, *(tag for tag in tag_chain if tag != _TOTAL_REVENUE_TAG))
+    return tag_chain
+
+
 def parse_companyfacts_to_annual_statements(
     *,
     ticker: str,
@@ -232,7 +272,7 @@ def parse_companyfacts_to_annual_statements(
     by_year: dict[int, dict[str, tuple[date, date, float, str]]] = {}
 
     for field_name, expected_unit, is_flow, tag_chain in _GAAP_TAG_SPECS:
-        for tag in tag_chain:
+        for tag in _tags_by_priority(us_gaap, field_name, tag_chain):
             tag_obj = us_gaap.get(tag)
             if not isinstance(tag_obj, dict):
                 continue
@@ -444,7 +484,7 @@ def parse_companyfacts_to_quarterly_statements(
     for field_name, expected_unit, is_flow, tag_chain in _GAAP_TAG_SPECS:
         if field_name not in quarterly_fields:
             continue
-        for tag in tag_chain:
+        for tag in _tags_by_priority(us_gaap, field_name, tag_chain):
             tag_obj = us_gaap.get(tag)
             if not isinstance(tag_obj, dict):
                 continue

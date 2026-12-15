@@ -469,3 +469,70 @@ def test_total_debt_adds_current_portion_to_noncurrent_only_tags(
     )[-1]
     assert latest.total_debt == pytest.approx(total)
     assert latest.source_tags["total_debt"] == source
+
+
+def _revenue_facts(values: dict[int, float], *, quarterly: bool = False) -> dict[str, object]:
+    """One 10-K revenue fact per year and, on request, its first three quarters at 20% each."""
+    facts: list[dict[str, object]] = []
+    for year, val in values.items():
+        facts.append(
+            {
+                "start": f"{year}-01-01",
+                "end": f"{year}-12-31",
+                "val": val,
+                "fp": "FY",
+                "form": "10-K",
+                "filed": f"{year + 1}-02-20",
+            }
+        )
+        if quarterly:
+            for start, end in (("01-01", "03-31"), ("04-01", "06-30"), ("07-01", "09-30")):
+                facts.append(
+                    {
+                        "start": f"{year}-{start}",
+                        "end": f"{year}-{end}",
+                        "val": val * 0.2,
+                        "fp": "Q",
+                        "form": "10-Q",
+                        "filed": f"{year}-11-01",
+                    }
+                )
+    return {"units": {"USD": facts}}
+
+
+_CONTRACT_REVENUE = "RevenueFromContractWithCustomerExcludingAssessedTax"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("contract", "total", "expected"),
+    [
+        # An insurer: customer contracts are a sliver of the total on the income statement
+        ({2024: 2e9, 2025: 2.4e9}, {2024: 70e9, 2025: 77e9}, [70e9, 77e9]),
+        # `Revenues` below the contract figure is a component, not the total
+        ({2024: 9e8, 2025: 1e9}, {2024: 7e7, 2025: 8e7}, [9e8, 1e9]),
+        # A company that stopped filing `Revenues` stays on one basis, or growth would be false
+        ({2024: 90e9, 2025: 95e9}, {2024: 100e9}, [90e9, 95e9]),
+    ],
+)
+def test_annual_revenue_is_the_total_when_contract_revenue_is_only_part_of_it(
+    contract: dict[int, float], total: dict[int, float], expected: list[float]
+) -> None:
+    gaap = {_CONTRACT_REVENUE: _revenue_facts(contract), "Revenues": _revenue_facts(total)}
+    statements = parse_companyfacts_to_annual_statements(
+        ticker="ZZZ", cik="0000000001", payload={"facts": {"us-gaap": gaap}}, years=5
+    )
+    assert [s.revenue for s in statements] == expected
+
+
+@pytest.mark.unit
+def test_quarterly_revenue_uses_the_same_tag_as_the_annual_total() -> None:
+    gaap = {
+        _CONTRACT_REVENUE: _revenue_facts({2025: 10e9}, quarterly=True),
+        "Revenues": _revenue_facts({2025: 50e9}, quarterly=True),
+    }
+    quarters = parse_companyfacts_to_quarterly_statements(
+        ticker="ZZZ", cik="0000000001", payload={"facts": {"us-gaap": gaap}}, quarters=4
+    )
+    assert [q.revenue for q in quarters] == pytest.approx([10e9, 10e9, 10e9, 20e9])
+    assert {q.source_tags["revenue"] for q in quarters} == {"Revenues", "Revenues(derived_Q4)"}
