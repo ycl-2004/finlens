@@ -193,17 +193,25 @@ More detail: [`docs/architecture.md`](docs/architecture.md) and [`docs/adr/001-d
 
 | Mode | Numerical accuracy | Numeric hallucination | Citation ID validity | Filing keyword recall | Run success | P95 latency | Verifier repairs |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| `baseline`: retrieval only, no XBRL or risk tools | **5.50%** | 97.46% | 100.00% | 51.11% | 99.00% | 8,735 ms | 0 |
-| `tools_parallel`: + XBRL and risk tools, parallel graph | **100.00%** | 0.25% | 99.83% | 93.33% | 100.00% | 69,379 ms | 0 |
-| `full_verified`: + verifier loop | **100.00%** | 0.03% | 100.00% | 91.11% | 100.00% | 100,700 ms | **26** (94 verified, 6 flagged) |
+| `baseline`: retrieval only, no XBRL or risk tools | **8.61%** | 15.36% | 100.00% | 55.56% | 100.00% | 10,534 ms | 0 |
+| `tools_parallel`: + XBRL and risk tools, parallel graph | **100.00%** | 0.03% | 100.00% | 84.45% | 100.00% | 88,602 ms | 0 |
+| `full_verified`: + verifier loop | **100.00%** | 0.03% | 100.00% | 86.67% | 100.00% | 96,869 ms | **23** (91 verified, 9 flagged) |
 
-- **By category** (`full_verified` vs `baseline`): fundamentals and TTM (40 questions) 100.00% vs 9.88%; quant risk (25) 100.00% vs 0.00%; peer comparison (20) 100.00% vs 4.35%; filing recall (15) 91.11% vs 51.11%.
-- **Filing keyword recall** counts how many of each filing question's three theme keywords the report mentions. All three modes see whole retrieved chunks; `full_verified` makes more revisions because its reports quote more filing figures.
+- **By category** (`full_verified` vs `baseline`): fundamentals and TTM (40 questions) 100.00% vs 13.41%; quant risk (25) 100.00% vs 2.00%; peer comparison (20) 100.00% vs 7.79%; filing recall (15) 86.67% vs 55.56%.
+- **Filing keyword recall** counts how many of each filing question's three theme keywords the report mentions. It shows whether a report covers the themes of the filing, not how well retrieval works: the benchmark retrieves from a frozen sample of 30 chunks per company, and four of those picked at random already carry 47% of the keywords. All three modes see whole retrieved chunks.
 - **Adversarial verifier suite**: the verifier catches 40 of 40 injected errors with no LLM calls, in under 0.1 ms per case: 10 numeric drifts of 1% to 15%, 8 unit or scale errors, 6 sign flips, 8 figures that appear only in prose, 6 fabricated citations, and 2 empty-claim evasions. It runs offline from `src/finlens/evals/adversarial_verifier.py`.
-- **Scope**: the 85 numeric questions ask for 200 values: annual revenue, net income, margins, free cash flow, ROE and debt-to-equity; revenue growth year over year and quarter over quarter; TTM revenue and gross margin; P/E, P/S and P/FCF; volatility, beta, VaR, drawdown, annualized return and the Sharpe ratio. No question asks for a DCF value, an EV multiple or the Sortino ratio.
-- **Numeric hallucination** is the share of a report's structured numeric claims that an audit after the run cannot match to a figure computed for the question's companies. All three modes get the same audit. In `full_verified` that is 1 of 3,711 claims; in `tools_parallel` 9 of 3,590, eight of them a negative risk metric stated without its sign. The baseline never sees the computed figures: of its 393 claims, 304 name a metric the computed set does not hold, mostly figures quoted from filing text that this audit can neither confirm nor refute, and 79 contradict a computed value. Read its rate as the share not confirmed, not the share invented.
-- **Run success** means a report was produced and no data tool failed. The one baseline failure was an answer that was not valid JSON.
-- **Cost**: this run took 20 minutes and $0.87 in `deepseek-flash` calls.
+- **Scope**: the 85 numeric questions ask for 209 values: annual revenue, net income, margins, free cash flow, ROE and debt-to-equity; revenue growth year over year and quarter over quarter; TTM revenue and gross margin; P/E, P/S and P/FCF; volatility, beta, VaR, drawdown, annualized return and the Sharpe ratio. No question asks for a DCF value, an EV multiple or the Sortino ratio. Accuracy is scored on the values FinLens can compute: four questions also name a gross margin FinLens cannot compute (the TTM one of `COST`, `WMT` and `LLY`, the annual one of `V` and `MA`), and those values are not among the 209.
+- **Numeric hallucination** is the share of a report's distinct structured numeric claims that neither source of evidence stands behind: the claim does not equal the computed figure it names, and the retrieved filing text does not print the figures it states. All three modes get the same audit after the run:
+
+  | Mode | Claims | Equal the computed figure | Printed in the retrieved filings | Contradict the computed figure | In neither source |
+  | :--- | :---: | :---: | :---: | :---: | :---: |
+  | `baseline` | 384 | 19 | 306 | 26 | 33 |
+  | `tools_parallel` | 3,668 | 3,666 | 1 | 1 | 0 |
+  | `full_verified` | 3,875 | 3,874 | 0 | 1 | 0 |
+
+  The baseline mostly quotes its excerpts (306 of its 384 claims are printed there) but cannot reach what the questions ask for. The contradiction in `tools_parallel` is a drawdown stated without its minus sign. The one in `full_verified` is a coverage ratio labelled `multiple` instead of `ratio`; the run predates the rule that reads the two units as the same, so one of the 9 flags is that label. The other 8 reports were flagged for figures in their prose that no computed result or retrieved filing backs, such as a worked example on a $1,000,000 position. "Printed in the retrieved filings" means the amount appears there, not that it belongs to the line or the period the claim names. Inside a report the verifier stays stricter than this audit: a claim must name a computed figure and equal it.
+- **Run success** means a report was produced and no data tool failed.
+- **Cost**: this run took about 20 minutes and $0.89 in `deepseek-flash` calls.
 - Full report, including every failed graph run and each verifier finding behind a flag: [`evals/results/latest_ablation.md`](evals/results/latest_ablation.md).
 
 ## SEC data coverage
@@ -291,7 +299,7 @@ uv run pytest tests/unit -v
 Benchmark inputs are committed under `evals/dataset/`: a frozen data snapshot of the 15 companies (`eval_snapshot_15.json`) and the 100 golden questions (`sp500_golden_100.jsonl`).
 
 ```bash
-# All three modes, 100 questions: needs LLM_API_KEY, about 20 minutes and $0.87
+# All three modes, 100 questions: needs LLM_API_KEY, about 20 minutes and $0.90
 uv run finlens eval --modes baseline,tools_parallel,full_verified --limit 100
 ```
 
@@ -348,7 +356,9 @@ src/finlens/
 - **The verifier checks numbers and citations, not judgment.** A fully verified report can still draw a weak conclusion from correct figures.
 - **The prose check reads dollar amounts, percentages (`%` or the word percent) and multiples (`x` or `×`).** A bare ratio in a sentence, such as a beta, is checked only when the report also lists it as a structured claim. A dollar figure must be within 1% of the verified value, so `$3.0 trillion` for $3.03 trillion is reported as unbacked. A prose figure is matched against all verified figures of the report, not against the company named beside it.
 - **Total debt can be understated.** FinLens reads one long-term debt tag and adds the current portion when that tag excludes it. Short-term borrowings and commercial paper reported next to `LongTermDebt` are not added: by the filers' own XBRL tags on 2026-12-15 this leaves out 2.5% of `AAPL`'s debt, 0.7% of `AMZN`'s, 13.6% of `JNJ`'s and 14.7% of `WMT`'s, which carries into net debt, EV multiples and the DCF equity value. Filers tag these lines inconsistently, so adding them blindly would double count others.
-- **Each filing is indexed in part.** A filing contributes the first five chunks of each section, 25 chunks at most, in the order the sections appear. Of a 10-K's risk factors and MD&A that is roughly the first 10,000 characters each, and a section late in the filing can be left out altogether: in the latest 10-Ks of the 15 benchmark companies (2026-12-15) MD&A has chunks for 12 and none for `META`, `WMT` and `CRM`. In `MSFT`, `V`, `WMT` and `MA`, lines inside the text that begin with an item number split MD&A into short pieces, of which only the longest is kept.
+- **Revenue can be off when a company tags it twice.** Some companies file both `Revenues` and revenue from customer contracts, which leaves out premiums, interest, rent and membership fees. FinLens reads `Revenues` for every period when it is the larger of the two in the newest fiscal year (`MET`, `COF`, `WMT`, `AMT`). For calendar 2025, 38 SEC filers had a smaller `Revenues` than contract revenue; there FinLens keeps the contract figure, which can overstate the total (`WMB`: $14.9 billion against $11.95 billion). A period filed under only one of the tags falls back to that tag, which affects the annual series of 12 of the 226 companies read this way.
+- **Filings are indexed whole, with three gaps.** The cover page and the table of contents are left out, and so is anything past 1,000,000 characters of cleaned text (the longest 10-K among the 15 benchmark companies has 516,000). In a 10-Q, Part I and Part II reuse item numbers, so `Item1` holds both the financial statements and legal proceedings. A chunk is at most 320 words of whole sentences; 4.4% of chunks, mostly statement tables, are longer than the 512 tokens the embedding model reads, so their vector covers the first part only while keyword search covers all of it.
+- **The first report on a company waits for indexing.** Its latest 10-K, 10-Q and 8-K come to about 340 chunks, and the local embedding model handles 3 to 10 chunks per second on an Apple M4 laptop (the low end in Low Power Mode), so indexing takes from half a minute to two minutes. `finlens ingest TICKER` does it ahead of time; later reports reuse the index until a newer filing appears. They reuse it as stored, so an index built before a change to the chunker stays until `finlens ingest TICKER` rebuilds it.
 - **Benchmark results are one run.** Model output varies, so verifier repair and flag counts change between runs.
 - **Screening uses a point-in-time snapshot.** The daily scheduler runs inside `finlens serve`. Nasdaq classifications and market caps are incomplete and can differ from live Yahoo Finance data used by individual reports.
 
