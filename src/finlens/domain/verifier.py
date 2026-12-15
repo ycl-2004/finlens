@@ -605,6 +605,12 @@ def verify_report_claims(
         feedback_lines.append(f"- [NUMERIC] {err}")
     for err in unverified_prose_numeric:
         feedback_lines.append(f"- [PROSE_NUMERIC] {err}")
+    if unverified_prose_numeric:
+        feedback_lines.append(
+            "For each [PROSE_NUMERIC] figure: delete it, with its sentence if nothing is left to "
+            "say, or put the ledger figure in its place. Do not write another computed or example "
+            "figure instead."
+        )
     for err in unverified_citations:
         feedback_lines.append(f"- [CITATION] {err}")
     if unverified_citations and valid_chunk_ids:

@@ -583,3 +583,24 @@ def test_a_ratio_may_be_stated_as_a_multiple(
         reported_val=reported, reported_unit=unit, actual_val=12.87, actual_unit="ratio"
     )
     assert (result is not None and result[0]) is verified
+
+
+@pytest.mark.unit
+def test_feedback_on_an_unbacked_prose_figure_asks_to_delete_it() -> None:
+    ledger = _computed_ledger(gross_margin_pct=(52.0, "pct"))
+
+    def check(prose: str) -> str:
+        return verify_report_claims(
+            numeric_claims=[],
+            citation_claims=[],
+            ground_truth_metrics=ledger,
+            retrieved_chunks=[],
+            report_markdown=prose,
+            revision_count=0,
+            max_revisions=2,
+        ).revision_feedback
+
+    example = check("Gross margin is 52.00%. A $1,000,000 position would lose $12,000.")
+    assert "$1,000,000" in example
+    assert "delete it" in example
+    assert "delete it" not in check("Gross margin is 52.00%.")
