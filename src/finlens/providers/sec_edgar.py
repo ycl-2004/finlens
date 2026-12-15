@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+import re
 import time
 from datetime import date
 from typing import Any, Literal
@@ -348,6 +349,32 @@ _EXPENSE_LINES = (
 )
 
 
+# Tags for one kind of capital expenditure, which is all of it when a company files no other kind
+_SINGLE_CAPEX_TAGS = (
+    "PaymentsToAcquireOtherPropertyPlantAndEquipment",
+    "PaymentsToAcquireMachineryAndEquipment",
+    "PaymentsToAcquireOtherProductiveAssets",
+)
+_ASSET_PURCHASE_TAG = re.compile(
+    r"^Payments(ToAcquire|For|ToDevelop|ToExplore).*(Propert|Equipment|ProductiveAssets"
+    r"|CapitalImprov|Construction|RealEstate|OilAndGas|Mining|Building|Furniture|Software"
+    r"|Vehicle|Timber|Land)"
+)
+
+
+def _capex_tags(us_gaap: dict[str, Any], tag_chain: tuple[str, ...]) -> tuple[str, ...]:
+    purchases = {
+        tag: values
+        for tag in us_gaap
+        if _ASSET_PURCHASE_TAG.search(tag) and (values := _full_year_values(us_gaap, tag))
+    }
+    newest = max((end for values in purchases.values() for end in values), default=None)
+    filed = [tag for tag, values in purchases.items() if newest in values]
+    if len(filed) == 1 and filed[0] in _SINGLE_CAPEX_TAGS:
+        return (filed[0], *tag_chain)
+    return tag_chain
+
+
 def _tags_by_priority(
     us_gaap: dict[str, Any], field_name: str, tag_chain: tuple[str, ...]
 ) -> tuple[str, ...]:
@@ -360,6 +387,8 @@ def _tags_by_priority(
     for a component or before eliminations, so a revenue figure that alone adds up with the year's
     costs and profit wins over the larger one.
     """
+    if field_name == "capex":
+        return _capex_tags(us_gaap, tag_chain)
     if field_name not in _PART_AND_TOTAL_TAGS:
         return tag_chain
     part_tag, total_tag = _PART_AND_TOTAL_TAGS[field_name]

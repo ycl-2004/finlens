@@ -729,3 +729,41 @@ def test_growth_compares_one_tag_when_the_newest_year_drops_contract_revenue() -
         ticker="ZZZ", cik="0000000001", payload={"facts": {"us-gaap": gaap}}, years=5
     )
     assert [s.revenue for s in statements] == [16.4e9, 17.0e9]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("purchases", "expected"),
+    [
+        # Lilly's only purchase of long-lived assets
+        ({"PaymentsToAcquireOtherPropertyPlantAndEquipment": 7.8e9}, 7.8e9),
+        # One kind of several is not all of it
+        (
+            {
+                "PaymentsToAcquireOtherPropertyPlantAndEquipment": 0.1e9,
+                "PaymentsToAcquireOilAndGasPropertyAndEquipment": 4e9,
+            },
+            None,
+        ),
+        # Landlords file improvements under a standard tag and purchases under their own
+        ({"PaymentsForCapitalImprovements": 0.3e9}, None),
+        (
+            {
+                "PaymentsToAcquirePropertyPlantAndEquipment": 2e9,
+                "PaymentsToAcquireMachineryAndEquipment": 0.5e9,
+            },
+            2e9,
+        ),
+    ],
+)
+def test_one_kind_of_capital_expenditure_counts_only_when_it_is_the_only_one(
+    purchases: dict[str, float], expected: float | None
+) -> None:
+    gaap = {
+        "Revenues": _revenue_facts({2025: 50e9}),
+        **{tag: _revenue_facts({2025: value}) for tag, value in purchases.items()},
+    }
+    statements = parse_companyfacts_to_annual_statements(
+        ticker="TEST", cik="0000000001", payload={"facts": {"us-gaap": gaap}}
+    )
+    assert statements[-1].capex == expected
