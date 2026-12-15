@@ -334,6 +334,29 @@ def serve(
     uvicorn.run(create_app(schedule_market=True, extra_hosts=[host]), host=host, port=port)
 
 
+@app.command("check-sources")
+def check_sources() -> None:
+    """Compare the benchmark's frozen figures with the printed filings and Nasdaq. No LLM calls."""
+    import json
+    from pathlib import Path
+
+    from finlens.evals.build_dataset import EVAL_SNAPSHOT_PATH
+    from finlens.evals.source_check import SOURCE_CHECK_PATH, check_snapshot, render_source_check
+    from finlens.providers.sec_edgar import SecEdgarProvider
+
+    settings = get_settings()
+    root = Path(__file__).resolve().parents[3]
+    snapshot = json.loads((root / EVAL_SNAPSHOT_PATH).read_bytes())
+    sec = SecEdgarProvider(
+        user_agent=settings.sec_user_agent, rate_limit_rps=settings.sec_rate_limit_rps
+    )
+    results = asyncio.run(check_snapshot(snapshot, sec))
+    report = render_source_check(snapshot["snapshot_date"], results)
+    (root / SOURCE_CHECK_PATH).write_text(report, encoding="utf-8")
+    agreed, differ = (sum(r.agrees is outcome for r in results) for outcome in (True, False))
+    console.print(f"{agreed:,} figures agree and {differ} differ. See {SOURCE_CHECK_PATH}.")
+
+
 @app.command("eval")
 def run_eval(
     modes: str = typer.Option(
