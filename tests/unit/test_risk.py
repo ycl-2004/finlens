@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from datetime import date, timedelta
 
 import pytest
@@ -154,3 +155,39 @@ def test_risk_benchmark_edge_cases_and_200d_moving_averages() -> None:
     assert "price_vs_sma200_pct" in risk.metrics
     assert "sortino_ratio" in risk.metrics
     assert "calmar_ratio" in risk.metrics
+
+
+@pytest.mark.unit
+def test_sortino_uses_downside_deviation_over_all_observations() -> None:
+    returns = [0.01, -0.02, 0.03, -0.01]
+    closes = [100.0]
+    for r in returns:
+        closes.append(closes[-1] * (1.0 + r))
+
+    risk = compute_risk_metrics(ticker="SORT", bars=_bars_from_closes(closes), risk_free_rate=0.0)
+
+    # Shortfalls below a 0% target: -0.02 and -0.01 over 4 observations
+    downside_vol = math.sqrt((0.02**2 + 0.01**2) / 4) * math.sqrt(252)
+    expected = (sum(returns) / 4 * 252) / downside_vol
+    assert expected == pytest.approx(3.5496, abs=1e-4)
+    assert risk.metrics["sortino_ratio"].value == pytest.approx(expected, abs=1e-3)
+
+    # No day below the target: omitted with a warning, never a division by zero
+    rising = compute_risk_metrics(
+        ticker="UP", bars=_bars_from_closes([100.0, 101.0, 103.0, 104.0]), risk_free_rate=0.0
+    )
+    assert "sortino_ratio" not in rising.metrics
+    assert any("Sortino ratio omitted" in w for w in rising.warnings)
+
+
+@pytest.mark.unit
+def test_beta_pairs_returns_over_the_same_days_when_a_bar_is_missing() -> None:
+    closes = [100.0, 103.0, 99.0, 104.0, 101.0, 107.0, 105.0, 110.0]
+    full = _bars_from_closes(closes)
+    with_gap = [b for i, b in enumerate(full) if i != 3]
+
+    # An asset identical to its benchmark has beta 1 whichever side lacks a day
+    missing_stock_bar = compute_risk_metrics(ticker="GAP", bars=with_gap, benchmark_bars=full)
+    missing_bench_bar = compute_risk_metrics(ticker="GAP", bars=full, benchmark_bars=with_gap)
+    assert missing_stock_bar.beta == pytest.approx(1.0, abs=1e-9)
+    assert missing_bench_bar.beta == pytest.approx(1.0, abs=1e-9)

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Literal, NamedTuple
 
 from finlens.domain.schemas import (
     AnnualFinancialStatement,
@@ -13,8 +13,134 @@ from finlens.domain.schemas import (
     MetricValue,
     Provenance,
     ProvenanceSource,
+    RatioSummary,
     TTMSummary,
 )
+
+EQUITY_RISK_PREMIUM = 0.05
+DEFAULT_DCF_BETA = 1.1
+DCF_WACC_BOUNDS = (0.07, 0.145)
+DCF_GROWTH_BOUNDS = (0.04, 0.18)
+DEFAULT_DCF_GROWTH = 0.10
+DCF_TERMINAL_GROWTH = 0.025
+_FINANCIAL_SECTORS = {"financial services", "financials"}
+
+
+class DCFPlan(NamedTuple):
+    """DCF assumptions for one company, or the reason the model does not apply."""
+
+    inputs: DCFInputs | None
+    wacc_formula: str
+    growth_formula: str
+    notes: list[str]  # skipped model or defaulted input, for the report ledger
+
+
+def derive_dcf_inputs(
+    *,
+    ticker: str,
+    latest: AnnualFinancialStatement,
+    market: MarketSnapshot,
+    risk_free_rate: float,
+    beta: float | None,
+    ratios: RatioSummary | None = None,
+    ttm: TTMSummary | None = None,
+) -> DCFPlan:
+    """Choose the DCF assumptions every entry point shares (report, API snapshot, CLI snapshot).
+
+    Base FCF is TTM when positive, else the latest annual figure. Shares are the live count, so a
+    split after the 10-K does not distort the implied price. The discount rate is a CAPM cost of
+    equity on the Blume-adjusted beta; growth is half the historical revenue CAGR. Both are clamped,
+    and every default is stated in `notes` and in the formula strings.
+    """
+    wacc_low, wacc_high = DCF_WACC_BOUNDS
+    growth_low, growth_high = DCF_GROWTH_BOUNDS
+    wacc_formula = (
+        f"rf + blume_beta * {EQUITY_RISK_PREMIUM} (clamped {wacc_low:.0%}-{wacc_high:.1%})"
+    )
+    growth_formula = f"clamp(0.5 * historical_revenue_cagr, {growth_low:.0%}, {growth_high:.0%})"
+    notes: list[str] = []
+
+    def skipped(reason: str) -> DCFPlan:
+        return DCFPlan(None, wacc_formula, growth_formula, [reason])
+
+    if (market.sector or "").lower() in _FINANCIAL_SECTORS:
+        return skipped("FCFF DCF skipped for Financial Services issuer (use P/E, P/B, ROE).")
+    if latest.total_debt is None or latest.cash_and_equivalents is None:
+        # Unknown debt or cash is never coerced to 0: it would silently overstate the implied price
+        return skipped(
+            "FCFF DCF skipped because total debt or cash is missing from the latest 10-K XBRL."
+        )
+
+    ttm_fcf = (
+        ttm.metrics["ttm_free_cash_flow_usd"].value
+        if ttm is not None and "ttm_free_cash_flow_usd" in ttm.metrics
+        else None
+    )
+    base_fcf = ttm_fcf if ttm_fcf is not None and ttm_fcf > 0.0 else latest.free_cash_flow
+
+    shares = market.shares_outstanding
+    if (
+        shares is None
+        and market.market_cap is not None
+        and market.current_price is not None
+        and market.current_price > 0.0
+    ):
+        shares = market.market_cap / market.current_price
+    if shares is None:
+        shares = latest.diluted_shares
+
+    if base_fcf is None or base_fcf <= 0.0 or shares is None or shares <= 0.0:
+        return skipped(
+            "FCFF DCF skipped because base FCF or diluted shares is non-positive/missing."
+        )
+
+    if beta is None:
+        blume_beta = DEFAULT_DCF_BETA
+        wacc_formula = (
+            f"rf + {DEFAULT_DCF_BETA} * {EQUITY_RISK_PREMIUM} (default beta: no beta vs SPY could "
+            f"be computed; clamped {wacc_low:.0%}-{wacc_high:.1%})"
+        )
+        notes.append(
+            f"DCF WACC uses a default beta of {DEFAULT_DCF_BETA} because no beta vs SPY could be "
+            "computed."
+        )
+    else:
+        blume_beta = (2.0 / 3.0) * beta + (1.0 / 3.0)
+    wacc = round(
+        min(max(risk_free_rate + blume_beta * EQUITY_RISK_PREMIUM, wacc_low), wacc_high), 4
+    )
+
+    cagr = next(
+        (
+            mv.value
+            for name, mv in (ratios.metrics if ratios else {}).items()
+            if name.endswith("_cagr_pct")
+        ),
+        None,
+    )
+    if cagr is None:
+        fcf_growth = DEFAULT_DCF_GROWTH
+        growth_formula = f"default {DEFAULT_DCF_GROWTH:.0%} (no multi-year revenue CAGR available)"
+        notes.append(
+            f"DCF growth uses a default of {DEFAULT_DCF_GROWTH:.0%} because no multi-year revenue "
+            "CAGR is available."
+        )
+    else:
+        fcf_growth = round(min(max(cagr / 100.0 * 0.5, growth_low), growth_high), 4)
+
+    inputs = DCFInputs(
+        ticker=ticker,
+        as_of_date=market.as_of_date,
+        base_fcf=base_fcf,
+        fcf_growth_rate=fcf_growth,
+        wacc=wacc,
+        terminal_growth_rate=DCF_TERMINAL_GROWTH,
+        cash_and_equivalents=latest.cash_and_equivalents,
+        total_debt=latest.total_debt,
+        diluted_shares=shares,
+        current_price=market.current_price,
+    )
+    return DCFPlan(inputs, wacc_formula, growth_formula, notes)
 
 
 def _dcf_share_price(

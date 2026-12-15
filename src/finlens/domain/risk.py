@@ -13,17 +13,9 @@ TRADING_DAYS_PER_YEAR = 252
 Z_SCORE_95 = 1.6448536269514722
 
 
-def _daily_returns_by_date(bars: list[PriceBar]) -> tuple[list[tuple[object, float]], list[float]]:
-    ordered = sorted(bars, key=lambda b: b.trade_date)
-    dated_returns: list[tuple[object, float]] = []
-    returns: list[float] = []
-    for prev, curr in itertools.pairwise(ordered):
-        if prev.adj_close <= 0.0 or curr.adj_close <= 0.0:
-            continue
-        r = (curr.adj_close - prev.adj_close) / prev.adj_close
-        dated_returns.append((curr.trade_date, r))
-        returns.append(r)
-    return dated_returns, returns
+def _simple_returns(closes: list[float]) -> list[float]:
+    """Period-over-period returns of a chronological series of positive closes."""
+    return [(curr - prev) / prev for prev, curr in itertools.pairwise(closes)]
 
 
 def compute_risk_metrics(
@@ -47,7 +39,7 @@ def compute_risk_metrics(
     if len(ordered) < 3:
         raise ValueError(f"Insufficient valid positive price bars for {ticker}.")
     as_of_date = ordered[-1].trade_date
-    dated_returns, raw_returns = _daily_returns_by_date(ordered)
+    raw_returns = _simple_returns([b.adj_close for b in ordered])
     if len(raw_returns) < 2:
         raise ValueError(f"Insufficient valid positive price bars for {ticker}.")
 
@@ -77,17 +69,19 @@ def compute_risk_metrics(
 
     # Sharpe ratio (standard arithmetic excess return over volatility) & Sortino / Calmar
     sharpe: float | None = None
+    sortino: float | None = None
     if ann_vol > 0.0:
         sharpe = float((arith_ann_return - risk_free_rate) / ann_vol)
-    else:
-        warnings.append("Zero daily return variance; Sharpe ratio omitted.")
-
-    downside = arr[arr < 0.0]
-    sortino: float | None = None
-    if len(downside) >= 2:
-        downside_vol = float(np.std(downside, ddof=1) * math.sqrt(TRADING_DAYS_PER_YEAR))
+        # Downside deviation is the root-mean-square shortfall below the daily risk-free rate over
+        # all observations; the spread of the losing days alone is near zero for steady small losses
+        shortfalls = np.minimum(arr - risk_free_rate / TRADING_DAYS_PER_YEAR, 0.0)
+        downside_vol = float(np.sqrt(np.mean(shortfalls**2)) * math.sqrt(TRADING_DAYS_PER_YEAR))
         if downside_vol > 0.0:
             sortino = float((arith_ann_return - risk_free_rate) / downside_vol)
+        else:
+            warnings.append("No daily return below the risk-free rate; Sortino ratio omitted.")
+    else:
+        warnings.append("Zero daily return variance; Sharpe and Sortino ratios omitted.")
 
     calmar: float | None = None
     if max_drawdown < 0.0:
@@ -106,17 +100,18 @@ def compute_risk_metrics(
         else None
     )
 
-    # Beta vs benchmark (aligned by exact trade_date)
+    # Beta vs benchmark: returns between consecutive trading days present in both series, so a bar
+    # missing on one side never pairs a two-day move with a one-day move
     beta: float | None = None
     if benchmark_bars:
-        bench_dated, _ = _daily_returns_by_date(benchmark_bars)
-        bench_map = dict(bench_dated)
-        aligned_stock: list[float] = []
-        aligned_bench: list[float] = []
-        for dt, stock_r in dated_returns:
-            if dt in bench_map:
-                aligned_stock.append(stock_r)
-                aligned_bench.append(bench_map[dt])
+        bench_close = {
+            b.trade_date: b.adj_close
+            for b in benchmark_bars
+            if math.isfinite(b.adj_close) and b.adj_close > 0.0
+        }
+        common = [b for b in ordered if b.trade_date in bench_close]
+        aligned_stock = _simple_returns([b.adj_close for b in common])
+        aligned_bench = _simple_returns([bench_close[b.trade_date] for b in common])
 
         if len(aligned_stock) >= 2:
             s_arr = np.asarray(aligned_stock, dtype=np.float64)
@@ -244,7 +239,10 @@ def compute_risk_metrics(
                 source="computed",
                 identifier=f"computed:{ticker}:sortino:{as_of_date.isoformat()}",
                 as_of_date=as_of_date,
-                formula="(arithmetic_annualized_return - risk_free_rate) / downside_volatility",
+                formula=(
+                    "(arithmetic_annualized_return - risk_free_rate) / "
+                    "(sqrt(mean(min(daily_return - risk_free_rate / 252, 0) ** 2)) * sqrt(252))"
+                ),
             ),
         )
     if calmar is not None:

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import date
+
 from finlens.domain.schemas import (
     AnnualFinancialStatement,
     MetricUnit,
@@ -11,6 +13,11 @@ from finlens.domain.schemas import (
     RatioSummary,
     TTMSummary,
 )
+
+# A fiscal quarter spans 12 to 16 weeks (retailers such as Kroger report a 16-week Q1), which also
+# bounds the gap between two consecutive quarter ends.
+MIN_QUARTER_DAYS = 70
+MAX_QUARTER_DAYS = 120
 
 
 def _safe_div(numerator: float | None, denominator: float | None) -> float | None:
@@ -53,11 +60,31 @@ def compute_financial_ratios(statements: list[AnnualFinancialStatement]) -> Rati
 
     ordered = sorted(statements, key=lambda s: s.fiscal_year)
     latest = ordered[-1]
-    prior = ordered[-2] if len(ordered) >= 2 else None
     period = f"FY{latest.fiscal_year}"
 
     metrics: dict[str, MetricValue] = {}
     warnings: list[str] = []
+
+    # Year-over-year growth and average balances need the adjacent fiscal year, not just any earlier one
+    prior = ordered[-2] if len(ordered) >= 2 else None
+    if prior is None or prior.fiscal_year != latest.fiscal_year - 1:
+        warnings.append(
+            f"No FY{latest.fiscal_year - 1} statement; {period} YoY growth omitted and "
+            "return ratios use ending balances."
+        )
+        prior = None
+
+    def balance_base(latest_val: float, prior_val: float | None, field: str) -> tuple[float, str]:
+        """Average of the two year-end balances, or the ending balance, named as such in the
+        formula, when the prior-year balance is missing or non-positive."""
+        if prior_val is not None and prior_val > 0.0:
+            return (latest_val + prior_val) / 2.0, f"avg_{field}"
+        if prior is not None:
+            warnings.append(
+                f"No positive FY{prior.fiscal_year} {field}; the {period} return ratio uses the "
+                "ending balance."
+            )
+        return latest_val, f"ending_{field}"
 
     def record(
         name: str, val: float | None, unit: MetricUnit, formula: str, missing_msg: str
@@ -188,19 +215,17 @@ def compute_financial_ratios(statements: list[AnnualFinancialStatement]) -> Rati
 
     # Return & Leverage Ratios (guard negative equity & use average balance sheet when available)
     if latest.shareholders_equity is not None and latest.shareholders_equity > 0.0:
-        avg_equity = (
-            (latest.shareholders_equity + prior.shareholders_equity) / 2.0
-            if prior is not None
-            and prior.shareholders_equity is not None
-            and prior.shareholders_equity > 0.0
-            else latest.shareholders_equity
+        equity_base, equity_label = balance_base(
+            latest.shareholders_equity,
+            prior.shareholders_equity if prior is not None else None,
+            "shareholders_equity",
         )
-        roe = _safe_div(latest.net_income, avg_equity)
+        roe = _safe_div(latest.net_income, equity_base)
         record(
             "roe_pct",
             None if roe is None else roe * 100.0,
             "pct",
-            "(net_income / avg_shareholders_equity) * 100",
+            f"(net_income / {equity_label}) * 100",
             f"Missing net_income for {period}; roe_pct omitted.",
         )
         debt_to_equity = _safe_div(latest.total_debt, latest.shareholders_equity)
@@ -217,17 +242,15 @@ def compute_financial_ratios(statements: list[AnnualFinancialStatement]) -> Rati
         )
 
     if latest.total_assets is not None and latest.total_assets > 0.0:
-        avg_assets = (
-            (latest.total_assets + prior.total_assets) / 2.0
-            if prior is not None and prior.total_assets is not None and prior.total_assets > 0.0
-            else latest.total_assets
+        assets_base, assets_label = balance_base(
+            latest.total_assets, prior.total_assets if prior is not None else None, "total_assets"
         )
-        roa = _safe_div(latest.net_income, avg_assets)
+        roa = _safe_div(latest.net_income, assets_base)
         record(
             "roa_pct",
             None if roa is None else roa * 100.0,
             "pct",
-            "(net_income / avg_total_assets) * 100",
+            f"(net_income / {assets_label}) * 100",
             f"Missing net_income for {period}; roa_pct omitted.",
         )
     else:
@@ -424,14 +447,29 @@ def _sum_if_all_present(values: list[float | None]) -> float | None:
 
 def compute_ttm_and_quarterly_metrics(
     quarters: list[QuarterlyFinancialStatement],
+    *,
+    latest_annual_end: date | None = None,
 ) -> TTMSummary:
-    """Compute Trailing Twelve Months (4-quarter) metrics plus latest QoQ and YoY quarterly growth."""
+    """Compute Trailing Twelve Months (4-quarter) metrics plus latest QoQ and YoY quarterly growth.
+
+    Quarters that stop before `latest_annual_end` describe a period older than the latest 10-K, so
+    they yield no metrics: a gap in a filer's quarterly facts must not surface as its latest quarter.
+    """
     if not quarters:
         raise ValueError("At least one QuarterlyFinancialStatement is required.")
 
     ordered = sorted(quarters, key=lambda q: q.period_end)
     latest = ordered[-1]
     latest_label = f"FY{latest.fiscal_year}{latest.fiscal_quarter}"
+    if latest_annual_end is not None and latest.period_end < latest_annual_end:
+        return TTMSummary(
+            ticker=latest.ticker,
+            as_of_date=latest.period_end,
+            warnings=[
+                f"Quarterly data ends {latest.period_end} ({latest_label}), before the latest "
+                f"fiscal year-end {latest_annual_end}; quarterly and TTM metrics omitted."
+            ],
+        )
     metrics: dict[str, MetricValue] = {}
     warnings: list[str] = []
 
@@ -473,7 +511,7 @@ def compute_ttm_and_quarterly_metrics(
     if len(ordered) >= 2:
         prev_q = ordered[-2]
         gap_days = (latest.period_end - prev_q.period_end).days
-        if not (70 <= gap_days <= 120):
+        if not (MIN_QUARTER_DAYS <= gap_days <= MAX_QUARTER_DAYS):
             warnings.append(
                 f"Non-contiguous quarters ({prev_q.period_end} -> {latest.period_end}, {gap_days}d); QoQ omitted."
             )
@@ -520,7 +558,10 @@ def compute_ttm_and_quarterly_metrics(
     if len(ordered) >= 4:
         window = ordered[-4:]
         is_contiguous = all(
-            70 <= (window[i].period_end - window[i - 1].period_end).days <= 120 for i in range(1, 4)
+            MIN_QUARTER_DAYS
+            <= (window[i].period_end - window[i - 1].period_end).days
+            <= MAX_QUARTER_DAYS
+            for i in range(1, 4)
         )
         if not is_contiguous:
             warnings.append(
@@ -586,7 +627,7 @@ def compute_ttm_and_quarterly_metrics(
             "pct",
             ttm_period,
             "(ttm_gross_profit / ttm_revenue) * 100",
-            "",
+            "Missing gross_profit or revenue in one of the last 4 quarters; TTM gross margin omitted.",
         )
         ttm_om = _safe_div(ttm_opinc, ttm_rev)
         add_metric(
@@ -595,7 +636,8 @@ def compute_ttm_and_quarterly_metrics(
             "pct",
             ttm_period,
             "(ttm_operating_income / ttm_revenue) * 100",
-            "",
+            "Missing operating_income or revenue in one of the last 4 quarters; "
+            "TTM operating margin omitted.",
         )
         ttm_nm = _safe_div(ttm_ni, ttm_rev)
         add_metric(
@@ -604,7 +646,7 @@ def compute_ttm_and_quarterly_metrics(
             "pct",
             ttm_period,
             "(ttm_net_income / ttm_revenue) * 100",
-            "",
+            "Missing net_income or revenue in one of the last 4 quarters; TTM net margin omitted.",
         )
         ttm_fcfm = _safe_div(ttm_fcf, ttm_rev)
         add_metric(
@@ -613,7 +655,7 @@ def compute_ttm_and_quarterly_metrics(
             "pct",
             ttm_period,
             "(ttm_free_cash_flow / ttm_revenue) * 100",
-            "",
+            "Missing FCF or revenue in one of the last 4 quarters; TTM FCF margin omitted.",
         )
 
     return TTMSummary(

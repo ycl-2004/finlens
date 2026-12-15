@@ -180,6 +180,9 @@ def test_compute_ttm_and_quarterly_growth_metrics() -> None:
     latest_q = ttm.metrics["latest_quarter_revenue_usd"]
     assert latest_q.provenance.source == "computed"
     assert latest_q.provenance.formula == "FY - (Q1 + Q2 + Q3)"
+    # These quarters carry no operating income: the margin is omitted with a stated reason
+    assert "ttm_operating_margin_pct" not in ttm.metrics
+    assert any("TTM operating margin omitted" in w for w in ttm.warnings)
 
 
 @pytest.mark.unit
@@ -390,3 +393,73 @@ def test_ttm_edge_cases_non_contiguous_short_history_and_derived_fcf() -> None:
     assert ttm.metrics["ttm_fcf_margin_pct"].value == pytest.approx(20.0)
     assert "ttm_net_income_usd" not in ttm.metrics
     assert any("TTM net income omitted" in w for w in ttm.warnings)
+
+
+@pytest.mark.unit
+def test_return_ratios_name_the_balance_they_use_and_yoy_needs_the_adjacent_year() -> None:
+    fy2023, fy2024, fy2025 = _sample_statements()
+
+    # Adjacent prior year: average balances, stated as such
+    adjacent = compute_financial_ratios([fy2024, fy2025])
+    assert adjacent.metrics["roe_pct"].provenance.formula == (
+        "(net_income / avg_shareholders_equity) * 100"
+    )
+    assert adjacent.metrics["roa_pct"].provenance.formula == "(net_income / avg_total_assets) * 100"
+    assert "revenue_yoy_pct" in adjacent.metrics
+
+    # FY2024 missing: a FY2023 -> FY2025 change is not year-over-year and FY2023 is not the opening balance
+    gap = compute_financial_ratios([fy2023, fy2025])
+    assert "revenue_yoy_pct" not in gap.metrics
+    assert "net_income_yoy_pct" not in gap.metrics
+    assert gap.metrics["roe_pct"].value == pytest.approx(72.880 / 79.327 * 100.0, rel=1e-6)
+    assert gap.metrics["roe_pct"].provenance.formula == (
+        "(net_income / ending_shareholders_equity) * 100"
+    )
+    assert gap.metrics["roa_pct"].value == pytest.approx(72.880 / 111.601 * 100.0, rel=1e-6)
+    assert any("No FY2024 statement" in w for w in gap.warnings)
+
+    # A single year says the same instead of silently labelling an ending balance as an average
+    single = compute_financial_ratios([fy2025])
+    assert single.metrics["roe_pct"].provenance.formula == (
+        "(net_income / ending_shareholders_equity) * 100"
+    )
+    assert any("No FY2024 statement" in w for w in single.warnings)
+
+    # Negative prior-year equity cannot be averaged: ending balance, with its own warning
+    deficit = compute_financial_ratios(
+        [fy2024.model_copy(update={"shareholders_equity": -5_000_000_000.0}), fy2025]
+    )
+    assert deficit.metrics["roe_pct"].value == pytest.approx(72.880 / 79.327 * 100.0, rel=1e-6)
+    assert deficit.metrics["roa_pct"].provenance.formula == "(net_income / avg_total_assets) * 100"
+    assert any("No positive FY2024 shareholders_equity" in w for w in deficit.warnings)
+
+
+@pytest.mark.unit
+def test_quarters_that_stop_before_the_latest_fiscal_year_end_yield_no_metrics() -> None:
+    def quarter(year: int, label: str, end: date) -> QuarterlyFinancialStatement:
+        return QuarterlyFinancialStatement(
+            ticker="JPM",
+            cik="0000019617",
+            fiscal_year=year,
+            fiscal_quarter=label,  # type: ignore[arg-type]
+            period_end=end,
+            filed_date=end,
+            revenue=24_000_000_000.0,
+        )
+
+    quarters = [quarter(2014, "Q2", date(2014, 6, 30)), quarter(2014, "Q3", date(2014, 9, 30))]
+
+    # Without the annual anchor the last filed quarter is reported as it stands
+    assert "latest_quarter_revenue_usd" in compute_ttm_and_quarterly_metrics(quarters).metrics
+
+    stale = compute_ttm_and_quarterly_metrics(quarters, latest_annual_end=date(2025, 12, 31))
+    assert stale.metrics == {}
+    assert stale.quarters_included == []
+    assert stale.warnings == [
+        "Quarterly data ends 2014-09-30 (FY2014Q3), before the latest fiscal year-end 2025-12-31; "
+        "quarterly and TTM metrics omitted."
+    ]
+
+    # A quarter ending on or after the fiscal year-end is current
+    current = compute_ttm_and_quarterly_metrics(quarters, latest_annual_end=date(2014, 9, 30))
+    assert "latest_quarter_revenue_usd" in current.metrics

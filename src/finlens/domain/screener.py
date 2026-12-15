@@ -208,10 +208,11 @@ def screen_company(
     """Compute the same ratios as analysis, excluding expired financials from screening."""
     latest = annuals[-1] if annuals else None
     current = latest is not None and latest.period_end >= _cutoff(market.as_of_date)
-    ttm = compute_ttm_and_quarterly_metrics(quarters) if current and quarters else None
-    # Gaps in recent filings can leave four contiguous quarters ending before the latest FY.
-    if latest and ttm and ttm.as_of_date < latest.period_end:
-        ttm = None
+    ttm = (
+        compute_ttm_and_quarterly_metrics(quarters, latest_annual_end=latest.period_end)
+        if latest and current and quarters
+        else None
+    )
     ttm_available = (
         None
         if not current

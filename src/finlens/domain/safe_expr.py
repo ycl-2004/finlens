@@ -37,6 +37,14 @@ class SafeExpressionError(ValueError):
 
 
 def _eval_node(node: ast.AST, variables: Mapping[str, float]) -> float:
+    """Evaluate one node; an infinite or NaN intermediate (1e308 * 10) never reaches its parent."""
+    value = _eval_unchecked(node, variables)
+    if not math.isfinite(value):
+        raise SafeExpressionError("Expression evaluated to a non-finite value.")
+    return value
+
+
+def _eval_unchecked(node: ast.AST, variables: Mapping[str, float]) -> float:
     if isinstance(node, ast.Expression):
         return _eval_node(node.body, variables)
 
@@ -86,7 +94,8 @@ def _eval_node(node: ast.AST, variables: Mapping[str, float]) -> float:
             raise SafeExpressionError(f"Function '{node.func.id}' requires at least one argument.")
         try:
             return _SAFE_FUNCS[node.func.id](*args)
-        except (ValueError, ZeroDivisionError, OverflowError) as exc:
+        except (ValueError, ZeroDivisionError, OverflowError, TypeError) as exc:
+            # TypeError: wrong argument count, e.g. log(100, 10)
             raise SafeExpressionError(str(exc)) from exc
 
     raise SafeExpressionError(f"Disallowed AST construct: {type(node).__name__}")
@@ -108,7 +117,4 @@ def evaluate_safe_expression(expression: str, variables: Mapping[str, float]) ->
     except SyntaxError as exc:
         raise SafeExpressionError(f"Invalid expression syntax: {exc.msg}") from exc
 
-    result = _eval_node(tree, variables)
-    if not math.isfinite(result):
-        raise SafeExpressionError("Expression evaluated to a non-finite value.")
-    return result
+    return _eval_node(tree, variables)
