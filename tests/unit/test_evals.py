@@ -12,7 +12,7 @@ import pytest
 
 from finlens.agents.llm_client import LLMClient, ModelTier, ReplayLLMClient
 from finlens.config import Settings
-from finlens.domain.schemas import LLMCallRecord, NumericClaim
+from finlens.domain.schemas import LLMCallRecord, NumericClaim, PriceBar, RiskFreeRateQuote
 from finlens.evals.metrics import (
     aggregate_mode_outcomes,
     render_ablation_markdown,
@@ -27,6 +27,8 @@ from finlens.evals.schemas import (
     ExpectedMetricTarget,
     QuestionEvalOutcome,
 )
+from finlens.providers.fred import FredMacroProvider
+from finlens.providers.market_data import YFinanceMarketProvider
 from finlens.rag.embeddings import DeterministicHashEmbedder
 
 
@@ -568,6 +570,34 @@ def test_eval_cli_refuses_to_rebuild_missing_snapshot_implicitly(
     result = CliRunner().invoke(app, ["eval", "--limit", "1"])
     assert result.exit_code == 1
     assert "--rebuild-dataset" in result.output
+
+
+@pytest.mark.unit
+async def test_rebuild_without_prices_keeps_the_old_snapshot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from finlens.evals.build_dataset import (
+        EVAL_SNAPSHOT_PATH,
+        build_live_dataset_and_snapshot,
+    )
+
+    frozen = json.loads((Path(__file__).resolve().parents[2] / EVAL_SNAPSHOT_PATH).read_text())
+
+    async def rate(_: object) -> RiskFreeRateQuote:
+        return RiskFreeRateQuote.model_validate(frozen["risk_free_rate"])
+
+    async def no_bars(*_: object, **__: object) -> list[PriceBar]:
+        return []
+
+    monkeypatch.setattr(FredMacroProvider, "fetch_risk_free_rate", rate)
+    monkeypatch.setattr(YFinanceMarketProvider, "fetch_price_bars", no_bars)
+    snapshot = tmp_path / "snapshot.json"
+    snapshot.write_text("old")
+    with pytest.raises(RuntimeError, match="SPY"):
+        await build_live_dataset_and_snapshot(
+            tickers=(), snapshot_path=snapshot, dataset_path=tmp_path / "questions.jsonl"
+        )
+    assert snapshot.read_text() == "old"
 
 
 @pytest.mark.unit

@@ -410,6 +410,11 @@ async def build_live_dataset_and_snapshot(
         snapshots_map[tk] = snap
         chunks_map[tk] = chunks[:30]
 
+    bars = {"SPY": spy_bars, **{tk: snap.bars for tk, snap in snapshots_map.items()}}
+    unpriced = [tk for tk, series in bars.items() if not series]
+    if unpriced:  # Yahoo sometimes returns nothing; questions on risk would lose their answers
+        raise RuntimeError(f"No price history for {', '.join(unpriced)}; kept the old snapshot.")
+
     frozen_snapshot: dict[str, Any] = {
         "snapshot_date": date.today().isoformat(),
         "risk_free_rate": rf.model_dump(mode="json"),
