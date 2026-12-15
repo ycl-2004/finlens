@@ -14,7 +14,12 @@ from finlens.domain.schemas import (
     NumericClaim,
     Provenance,
 )
-from finlens.domain.verifier import normalize_and_compare_metric, verify_report_claims
+from finlens.domain.verifier import (
+    ClaimAudit,
+    audit_numeric_claims,
+    normalize_and_compare_metric,
+    verify_report_claims,
+)
 
 
 def _ground_truth() -> tuple[dict[str, MetricValue], list[FilingChunk]]:
@@ -492,6 +497,74 @@ def test_empty_ledger_backs_no_prose_figure_and_a_missing_company_is_flagged_at_
         required_tickers=["NVDA"],
     )
     assert covered.status == "verified"
+
+
+def _claim(text: str, value: float, unit: MetricUnit, metric: str = "revenue_usd") -> NumericClaim:
+    return NumericClaim(
+        claim_text=text,
+        metric_name=metric,
+        reported_value=value,
+        unit=unit,
+        source_metric_id=f"AMD:{metric}",
+    )
+
+
+_COUNT_CHUNK = _filing_chunk(2, "At year end the Company operated 939 warehouses worldwide.")
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("claim", "bucket"),
+    [
+        (_claim("TTM revenue was $34.6B", 34.6, "USD_B"), "verified"),
+        # The ledger's revenue is another period; the filing prints the figure stated
+        (
+            _claim("Nine-month operating cash flow was $168,300 million", 168_300.0, "USD_M"),
+            "filing_backed",
+        ),
+        (_claim("Backlog reached $7.6 billion", 7.6, "USD_B", "backlog_usd"), "filing_backed"),
+        # A count has no mark to be read by: its digits must be printed as written
+        (_claim("Operated 939 warehouses", 939.0, "shares", "warehouse_count"), "filing_backed"),
+        (_claim("TTM revenue was $99.9B", 99.9, "USD_B"), "contradicted"),
+        (_claim("Operated 940 warehouses", 940.0, "shares", "warehouse_count"), "unsupported"),
+        # The amounts are printed, the ratio worked out from them is not
+        (
+            _claim(
+                "Coverage was 4.7x ($168,300 million / $35,525 million)",
+                4.7,
+                "multiple",
+                "coverage",
+            ),
+            "unsupported",
+        ),
+        (_claim("Headcount grew sharply", 28_000.0, "shares", "headcount"), "unsupported"),
+    ],
+)
+def test_claim_audit_sorts_a_claim_by_the_evidence_behind_it(
+    claim: NumericClaim, bucket: str
+) -> None:
+    audit = audit_numeric_claims(
+        numeric_claims=[claim, claim],  # a repeated claim counts once
+        ground_truth_metrics=_computed_ledger(revenue_usd=(34_600_000_000.0, "USD")),
+        retrieved_chunks=[*_STATEMENT_CHUNKS, _COUNT_CHUNK],
+    )
+    assert audit == ClaimAudit(**{**dict.fromkeys(ClaimAudit._fields, 0), bucket: 1})
+    assert audit.total == 1
+    assert audit.untraceable == (1 if bucket in {"contradicted", "unsupported"} else 0)
+
+
+@pytest.mark.unit
+def test_claim_audit_has_only_the_ledger_when_no_filing_was_retrieved() -> None:
+    claims = [
+        _claim("TTM revenue was $34.6B", 34.6, "USD_B"),
+        _claim("Backlog reached $7.6 billion", 7.6, "USD_B", "backlog_usd"),
+    ]
+    audit = audit_numeric_claims(
+        numeric_claims=claims,
+        ground_truth_metrics=_computed_ledger(revenue_usd=(34_600_000_000.0, "USD")),
+        retrieved_chunks=[],
+    )
+    assert audit == ClaimAudit(verified=1, filing_backed=0, contradicted=0, unsupported=1)
 
 
 @pytest.mark.unit

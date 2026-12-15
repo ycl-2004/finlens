@@ -51,11 +51,16 @@ class QuestionEvalOutcome(BaseModel):
     success: bool
     numerical_matched: int = Field(ge=0)
     numerical_total: int = Field(ge=0)
+    # Distinct structured numeric claims, sorted by evidence after the run. Filing-backed: not
+    # the computed figure it names, if any, but printed in the retrieved filings. Hallucinated:
+    # in neither source; contradicted_claims counts those of them that name a computed figure.
+    # The rest equal the computed figure they name.
     hallucinated_claims: int = Field(ge=0)
-    # Graph modes: every post-hoc verifier finding (structured claims, prose figures, citations);
-    # hallucinated_claims counts only the structured numeric ones
-    unverified_claims: list[str] = Field(default_factory=list)
+    contradicted_claims: int = Field(default=0, ge=0)
+    filing_backed_claims: int = Field(default=0, ge=0)
     total_numeric_claims: int = Field(ge=0)
+    # Graph modes: every post-hoc verifier finding (structured claims, prose figures, citations)
+    unverified_claims: list[str] = Field(default_factory=list)
     valid_citations: int = Field(ge=0)
     total_citations: int = Field(ge=0)
     keyword_recall: float = Field(ge=0.0, le=1.0)
@@ -77,6 +82,10 @@ class ModeAggregateSummary(BaseModel):
     tool_success_rate_pct: float = Field(ge=0.0, le=100.0)
     numerical_accuracy_pct: float = Field(ge=0.0, le=100.0)
     numeric_hallucination_rate_pct: float = Field(ge=0.0, le=100.0)
+    numeric_claims: int = Field(default=0, ge=0)
+    filing_backed_claims: int = Field(default=0, ge=0)
+    contradicted_claims: int = Field(default=0, ge=0)
+    unsupported_claims: int = Field(default=0, ge=0)
     citation_faithfulness_pct: float = Field(ge=0.0, le=100.0)
     filing_keyword_recall_pct: float = Field(ge=0.0, le=100.0)
     verifier_repair_count: int = Field(default=0, ge=0)

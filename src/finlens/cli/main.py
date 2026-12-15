@@ -411,11 +411,9 @@ def run_eval(
             limit=limit,
             concurrency=concurrency,
         )
+        # The suite prints where it saved: `latest_ablation.*` for a full run, else `partial_ablation.*`
         console.print(
-            f"\n[bold green]Saved ablation report to[/bold green] {output_dir / 'latest_ablation.md'}"
-        )
-        console.print(
-            f"Questions: {report.question_count} | Parallel speedup: {report.parallel_speedup_x:.2f}x"
+            f"\nQuestions: {report.question_count} | Parallel speedup: {report.parallel_speedup_x:.2f}x"
         )
 
     asyncio.run(_exec())

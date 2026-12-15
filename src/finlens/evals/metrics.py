@@ -218,6 +218,7 @@ def aggregate_mode_outcomes(
     num_acc = (num_matched / num_total * 100.0) if num_total > 0 else 100.0
 
     hallucinated = sum(o.hallucinated_claims for o in outcomes)
+    contradicted = sum(o.contradicted_claims for o in outcomes)
     total_claims = sum(o.total_numeric_claims for o in outcomes)
     hallucination_rate = (hallucinated / total_claims * 100.0) if total_claims > 0 else 0.0
 
@@ -255,6 +256,10 @@ def aggregate_mode_outcomes(
         tool_success_rate_pct=round(success_rate, 2),
         numerical_accuracy_pct=round(num_acc, 2),
         numeric_hallucination_rate_pct=round(hallucination_rate, 2),
+        numeric_claims=total_claims,
+        filing_backed_claims=sum(o.filing_backed_claims for o in outcomes),
+        contradicted_claims=contradicted,
+        unsupported_claims=hallucinated - contradicted,
         citation_faithfulness_pct=round(cite_faith, 2),
         filing_keyword_recall_pct=round(kw_recall, 2),
         verifier_repair_count=sum(1 for o in outcomes if o.verifier_repaired),
@@ -294,6 +299,26 @@ def render_ablation_markdown(report: AblationReport) -> str:
             f"{s.numeric_hallucination_rate_pct:.2f}% | {s.citation_faithfulness_pct:.2f}% | "
             f"{s.filing_keyword_recall_pct:.2f}% | {s.tool_success_rate_pct:.2f}% | "
             f"{s.p50_latency_ms:.0f} / {s.p95_latency_ms:.0f} ms | `${s.avg_cost_usd:.5f}` | {s.verifier_repair_count} |"
+        )
+
+    lines.extend(
+        [
+            "",
+            "## Structured Numeric Claims by Evidence",
+            "",
+            "Numeric Hallucination is the last two columns over the first: claims that neither "
+            "the computed figures nor the retrieved filing text stand behind.",
+            "",
+            "| Ablation Mode | Distinct Claims | Equal the Computed Figure | Printed in the Retrieved Filings | Contradict the Computed Figure | In Neither Source |",
+            "| :--- | :---: | :---: | :---: | :---: | :---: |",
+        ]
+    )
+    for s in report.summaries:
+        untraceable = s.contradicted_claims + s.unsupported_claims
+        lines.append(
+            f"| `{s.ablation_mode}` | {s.numeric_claims} | "
+            f"{s.numeric_claims - s.filing_backed_claims - untraceable} | "
+            f"{s.filing_backed_claims} | {s.contradicted_claims} | {s.unsupported_claims} |"
         )
 
     asked = (

@@ -28,7 +28,7 @@ from finlens.domain.schemas import (
     QuarterlyFinancialStatement,
     RiskFreeRateQuote,
 )
-from finlens.domain.verifier import verify_report_claims
+from finlens.domain.verifier import audit_numeric_claims, verify_report_claims
 from finlens.evals.build_dataset import compute_snapshot_metrics
 from finlens.evals.metrics import (
     aggregate_mode_outcomes,
@@ -251,17 +251,14 @@ async def _eval_one_baseline(
             report_markdown=draft.report_markdown,
         )
 
-        # Same question as in the graph modes: which stated claims match no figure computed for
-        # these issuers. The baseline never saw those figures; the audit is what compares them.
-        ver = verify_report_claims(
+        # Same audit as in the graph modes. The baseline never saw the computed figures: a claim
+        # about one is compared with it, any other claim with the excerpts the baseline was shown.
+        claims = audit_numeric_claims(
             numeric_claims=draft.numeric_claims,
-            citation_claims=draft.citation_claims,
             ground_truth_metrics={
                 k: v for k, v in snapshot_metrics.items() if k.split(":", 1)[0] in q.tickers
             },
             retrieved_chunks=[h.chunk for h in hits],
-            revision_count=0,
-            max_revisions=0,
         )
         valid_c, total_c, kw_rec = score_citations_and_keywords(
             question=q,
@@ -276,8 +273,10 @@ async def _eval_one_baseline(
             success=True,
             numerical_matched=num_matched,
             numerical_total=num_total,
-            hallucinated_claims=len(ver.unverified_numeric),
-            total_numeric_claims=len(draft.numeric_claims),
+            hallucinated_claims=claims.untraceable,
+            contradicted_claims=claims.contradicted,
+            filing_backed_claims=claims.filing_backed,
+            total_numeric_claims=claims.total,
             valid_citations=valid_c,
             total_citations=total_c,
             keyword_recall=kw_rec,
@@ -341,7 +340,7 @@ async def _eval_one_orchestrator(
             report_markdown=report.report_markdown,
         )
 
-        # Always run post-hoc audit to measure true hallucination rate even when Verifier was disabled
+        # The verifier's findings on the finished report, whether or not it ran inside the graph
         audit = verify_report_claims(
             numeric_claims=report.numeric_claims,
             citation_claims=report.citation_claims,
@@ -351,6 +350,11 @@ async def _eval_one_orchestrator(
             executive_summary=report.executive_summary,
             revision_count=report.revision_count,
             max_revisions=2,
+        )
+        claims = audit_numeric_claims(
+            numeric_claims=report.numeric_claims,
+            ground_truth_metrics=gt_metrics,
+            retrieved_chunks=retrieved,
         )
         valid_c, total_c, kw_rec = score_citations_and_keywords(
             question=q,
@@ -377,13 +381,15 @@ async def _eval_one_orchestrator(
             success=not tool_errors,
             numerical_matched=num_matched,
             numerical_total=num_total,
-            hallucinated_claims=len(audit.unverified_numeric),
+            hallucinated_claims=claims.untraceable,
+            contradicted_claims=claims.contradicted,
+            filing_backed_claims=claims.filing_backed,
+            total_numeric_claims=claims.total,
             unverified_claims=[
                 *audit.unverified_numeric,
                 *audit.unverified_prose_numeric,
                 *audit.unverified_citations,
             ],
-            total_numeric_claims=len(report.numeric_claims),
             valid_citations=valid_c,
             total_citations=total_c,
             keyword_recall=kw_rec,

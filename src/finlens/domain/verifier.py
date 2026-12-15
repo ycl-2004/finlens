@@ -346,6 +346,133 @@ def _figure_matches_ledger_or_chunks(
     return _figure_in_filings(fig, chunks)
 
 
+def _metric_lookup(ground_truth_metrics: Mapping[str, MetricValue]) -> dict[str, MetricValue]:
+    """Ledger metrics by key and by provenance identifier: a claim may name either."""
+    lookup: dict[str, MetricValue] = dict(ground_truth_metrics)
+    for mv in ground_truth_metrics.values():
+        lookup[mv.provenance.identifier] = mv
+    return lookup
+
+
+def _distinct_claims(numeric_claims: Sequence[NumericClaim]) -> list[NumericClaim]:
+    seen: set[tuple[str, float, str]] = set()
+    distinct: list[NumericClaim] = []
+    for claim in numeric_claims:
+        sig = (claim.source_metric_id, round(claim.reported_value, 6), claim.unit)
+        if sig not in seen:
+            seen.add(sig)
+            distinct.append(claim)
+    return distinct
+
+
+ClaimVerdict = Literal["verified", "unknown_metric", "contradicted"]
+
+
+def _judge_claim(
+    claim: NumericClaim,
+    lookup: Mapping[str, MetricValue],
+    rel_tolerance: float,
+    pct_abs_tolerance: float,
+) -> tuple[ClaimVerdict, str]:
+    """Compare one structured claim with the ledger metric it names; the text explains a failure."""
+    actual_mv = lookup.get(claim.source_metric_id)
+    if actual_mv is None:
+        return (
+            "unknown_metric",
+            f"Unknown source_metric_id '{claim.source_metric_id}' for claim '{claim.claim_text}'.",
+        )
+    cmp = normalize_and_compare_metric(
+        reported_val=claim.reported_value,
+        reported_unit=claim.unit,
+        actual_val=actual_mv.value,
+        actual_unit=actual_mv.unit,
+        rel_tolerance=rel_tolerance,
+        pct_abs_tolerance=pct_abs_tolerance,
+    )
+    if cmp is None:
+        return (
+            "contradicted",
+            f"Unit mismatch on '{claim.source_metric_id}': reported unit '{claim.unit}' "
+            f"vs verified unit '{actual_mv.unit}'.",
+        )
+    ok, rel_diff, abs_diff, _ = cmp
+    if ok:
+        return "verified", ""
+    return (
+        "contradicted",
+        f"Numeric mismatch on '{claim.source_metric_id}' ({claim.metric_name}): "
+        f"reported {claim.reported_value} {claim.unit} vs verified {actual_mv.value} "
+        f"{actual_mv.unit} (rel_err={rel_diff * 100:.2f}%, abs_diff={abs_diff:.4f}).",
+    )
+
+
+def _quoted_from_filings(claim: NumericClaim, chunks: Sequence[FilingChunk]) -> bool:
+    """True when the retrieved filings print every figure the claim's text states.
+
+    A count carries no currency, percent or multiple mark to be read by ("939 warehouses"): the
+    number in the text that equals the claim's value must then be printed with the same digits.
+    """
+    figures = _extract_prose_financial_figures(claim.claim_text)
+    if figures:
+        return all(_figure_in_filings(fig, chunks) for fig in figures)
+    stated = {
+        m.group(0)
+        for m in _FILING_NUMBER_RE.finditer(claim.claim_text)
+        if float(m.group(0).replace(",", "")) == claim.reported_value
+    }
+    return any(
+        m.group(0) in stated for chunk in chunks for m in _FILING_NUMBER_RE.finditer(chunk.content)
+    )
+
+
+class ClaimAudit(NamedTuple):
+    """Where a report's distinct structured numeric claims stand against the evidence."""
+
+    verified: int  # equals the ledger metric it names
+    filing_backed: int  # not the ledger's figure, but the retrieved filings print what it states
+    contradicted: int  # names a ledger metric, differs from it, and no retrieved filing prints it
+    unsupported: int  # names no ledger metric, and no retrieved filing prints it
+
+    @property
+    def total(self) -> int:
+        return sum(self)
+
+    @property
+    def untraceable(self) -> int:
+        """Claims that neither source of evidence stands behind."""
+        return self.contradicted + self.unsupported
+
+
+def audit_numeric_claims(
+    *,
+    numeric_claims: Sequence[NumericClaim],
+    ground_truth_metrics: Mapping[str, MetricValue],
+    retrieved_chunks: Sequence[FilingChunk],
+    rel_tolerance: float = 0.005,
+    pct_abs_tolerance: float = 0.05,
+) -> ClaimAudit:
+    """Sort a finished report's structured claims by the evidence that backs them.
+
+    `verify_report_claims` holds the writer to the ledger: a claim must name a ledger metric and
+    equal it. This asks the wider question of whether a stated number exists in the evidence at
+    all, so a figure quoted from a retrieved filing (another period's revenue, a count the ledger
+    does not hold) is backed too. A figure the writer worked out itself is in neither source.
+    """
+    lookup = _metric_lookup(ground_truth_metrics)
+    counts = dict.fromkeys(ClaimAudit._fields, 0)
+    for claim in _distinct_claims(numeric_claims):
+        verdict, _ = _judge_claim(claim, lookup, rel_tolerance, pct_abs_tolerance)
+        if verdict == "verified":
+            counts["verified"] += 1
+        elif _quoted_from_filings(claim, retrieved_chunks):
+            counts["filing_backed"] += 1
+        elif verdict == "contradicted":
+            counts["contradicted"] += 1
+        else:
+            counts["unsupported"] += 1
+    return ClaimAudit(**counts)
+
+
 def verify_report_claims(
     *,
     numeric_claims: Sequence[NumericClaim],
@@ -366,52 +493,16 @@ def verify_report_claims(
     A company in `required_tickers` without a single ledger metric is an evidence gap: the report
     is flagged at once, because a revision cannot supply data the tools did not return.
     """
-    lookup: dict[str, MetricValue] = dict(ground_truth_metrics)
-    for mv in ground_truth_metrics.values():
-        lookup[mv.provenance.identifier] = mv
-
+    lookup = _metric_lookup(ground_truth_metrics)
+    unique_claims = _distinct_claims(numeric_claims)
     unverified_numeric: list[str] = []
-    seen_claims: set[tuple[str, float, str]] = set()
-    unique_claims: list[NumericClaim] = []
-    for claim in numeric_claims:
-        sig = (claim.source_metric_id, round(claim.reported_value, 6), claim.unit)
-        if sig not in seen_claims:
-            seen_claims.add(sig)
-            unique_claims.append(claim)
-
     numeric_passed = 0
     for claim in unique_claims:
-        actual_mv = lookup.get(claim.source_metric_id)
-        if actual_mv is None:
-            unverified_numeric.append(
-                f"Unknown source_metric_id '{claim.source_metric_id}' for claim '{claim.claim_text}'."
-            )
-            continue
-
-        cmp = normalize_and_compare_metric(
-            reported_val=claim.reported_value,
-            reported_unit=claim.unit,
-            actual_val=actual_mv.value,
-            actual_unit=actual_mv.unit,
-            rel_tolerance=rel_tolerance,
-            pct_abs_tolerance=pct_abs_tolerance,
-        )
-        if cmp is None:
-            unverified_numeric.append(
-                f"Unit mismatch on '{claim.source_metric_id}': reported unit '{claim.unit}' "
-                f"vs verified unit '{actual_mv.unit}'."
-            )
-            continue
-
-        ok, rel_diff, abs_diff, _ = cmp
-        if ok:
+        verdict, finding = _judge_claim(claim, lookup, rel_tolerance, pct_abs_tolerance)
+        if verdict == "verified":
             numeric_passed += 1
         else:
-            unverified_numeric.append(
-                f"Numeric mismatch on '{claim.source_metric_id}' ({claim.metric_name}): "
-                f"reported {claim.reported_value} {claim.unit} vs verified {actual_mv.value} "
-                f"{actual_mv.unit} (rel_err={rel_diff * 100:.2f}%, abs_diff={abs_diff:.4f})."
-            )
+            unverified_numeric.append(finding)
 
     if require_claims_when_evidence_present and ground_truth_metrics and not unique_claims:
         unverified_numeric.append(

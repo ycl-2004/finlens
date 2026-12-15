@@ -137,6 +137,24 @@ def test_aggregate_and_render_markdown() -> None:
     assert "full_verified" in md
     assert "2.60x" in md
     assert "Verifier Findings" not in md
+    assert "| `full_verified` | 2 | 2 | 0 | 0 | 0 |" in md
+
+    mixed = aggregate_mode_outcomes(
+        "full_verified",
+        [
+            outcomes[0].model_copy(
+                update={
+                    "total_numeric_claims": 10,
+                    "hallucinated_claims": 3,
+                    "contradicted_claims": 1,
+                    "filing_backed_claims": 4,
+                }
+            )
+        ],
+    )
+    assert mixed.numeric_hallucination_rate_pct == 30.0
+    md = render_ablation_markdown(report.model_copy(update={"summaries": [mixed]}))
+    assert "| `full_verified` | 10 | 3 | 4 | 1 | 2 |" in md
 
     flagged = outcomes[0].model_copy(
         update={
@@ -263,7 +281,8 @@ def _write_mini_eval(tmp_path: Path, *, question_count: int = 1) -> tuple[Path, 
                     "filing_date": "2025-02-26",
                     "section": "Item7",
                     "chunk_index": 0,
-                    "content": "Data center AI demand drove strong revenue growth.",
+                    "content": "Data center AI demand drove strong revenue growth. "
+                    "Data Center revenue was $115.2 billion.",
                     "token_count": 12,
                 }
             ]
@@ -403,13 +422,32 @@ async def test_baseline_claims_are_audited_against_every_figure_computed_for_the
         "unit": "pct",
         "source_metric_id": "NVDA:gross_margin_pct",
     }
+    # No figure was computed for the segment; the excerpt the baseline was shown prints it
+    quoted_segment: dict[str, object] = {
+        "claim_text": "Data Center revenue was $115.2 billion",
+        "metric_name": "data_center_revenue_usd",
+        "reported_value": 115.2,
+        "unit": "USD_B",
+        "source_metric_id": "NVDA:data_center_revenue_usd",
+    }
     report = await _run_mini(
         tmp_path,
         modes=("baseline",),
-        llm_client=ReplayLLMClient(_mini_responder([_WRONG_REVENUE, correct_margin])),
+        llm_client=ReplayLLMClient(
+            _mini_responder([_WRONG_REVENUE, correct_margin, quoted_segment, quoted_segment])
+        ),
     )
     outcome = report.outcomes[0]
-    assert (outcome.hallucinated_claims, outcome.total_numeric_claims) == (1, 2)
+    assert (outcome.hallucinated_claims, outcome.total_numeric_claims) == (1, 3)
+    assert (outcome.contradicted_claims, outcome.filing_backed_claims) == (1, 1)
+    summary = report.summaries[0]
+    assert summary.numeric_hallucination_rate_pct == 33.33
+    assert (
+        summary.numeric_claims,
+        summary.filing_backed_claims,
+        summary.contradicted_claims,
+        summary.unsupported_claims,
+    ) == (3, 1, 1, 0)
 
     # An answer with no structured claim states nothing to audit: it misses, it does not hallucinate
     silent = await _run_mini(
