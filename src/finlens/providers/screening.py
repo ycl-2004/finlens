@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import logging
@@ -47,6 +48,7 @@ def rules_hash() -> str:
     """Changes with the code that turns SEC files into metrics, so that stored ones are redone.
 
     All of `domain` counts: an unneeded rebuild costs a download, a missed one keeps old figures.
+    Comments and layout do not, as they cannot change a figure.
     """
     package = Path(__file__).parents[1]
     providers = ("screening.py", "sec_edgar.py", "sec_statements.py")
@@ -55,7 +57,7 @@ def rules_hash() -> str:
         *sorted((package / "domain").glob("*.py")),
         *(package / "providers" / name for name in providers),
     ):
-        digest.update(hashlib.sha256(path.read_bytes()).digest())
+        digest.update(ast.dump(ast.parse(path.read_bytes())).encode())
     return digest.hexdigest()
 
 

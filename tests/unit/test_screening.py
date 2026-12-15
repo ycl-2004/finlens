@@ -281,5 +281,8 @@ def test_rules_hash_follows_the_code_that_computes_the_index(
     for changed in ("providers/sec_edgar.py", "domain/balance_sheet.py"):
         before = rules()
         with (tmp_path / changed).open("a") as source:
-            source.write("# another rule\n")
+            source.write("# a comment cannot change a figure\n")
+            source.flush()
+            assert rules() == before
+            source.write("ANOTHER_RULE = 1\n")
         assert rules() != before
