@@ -39,6 +39,7 @@ async def run_verifier_node(
             revision_count=verify_attempt,
             max_revisions=max_revisions,
             require_claims_when_evidence_present=True,
+            required_tickers=[t.upper() for t in plan.tickers],
         )
     else:
         verification = VerificationResult(

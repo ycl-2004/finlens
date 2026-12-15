@@ -25,12 +25,17 @@ _USD_SCALE: dict[MetricUnit, float] = {
 _INLINE_CHUNK_RE = re.compile(r"\[([A-Z0-9.\-]+:(?:10-K|10-Q|8-K|FAKE):[^\]]+)\]")
 
 # Financial figures in prose: dollar amounts ($215.94B, $120.0M, $68.85), percentages (71.07%), multiples (26.32x)
+# How prose and filings mark a percentage ("12%", "12 percent") and a multiple ("2.5x", or U+00D7 in place of the x)
+_PCT_MARK = r"(?:%|\s?percent\b)"
+_MULTIPLE_MARK = r"(?:x\b|\u00d7)"
 # A minus may be a hyphen, en dash or U+2212, but not one joining a range such as "2%-3%";
 # numbers glued to letters ("MI350X", "FY2026") are names, not figures
 _PROSE_FIN_NUM_RE = re.compile(
-    r"(?:(?<![\w%)])(?P<sign>[-\u2013\u2212]))?(?P<dollar>\$)(?P<dnum>\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)\s*(?P<dsuf>trillion|billion|million|thousand|[TBMK])?\b"
-    r"|(?:(?<![\w%)])(?P<psign>[-\u2013\u2212]))?(?<![\w.,])(?P<pnum>\d+(?:\.\d+)?)%"
-    r"|(?:(?<![\w%)])(?P<xsign>[-\u2013\u2212]))?(?<![\w.,])(?P<xnum>\d+(?:\.\d+)?)x\b",
+    r"(?:(?<![\w%)])(?P<sign>[-\u2013\u2212]))?(?P<dollar>\$)(?P<dnum>\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)\s*(?P<dsuf>trillion|billion|million|thousand|[tbm]n|[TBMK])?\b"
+    r"|(?:(?<![\w%)])(?P<psign>[-\u2013\u2212]))?(?<![\w.,])(?P<pnum>\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)"
+    + _PCT_MARK
+    + r"|(?:(?<![\w%)])(?P<xsign>[-\u2013\u2212]))?(?<![\w.,])(?P<xnum>\d+(?:\.\d+)?)"
+    + _MULTIPLE_MARK,
     re.IGNORECASE,
 )
 
@@ -42,6 +47,9 @@ _SCALE_BY_SUFFIX = {
     "m": "million",
     "b": "billion",
     "t": "trillion",
+    "mn": "million",
+    "bn": "billion",
+    "tn": "trillion",
     "thousand": "thousand",
     "million": "million",
     "billion": "billion",
@@ -79,6 +87,7 @@ class ProseFigure(NamedTuple):
 _DECLINE_CUES = (
     r"below|beneath|under|lower|down|downside|drawdowns?|declines?|declined|decreases?|decreased"
     r"|loss|losses|lose|loses|losing|lost|fell|drops?|dropped|negative|shortfall|c?var|net cash"
+    r"|outflows?"
 )
 _RISE_CUES = r"above|higher|up|upside|gains?|rose|rises?|increases?|increased"
 _DIRECTION_CUE_RE = re.compile(
@@ -86,6 +95,20 @@ _DIRECTION_CUE_RE = re.compile(
 )
 # A direction word only describes figures in its own sentence
 _SENTENCE_END_RE = re.compile(r"[.;!?](?=\s)|\n")
+# A fall stated on the figure itself: "fell 17.79%", "a decline of 17.79%", "17.79% downside"
+_FALL_BEFORE_RE = re.compile(
+    r"\b(?:fell|dropped|declined|decreased|shrank|contracted|down|lost"
+    r"|(?:decline|decrease|drop|fall|contraction)\s+of)\s+(?:by\s+)?"
+    r"(?:(?:about|roughly|approximately|nearly|around)\s+)?(?:an?\s+)?$",
+    re.IGNORECASE,
+)
+_FALL_AFTER_RE = re.compile(
+    r"\s+(?:decline|decrease|drop|fall|contraction|downside|below|lower)\b", re.IGNORECASE
+)
+# Metrics whose sign is their direction: a positive value cannot back a stated fall
+_CHANGE_METRIC_RE = re.compile(
+    r"(?:_yoy_pct|_qoq_pct|_cagr_pct|upside_pct|_return_pct|_vs_sma200_pct)$"
+)
 
 
 def normalize_and_compare_metric(
@@ -144,7 +167,7 @@ def _extract_prose_financial_figures(text: str) -> list[ProseFigure]:
                 val = -val
             found.append(ProseFigure(snippet, val, "USD", number, scale, m.start(), m.end()))
         elif m.group("pnum"):
-            val = float(m.group("pnum"))
+            val = float(m.group("pnum").replace(",", ""))
             if m.group("psign"):
                 val = -val
             if abs(val) in _BENIGN_PCT_CONSTANTS:
@@ -186,6 +209,15 @@ def _states_decline(text: str, fig: ProseFigure) -> bool:
     return bool(before) and before[-1].group("decline") is not None
 
 
+def _fall_stated_on_figure(text: str, fig: ProseFigure) -> bool:
+    """The words next to the figure call it a fall ("revenue fell 17.79%", "17.79% downside"),
+    unlike a level that merely sits near a direction word ("margin of 42.1%, down from 45%")."""
+    return bool(
+        _FALL_BEFORE_RE.search(text, max(0, fig.start - 40), fig.start)
+        or _FALL_AFTER_RE.match(text, fig.end)
+    )
+
+
 def _table_scale(chunk: FilingChunk, pos: int, chunks: Sequence[FilingChunk]) -> str | None:
     """Unit declared for the table holding a figure: in its own chunk before it, or else in the
     nearest earlier retrieved chunk of the same filing section (tables split across chunks)."""
@@ -219,8 +251,8 @@ def _figure_in_filings(fig: ProseFigure, chunks: Sequence[FilingChunk]) -> bool:
     three significant digits, to within its last printed digit. A wrong scale stays unbacked.
     """
     if fig.unit != "USD":
-        symbol = "%" if fig.unit == "pct" else "x"
-        pattern = re.compile(rf"(?<![\d.,]){re.escape(fig.number)}\s?{re.escape(symbol)}")
+        mark = _PCT_MARK if fig.unit == "pct" else _MULTIPLE_MARK
+        pattern = re.compile(rf"(?<![\d.,]){re.escape(fig.number)}\s?{mark}", re.IGNORECASE)
         return any(pattern.search(c.content) for c in chunks)
     precise = fig.scale is not None and _significant_digits(fig.number) >= 3
     tolerance = _half_unit(fig.number) * _SCALE_FACTOR.get(fig.scale or "", 1.0)
@@ -257,12 +289,16 @@ def _value_in_ledger(
     ledger_values: Sequence[MetricValue],
     rel_tolerance: float,
     pct_abs_tolerance: float,
+    *,
+    stated_fall: bool = False,
 ) -> bool:
     unit = fig.unit
     # Display rounding of a ratio or percentage: "0.24x" for 0.2438, "18%" for 17.79. One
     # significant digit ("1x", "6%") is too coarse to identify a metric.
     rounding = _half_unit(fig.number) if _significant_digits(fig.number) >= 2 else 0.0
     for mv in ledger_values:
+        if stated_fall and mv.value > 0.0 and _CHANGE_METRIC_RE.search(mv.name):
+            continue  # "revenue fell 17.79%" is not backed by revenue growth of +17.79%
         # Allow prose "2.47x" to match ratio metrics too (e.g. OCF/NI or interest coverage)
         target_unit: MetricUnit = unit
         if unit == "multiple" and mv.unit == "ratio":
@@ -295,12 +331,17 @@ def _figure_matches_ledger_or_chunks(
 ) -> bool:
     # 1. A verified MetricValue in the ground-truth ledger; a stated decline ("52.22% below")
     # is compared as the negative value it describes. Structured claims keep the strict sign check.
-    candidates = [fig.value]
-    if fig.value > 0 and _states_decline(text, fig):
-        candidates.append(-fig.value)
-    for val in candidates:
-        if _value_in_ledger(val, fig, ledger_values, rel_tolerance, pct_abs_tolerance):
-            return True
+    stated_fall = fig.unit == "pct" and fig.value > 0 and _fall_stated_on_figure(text, fig)
+    if _value_in_ledger(
+        fig.value, fig, ledger_values, rel_tolerance, pct_abs_tolerance, stated_fall=stated_fall
+    ):
+        return True
+    if (
+        fig.value > 0
+        and _states_decline(text, fig)
+        and _value_in_ledger(-fig.value, fig, ledger_values, rel_tolerance, pct_abs_tolerance)
+    ):
+        return True
 
     # 2. The same number at the same scale in the retrieved SEC filing text
     return _figure_in_filings(fig, chunks)
@@ -319,8 +360,13 @@ def verify_report_claims(
     rel_tolerance: float = 0.005,
     pct_abs_tolerance: float = 0.05,
     require_claims_when_evidence_present: bool = False,
+    required_tickers: Sequence[str] = (),
 ) -> VerificationResult:
-    """Deterministically verify structured claims, prose financial figures, and SEC citations ($0 LLM)."""
+    """Deterministically verify structured claims, prose financial figures, and SEC citations ($0 LLM).
+
+    A company in `required_tickers` without a single ledger metric is an evidence gap: the report
+    is flagged at once, because a revision cannot supply data the tools did not return.
+    """
     lookup: dict[str, MetricValue] = dict(ground_truth_metrics)
     for mv in ground_truth_metrics.values():
         lookup[mv.provenance.identifier] = mv
@@ -376,7 +422,8 @@ def verify_report_claims(
     # Layer 1B: Prose-level numeric audit (blocks smuggling hallucinated numbers outside JSON sidecar)
     unverified_prose_numeric: list[str] = []
     full_prose = f"{executive_summary}\n{report_markdown}".strip()
-    if full_prose and ground_truth_metrics:
+    # An empty ledger backs nothing: every prose figure must then come from the retrieved filings
+    if full_prose:
         ledger_vals = list(ground_truth_metrics.values())
         seen_prose: set[str] = set()
         for fig in _extract_prose_financial_figures(full_prose):
@@ -422,7 +469,14 @@ def verify_report_claims(
             "Report omitted structured `citation_claims` despite retrieved SEC filing chunks."
         )
 
-    total_numeric_checks = len(unique_claims) + len(unverified_prose_numeric)
+    evidence_gaps = [
+        f"No verified metrics for {ticker}: the data tools returned nothing, so no figure about "
+        "it can be checked."
+        for ticker in required_tickers
+        if not any(key.startswith(f"{ticker}:") for key in ground_truth_metrics)
+    ]
+
+    total_numeric_checks = len(unique_claims) + len(unverified_prose_numeric) + len(evidence_gaps)
     if total_numeric_checks > 0:
         numeric_rate = numeric_passed / total_numeric_checks
     elif require_claims_when_evidence_present and ground_truth_metrics:
@@ -440,7 +494,8 @@ def verify_report_claims(
     else:
         citation_rate = 1.0
 
-    if not unverified_numeric and not unverified_prose_numeric and not unverified_citations:
+    fixable = bool(unverified_numeric or unverified_prose_numeric or unverified_citations)
+    if not fixable and not evidence_gaps:
         return VerificationResult(
             status="verified",
             numeric_pass_rate=round(numeric_rate, 4),
@@ -454,6 +509,8 @@ def verify_report_claims(
     feedback_lines = [
         "Verification failed. Fix ONLY the discrepancies listed below using the exact verified values and chunk_ids:"
     ]
+    for gap in evidence_gaps:
+        feedback_lines.append(f"- [EVIDENCE] {gap} State that it is unavailable.")
     for err in unverified_numeric:
         feedback_lines.append(f"- [NUMERIC] {err}")
     for err in unverified_prose_numeric:
@@ -465,13 +522,13 @@ def verify_report_claims(
         feedback_lines.append(f"Valid retrieved chunk_ids include: {sample_ids}")
 
     status: Literal["needs_revision", "flagged"] = (
-        "needs_revision" if revision_count < max_revisions else "flagged"
+        "needs_revision" if fixable and revision_count < max_revisions else "flagged"
     )
     return VerificationResult(
         status=status,
         numeric_pass_rate=round(numeric_rate, 4),
         citation_pass_rate=round(citation_rate, 4),
-        unverified_numeric=unverified_numeric,
+        unverified_numeric=[*evidence_gaps, *unverified_numeric],
         unverified_prose_numeric=unverified_prose_numeric,
         unverified_citations=unverified_citations,
         revision_feedback="\n".join(feedback_lines),

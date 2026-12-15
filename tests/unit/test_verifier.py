@@ -251,6 +251,28 @@ def test_prose_states_negative_metrics_as_magnitude_with_a_decline_word(
     assert len(result.unverified_prose_numeric) == unbacked
 
 
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("prose", "unbacked"),
+    [
+        ("TTM free cash flow was an outflow of $46.89B.", 0),
+        ("TTM free cash flow was -$46.89B.", 0),
+        ("TTM free cash flow was $46.89B.", 1),  # no word says it is negative
+        ("TTM free cash flow was an inflow of $46.89B.", 1),
+        ("TTM free cash flow was an outflow of $56.89B.", 1),  # wrong amount
+    ],
+)
+def test_prose_states_a_negative_dollar_amount_as_an_outflow(prose: str, unbacked: int) -> None:
+    result = verify_report_claims(
+        numeric_claims=[],
+        citation_claims=[],
+        ground_truth_metrics=_computed_ledger(ttm_free_cash_flow_usd=(-46_892_000_000.0, "USD")),
+        retrieved_chunks=[],
+        report_markdown=prose,
+    )
+    assert len(result.unverified_prose_numeric) == unbacked
+
+
 def _filing_chunk(index: int, content: str, section: str = "Item1") -> FilingChunk:
     return FilingChunk(
         chunk_id=f"AMZN:10-Q:2026-10-30:{section}:{index:03d}",
@@ -344,3 +366,129 @@ def test_adversarial_verifier_40_cases_100pct_catch() -> None:
     assert summary["total_cases"] == 40
     assert summary["caught"] == 40
     assert summary["catch_recall_pct"] == 100.0
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("prose", "unbacked"),
+    [
+        ("Revenue grew 17.79% year over year.", 0),
+        ("Revenue fell 17.79% year over year.", 1),  # direction flipped in words
+        ("Revenue declined by 17.79%.", 1),
+        ("A decline of 17.79% in revenue.", 1),
+        ("The DCF implies 52.22% downside to the current price.", 1),
+        ("The DCF implies 52.22% upside to the current price.", 0),
+        # A direction word near a figure it does not describe leaves the figure backed
+        ("Revenue grew 17.79% YoY, while costs fell.", 0),
+        ("Gross margin of 42.10%, down from the prior year.", 0),
+        # A level or a spread is not a signed change: "lower" describes the comparison
+        ("AMD's gross margin is 21.55% lower than NVDA's.", 0),
+    ],
+)
+def test_prose_fall_is_not_backed_by_a_positive_change_metric(prose: str, unbacked: int) -> None:
+    ledger = _computed_ledger(
+        revenue_yoy_pct=(17.79, "pct"),
+        dcf_upside_pct=(52.22, "pct"),
+        gross_margin_pct=(42.10, "pct"),
+        peer_spread_gross_margin_pp=(21.55, "pct"),
+    )
+    result = verify_report_claims(
+        numeric_claims=[],
+        citation_claims=[],
+        ground_truth_metrics=ledger,
+        retrieved_chunks=[],
+        report_markdown=prose,
+    )
+    assert len(result.unverified_prose_numeric) == unbacked
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("prose", "unbacked"),
+    [
+        # Scale written as bn / mn, a percentage spelled out, the multiplication sign as "x"
+        ("Revenue was $215.9bn.", 0),
+        ("Revenue was $315.9bn.", 1),
+        ("Revenue was $215,938mn.", 0),
+        ("Gross margin was 71.07 percent.", 0),
+        ("Gross margin was 61.07 percent.", 1),
+        ("P/E of 24.71\u00d7.", 0),
+        ("P/E of 14.71\u00d7.", 1),
+        # A percentage with a thousands separator is one figure, not "207.5%"
+        ("Five-year growth of 1,207.5%.", 0),
+        ("Five-year growth of 2,207.5%.", 1),
+        # A filing may spell the percentage either way
+        ("Data center revenue grew 12 percent.", 0),
+        ("Data center revenue grew 12%.", 0),
+        ("Data center revenue grew 13 percent.", 1),
+        # "percent" only as a whole word after a number; 95 is the VaR confidence level
+        ("The 95 percent VaR is a percentile; the percentage mix is unchanged.", 0),
+    ],
+)
+def test_prose_figures_in_other_spellings_are_audited_like_the_usual_ones(
+    prose: str, unbacked: int
+) -> None:
+    ledger = _computed_ledger(
+        revenue_usd=(215.938e9, "USD"),
+        gross_margin_pct=(71.07, "pct"),
+        pe_ratio=(24.71, "multiple"),
+        revenue_cagr_pct=(1207.5, "pct"),
+    )
+    filing = _filing_chunk(0, "Data center revenue grew 12 percent year over year.", "Item2")
+    result = verify_report_claims(
+        numeric_claims=[],
+        citation_claims=[],
+        ground_truth_metrics=ledger,
+        retrieved_chunks=[filing],
+        report_markdown=prose,
+    )
+    assert len(result.unverified_prose_numeric) == unbacked
+
+
+@pytest.mark.unit
+def test_empty_ledger_backs_no_prose_figure_and_a_missing_company_is_flagged_at_once() -> None:
+    metrics, chunks = _ground_truth()
+    invented = "ZZZZ revenue was $999.00B and gross margin was 99.5%."
+
+    # No tool returned anything: the figures have nothing behind them
+    no_evidence = verify_report_claims(
+        numeric_claims=[],
+        citation_claims=[],
+        ground_truth_metrics={},
+        retrieved_chunks=[],
+        report_markdown=invented,
+        required_tickers=["ZZZZ"],
+    )
+    assert no_evidence.status == "needs_revision"
+    assert len(no_evidence.unverified_prose_numeric) == 2
+    assert no_evidence.numeric_pass_rate == 0.0
+    assert "No verified metrics for ZZZZ" in no_evidence.unverified_numeric[0]
+
+    # One of two companies has no metrics: nothing to revise, so it is flagged on the first pass
+    one_missing = verify_report_claims(
+        numeric_claims=[],
+        citation_claims=[],
+        ground_truth_metrics=metrics,
+        retrieved_chunks=chunks,
+        report_markdown="NVDA gross margin was 71.07%.",
+        revision_count=0,
+        max_revisions=2,
+        required_tickers=["NVDA", "ZZZZ"],
+    )
+    assert one_missing.status == "flagged"
+    assert one_missing.unverified_prose_numeric == []
+    assert one_missing.unverified_numeric == [
+        "No verified metrics for ZZZZ: the data tools returned nothing, so no figure about it "
+        "can be checked."
+    ]
+    assert "[EVIDENCE]" in one_missing.revision_feedback
+
+    covered = verify_report_claims(
+        numeric_claims=[],
+        citation_claims=[],
+        ground_truth_metrics=metrics,
+        retrieved_chunks=chunks,
+        report_markdown="NVDA gross margin was 71.07%.",
+        required_tickers=["NVDA"],
+    )
+    assert covered.status == "verified"
