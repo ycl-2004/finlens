@@ -90,27 +90,6 @@ _GAAP_TAG_SPECS: tuple[tuple[str, str, bool, tuple[str, ...]], ...] = (
             "AvailableForSaleSecuritiesDebtSecuritiesCurrent",
         ),
     ),
-    (
-        "total_debt",
-        "USD",
-        False,
-        (
-            "LongTermDebt",
-            "LongTermDebtAndCapitalLeaseObligations",
-            "LongTermDebtNoncurrent",
-        ),
-    ),
-    (
-        "short_term_debt",
-        "USD",
-        False,
-        (
-            "LongTermDebtCurrent",
-            "ShortTermBorrowings",
-            "DebtCurrent",
-            "CommercialPaper",
-        ),
-    ),
     ("diluted_shares", "shares", True, ("WeightedAverageNumberOfDilutedSharesOutstanding",)),
     ("eps_diluted", "USD/shares", True, ("EarningsPerShareDiluted",)),
     (
@@ -176,7 +155,7 @@ def _parse_iso_date(raw: Any) -> date | None:
 
 def _is_full_year_fact(item: dict[str, Any], *, is_flow: bool) -> bool:
     form = str(item.get("form", ""))
-    if form not in {"10-K", "10-K/A"}:
+    if form not in _ANNUAL_FORMS:
         return False
 
     end_dt = _parse_iso_date(item.get("end"))
@@ -216,10 +195,116 @@ def _fiscal_year_from_fact(item: dict[str, Any]) -> int | None:
     return None
 
 
-# Debt tags that exclude the portion due within one year (unlike `LongTermDebt`, which includes it)
-_NONCURRENT_DEBT_TAGS = frozenset(
-    {"LongTermDebtNoncurrent", "LongTermDebtAndCapitalLeaseObligations"}
+_ANNUAL_FORMS = frozenset({"10-K", "10-K/A"})
+_PERIODIC_FORMS = _ANNUAL_FORMS | {"10-Q", "10-Q/A"}
+
+# Total debt is added up from the lines of one balance sheet. Each group lists alternatives.
+_LEASE_DEBT_TAG = "LongTermDebtAndCapitalLeaseObligations"
+_NONCURRENT_DEBT_TAGS = ("LongTermDebtNoncurrent", _LEASE_DEBT_TAG)
+# Long-term debt including the part due within a year
+_LONG_TERM_DEBT_TAGS = (
+    "LongTermDebt",
+    "LongTermDebtAndCapitalLeaseObligationsIncludingCurrentMaturities",
 )
+_LEASE_DEBT_DUE_TAG = "LongTermDebtAndCapitalLeaseObligationsCurrent"
+_LONG_TERM_DEBT_DUE_TAGS = ("LongTermDebtCurrent", _LEASE_DEBT_DUE_TAG)
+_CURRENT_DEBT_TAG = "DebtCurrent"
+# Borrowings that are never a part of long-term debt
+_BORROWING_TAGS = ("ShortTermBorrowings", "CommercialPaper", "OtherShortTermBorrowings")
+_SHORT_TERM_DEBT_TAGS = (
+    *_BORROWING_TAGS,
+    "NotesPayableCurrent",
+    "LinesOfCreditCurrent",
+    "ShortTermBankLoansAndNotesPayable",
+    "LoansPayableCurrent",
+)
+_COMBINED_DEBT_TAGS = ("DebtLongtermAndShorttermCombinedAmount", "DebtAndCapitalLeaseObligations")
+_DEBT_TAGS = (
+    *_NONCURRENT_DEBT_TAGS,
+    *_LONG_TERM_DEBT_TAGS,
+    *_LONG_TERM_DEBT_DUE_TAGS,
+    _CURRENT_DEBT_TAG,
+    *_SHORT_TERM_DEBT_TAGS,
+    *_COMBINED_DEBT_TAGS,
+)
+
+
+def _total_debt(filed: dict[str, float]) -> tuple[float, str] | None:
+    """Total debt on one balance sheet and the tags it adds up, from its debt tags.
+
+    None without a long-term figure: short-term debt alone would pass for the total.
+    """
+
+    def first(tags: tuple[str, ...]) -> str | None:
+        return next((tag for tag in tags if tag in filed), None)
+
+    due_tag = max(
+        (tag for tag in _LONG_TERM_DEBT_DUE_TAGS if tag in filed),
+        key=lambda tag: filed[tag],
+        default=None,
+    )
+    due = filed[due_tag] if due_tag else 0.0
+
+    def same_line(short_tag: str) -> bool:
+        """One balance sheet line filed as both short-term debt and long-term debt due."""
+        return due_tag is not None and math.isclose(filed[short_tag], due, rel_tol=0.02)
+
+    noncurrent_tag = first(_NONCURRENT_DEBT_TAGS)
+    if due_tag == _LEASE_DEBT_DUE_TAG and _LEASE_DEBT_TAG in filed:
+        noncurrent_tag = _LEASE_DEBT_TAG  # both halves with leases, or neither
+    if noncurrent_tag:
+        tags = [noncurrent_tag]
+        short_tag = first(_SHORT_TERM_DEBT_TAGS)
+        if filed.get(_CURRENT_DEBT_TAG, -math.inf) >= due:
+            tags.append(_CURRENT_DEBT_TAG)
+        elif due_tag and (_CURRENT_DEBT_TAG in filed or not short_tag or same_line(short_tag)):
+            tags.append(due_tag)
+        else:
+            tags.extend(tag for tag in (due_tag, short_tag) if tag)
+        return sum(filed[tag] for tag in tags), "+".join(tags)
+
+    if long_term_tag := first(_LONG_TERM_DEBT_TAGS):
+        total = filed[long_term_tag]
+        if due_tag and _CURRENT_DEBT_TAG in filed:
+            if filed[_CURRENT_DEBT_TAG] <= due:
+                return total, long_term_tag
+            source = f"{long_term_tag}+{_CURRENT_DEBT_TAG}-{due_tag}"
+            return total + filed[_CURRENT_DEBT_TAG] - due, source
+        borrowing_tag = first(_BORROWING_TAGS)
+        if borrowing_tag is None or same_line(borrowing_tag):
+            return total, long_term_tag
+        return total + filed[borrowing_tag], f"{long_term_tag}+{borrowing_tag}"
+
+    combined_tag = next((tag for tag in _COMBINED_DEBT_TAGS if filed.get(tag)), None)
+    return (filed[combined_tag], combined_tag) if combined_tag else None
+
+
+def _total_debt_by_date(
+    us_gaap: dict[str, Any], forms: frozenset[str]
+) -> dict[date, tuple[float, str]]:
+    """Total debt per balance sheet date, every part of it from the newest filing that has one."""
+    filings: dict[date, dict[tuple[date, str], dict[str, float]]] = {}
+    for tag in _DEBT_TAGS:
+        for item in us_gaap.get(tag, {}).get("units", {}).get("USD", []):
+            end, filed_on, val = (
+                _parse_iso_date(item.get("end")),
+                _parse_iso_date(item.get("filed")),
+                item.get("val"),
+            )
+            if item.get("form") not in forms or end is None or filed_on is None:
+                continue
+            if isinstance(val, int | float):
+                filing = filings.setdefault(end, {}).setdefault(
+                    (filed_on, str(item.get("accn", ""))), {}
+                )
+                filing[tag] = float(val)
+    totals: dict[date, tuple[float, str]] = {}
+    for end, by_filing in filings.items():
+        for key in sorted(by_filing, reverse=True):
+            if (total := _total_debt(by_filing[key])) is not None:
+                totals[end] = total
+                break
+    return totals
 
 
 def _full_year_values(us_gaap: dict[str, Any], tag: str) -> dict[date, float]:
@@ -251,6 +336,15 @@ _REVENUE_PARTS = (
     (_TOTAL_COST_TAG, "GrossProfit"),
     (_GOODS_COST_TAG, "GrossProfit"),
     ("OperatingExpenses", "OperatingIncomeLoss"),
+)
+# Expense lines above operating income, for companies that file no expense total
+_EXPENSE_LINES = (
+    (_GOODS_COST_TAG, _TOTAL_COST_TAG),
+    ("DepreciationDepletionAndAmortization", "DepreciationAndAmortization"),
+    ("SellingGeneralAndAdministrativeExpense",),
+    ("ResearchAndDevelopmentExpense",),
+    ("AssetRetirementObligationAccretionExpense",),
+    ("RestructuringCharges",),
 )
 
 
@@ -291,14 +385,21 @@ def _tags_by_priority(
 
 
 def _adds_up_to_revenue(us_gaap: dict[str, Any], period_end: date, value: float) -> bool:
-    """True when a cost and a profit of the same year sum to this revenue figure."""
-    for tags in _REVENUE_PARTS:
-        cost, profit = (_full_year_values(us_gaap, tag).get(period_end) for tag in tags)
-        if cost is None or profit is None:
-            continue
-        if math.isclose(value, cost + profit, rel_tol=0.005):
-            return True
-    return False
+    """True when the costs and the profit of the same year sum to this revenue figure."""
+
+    def amount(tag: str) -> float | None:
+        return _full_year_values(us_gaap, tag).get(period_end)
+
+    sums = [
+        cost + profit
+        for cost_tag, profit_tag in _REVENUE_PARTS
+        if (cost := amount(cost_tag)) is not None and (profit := amount(profit_tag)) is not None
+    ]
+    expenses = [next(filter(None, map(amount, tags)), None) for tags in _EXPENSE_LINES]
+    operating_income = amount("OperatingIncomeLoss")
+    if expenses[0] is not None and operating_income is not None:
+        sums.append(operating_income + sum(line for line in expenses if line is not None))
+    return any(math.isclose(value, total, rel_tol=0.005) for total in sums)
 
 
 def _gross_profit(values: dict[str, float | None], source_tags: dict[str, str]) -> float | None:
@@ -361,6 +462,7 @@ def parse_companyfacts_to_annual_statements(
                 if existing is None or (existing[3] == tag and filed_dt > existing[0]):
                     year_bucket[field_name] = (filed_dt, end_dt, float(val), tag)
 
+    debt_by_date = _total_debt_by_date(us_gaap, _ANNUAL_FORMS)
     statements: list[AnnualFinancialStatement] = []
     for fy in sorted(by_year.keys()):
         bucket = by_year[fy]
@@ -406,18 +508,9 @@ def parse_companyfacts_to_annual_statements(
                 f"{source_tags.get('cash_and_equivalents', 'Cash')}+{source_tags.get('short_term_investments', 'STI')}"
             )
 
-        # A noncurrent-only tag leaves out the part due within a year: add the current debt tag
-        debt = values.get("total_debt")
-        st_debt = values.get("short_term_debt")
-        debt_tag = source_tags.get("total_debt")
-        if debt is not None and st_debt is not None and debt_tag in _NONCURRENT_DEBT_TAGS:
-            debt = debt + st_debt
-            source_tags["total_debt"] = (
-                f"{debt_tag}+{source_tags.get('short_term_debt', 'DebtCurrent')}"
-            )
-        elif debt is None and st_debt is not None:
-            debt = st_debt
-            source_tags["total_debt"] = source_tags.get("short_term_debt", "DebtCurrent")
+        debt, debt_source = debt_by_date.get(period_end, (None, ""))
+        if debt is not None:
+            source_tags["total_debt"] = debt_source
 
         statements.append(
             AnnualFinancialStatement(
@@ -518,7 +611,6 @@ def parse_companyfacts_to_quarterly_statements(
         "operating_cash_flow",
         "capex",
         "cash_and_equivalents",
-        "total_debt",
         "shareholders_equity",
         "eps_diluted",
     }
@@ -548,7 +640,7 @@ def parse_companyfacts_to_quarterly_statements(
                 if not isinstance(item, dict):
                     continue
                 form = str(item.get("form", ""))
-                if form not in {"10-Q", "10-Q/A", "10-K", "10-K/A"}:
+                if form not in _PERIODIC_FORMS:
                     continue
                 val = item.get("val")
                 filed_dt = _parse_iso_date(item.get("filed"))
@@ -589,6 +681,7 @@ def parse_companyfacts_to_quarterly_statements(
     built_by_fy_q: dict[
         tuple[int, Literal["Q1", "Q2", "Q3", "Q4"]], QuarterlyFinancialStatement
     ] = {}
+    debt_by_date = _total_debt_by_date(us_gaap, _PERIODIC_FORMS)
     for end_dt in sorted(q_buckets.keys()):
         bucket = q_buckets[end_dt]
         if "revenue" not in bucket:
@@ -600,6 +693,9 @@ def parse_companyfacts_to_quarterly_statements(
         vals = {f: bucket[f][1] if f in bucket else None for f in quarterly_fields}
         tags = {f: bucket[f][2] for f in quarterly_fields if f in bucket}
         gross_profit = _gross_profit(vals, tags)
+        debt, debt_source = debt_by_date.get(end_dt, (None, ""))
+        if debt is not None:
+            tags["total_debt"] = debt_source
 
         ocf = vals["operating_cash_flow"]
         capex = vals["capex"]
@@ -621,7 +717,7 @@ def parse_companyfacts_to_quarterly_statements(
             capex=capex,
             free_cash_flow=fcf,
             cash_and_equivalents=vals["cash_and_equivalents"],
-            total_debt=vals["total_debt"],
+            total_debt=debt,
             shareholders_equity=vals["shareholders_equity"],
             eps_diluted=vals["eps_diluted"],
             source_tags=tags,

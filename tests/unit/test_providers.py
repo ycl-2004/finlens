@@ -447,12 +447,92 @@ def test_sixteen_week_first_quarter_is_a_standalone_quarter_and_ttm_is_available
             65_136e6,
             "LongTermDebtAndCapitalLeaseObligations+LongTermDebtCurrent",
         ),
+        (
+            {
+                "LongTermDebtAndCapitalLeaseObligations": 12_985e6,
+                "LongTermDebtAndCapitalLeaseObligationsCurrent": 596e6,
+            },
+            13_581e6,
+            "LongTermDebtAndCapitalLeaseObligations+LongTermDebtAndCapitalLeaseObligationsCurrent",
+        ),
+        # Both halves with leases, not one with and one without
+        (
+            {
+                "LongTermDebtNoncurrent": 17_170e6,
+                "LongTermDebtAndCapitalLeaseObligations": 20_562e6,
+                "LongTermDebtAndCapitalLeaseObligationsCurrent": 4_426e6,
+            },
+            24_988e6,
+            "LongTermDebtAndCapitalLeaseObligations+LongTermDebtAndCapitalLeaseObligationsCurrent",
+        ),
+        # Commercial paper is its own line next to the debt due within a year
+        (
+            {
+                "LongTermDebt": 78_000e6,
+                "LongTermDebtNoncurrent": 68_000e6,
+                "LongTermDebtCurrent": 10_000e6,
+                "CommercialPaper": 2_000e6,
+            },
+            80_000e6,
+            "LongTermDebtNoncurrent+LongTermDebtCurrent+CommercialPaper",
+        ),
+        # `DebtCurrent` is all debt due within a year
+        (
+            {
+                "LongTermDebtNoncurrent": 42_000e6,
+                "LongTermDebtCurrent": 4_000e6,
+                "CommercialPaper": 3_000e6,
+                "DebtCurrent": 7_000e6,
+            },
+            49_000e6,
+            "LongTermDebtNoncurrent+DebtCurrent",
+        ),
+        # One balance sheet line filed under two tags counts once
+        (
+            {
+                "LongTermDebtNoncurrent": 2_348e6,
+                "LongTermDebtCurrent": 874e6,
+                "ShortTermBorrowings": 874e6,
+            },
+            3_222e6,
+            "LongTermDebtNoncurrent+LongTermDebtCurrent",
+        ),
         # `LongTermDebt` already includes current maturities: adding them again would double count
         ({"LongTermDebt": 9_000e6, "LongTermDebtCurrent": 1_000e6}, 9_000e6, "LongTermDebt"),
+        (
+            {"LongTermDebt": 9_000e6, "LongTermDebtCurrent": 1_000e6, "DebtCurrent": 1_500e6},
+            9_500e6,
+            "LongTermDebt+DebtCurrent-LongTermDebtCurrent",
+        ),
+        (
+            {"LongTermDebt": 9_000e6, "CommercialPaper": 400e6},
+            9_400e6,
+            "LongTermDebt+CommercialPaper",
+        ),
+        # Notes due within a year and an unsplit `DebtCurrent` may be inside `LongTermDebt`
+        (
+            {"LongTermDebt": 9_000e6, "NotesPayableCurrent": 700e6, "DebtCurrent": 700e6},
+            9_000e6,
+            "LongTermDebt",
+        ),
+        # A filed total is used as it is when no main long-term tag is
+        (
+            {
+                "LongTermNotesPayable": 122_000e6,
+                "LongTermNotesAndLoans": 122_000e6,
+                "NotesPayableCurrent": 7_000e6,
+                "DebtLongtermAndShorttermCombinedAmount": 129_000e6,
+            },
+            129_000e6,
+            "DebtLongtermAndShorttermCombinedAmount",
+        ),
+        # A part of the debt never passes for the total
+        ({"DebtCurrent": 13_796e6}, None, None),
+        ({"ConvertibleDebtNoncurrent": 900e6}, None, None),
     ],
 )
-def test_total_debt_adds_current_portion_to_noncurrent_only_tags(
-    debt_tags: dict[str, float], total: float, source: str
+def test_total_debt_adds_up_the_balance_sheet_lines(
+    debt_tags: dict[str, float], total: float | None, source: str | None
 ) -> None:
     def fact(val: float, **period: str) -> dict[str, object]:
         return {"val": val, "fy": 2025, "fp": "FY", "form": "10-K", "filed": "2026-02-20", **period}
@@ -466,8 +546,35 @@ def test_total_debt_adds_current_portion_to_noncurrent_only_tags(
     latest = parse_companyfacts_to_annual_statements(
         ticker="ZZZ", cik="0000000001", payload={"facts": {"us-gaap": gaap}}, years=5
     )[-1]
-    assert latest.total_debt == pytest.approx(total)
-    assert latest.source_tags["total_debt"] == source
+    assert latest.total_debt == total
+    assert latest.source_tags.get("total_debt") == source
+
+
+@pytest.mark.unit
+def test_total_debt_takes_every_part_from_one_filing() -> None:
+    def balance(val: float, form: str, filed: str, accn: str) -> dict[str, object]:
+        return {"val": val, "end": "2025-12-31", "form": form, "filed": filed, "accn": accn}
+
+    annual = ("10-K", "2026-02-20", "a")
+    # The next quarter's filing repeats the year-end balance under other tags
+    quarterly = ("10-Q", "2026-05-05", "b")
+    gaap = {
+        "Revenues": _revenue_facts({2025: 100e9}, quarterly=True),
+        "LongTermDebtNoncurrent": {"units": {"USD": [balance(8e9, *annual)]}},
+        "LongTermDebtCurrent": {"units": {"USD": [balance(1e9, *annual)]}},
+        "LongTermDebtAndCapitalLeaseObligations": {"units": {"USD": [balance(8e9, *quarterly)]}},
+        "DebtCurrent": {"units": {"USD": [balance(1.5e9, *quarterly)]}},
+    }
+    payload = {"facts": {"us-gaap": gaap}}
+    (latest,) = parse_companyfacts_to_annual_statements(
+        ticker="ZZZ", cik="0000000001", payload=payload, years=5
+    )
+    assert latest.total_debt == 9e9
+    assert latest.source_tags["total_debt"] == "LongTermDebtNoncurrent+LongTermDebtCurrent"
+    year_end = parse_companyfacts_to_quarterly_statements(
+        ticker="ZZZ", cik="0000000001", payload=payload, quarters=1
+    )[-1]
+    assert (year_end.fiscal_quarter, year_end.total_debt) == ("Q4", 9e9)
 
 
 def _revenue_facts(values: dict[int, float], *, quarterly: bool = False) -> dict[str, object]:
@@ -546,6 +653,19 @@ def test_quarterly_revenue_uses_the_same_tag_as_the_annual_total() -> None:
         # Contract revenue before eliminations: `Revenues` is what the statement adds up to
         (14.9e9, 11.95e9, {"CostsAndExpenses": 7.95e9, "OperatingIncomeLoss": 4.0e9}, 11.95e9),
         (2.75e9, 2.66e9, {"CostOfRevenue": 2.39e9, "GrossProfit": 0.27e9}, 2.66e9),
+        # No expense total is filed, so the expense lines are added up
+        (
+            16.6e9,
+            19.0e9,
+            {
+                "CostOfGoodsAndServicesSold": 9.6e9,
+                "DepreciationDepletionAndAmortization": 1.8e9,
+                "SellingGeneralAndAdministrativeExpense": 1.8e9,
+                "AssetRetirementObligationAccretionExpense": 0.1e9,
+                "OperatingIncomeLoss": 3.3e9,
+            },
+            16.6e9,
+        ),
         # Adds up to neither: the larger figure
         (2.4e9, 77e9, {"CostsAndExpenses": 60e9, "OperatingIncomeLoss": 5e9}, 77e9),
     ],

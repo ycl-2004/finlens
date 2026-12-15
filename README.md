@@ -216,20 +216,20 @@ More detail: [`docs/architecture.md`](docs/architecture.md) and [`docs/adr/001-d
 
 ## SEC data coverage
 
-How many US-listed companies can FinLens analyze from SEC data alone? FinLens's own parsers were run offline over SEC's bulk `companyfacts.zip` (published 2026-12-10) for every entry in SEC's ticker list: **10,338 tickers belonging to 7,953 companies** (some companies list several share classes).
+How many US-listed companies can FinLens analyze from SEC data alone? FinLens's own parsers were run offline over SEC's bulk `companyfacts.zip` (published 2026-12-12) for every entry in SEC's ticker list: **10,348 tickers belonging to 7,944 companies** (some companies list several share classes).
 
 | Coverage | Companies | Share | What FinLens gets from SEC |
 | :--- | ---: | ---: | :--- |
-| **Full** | 1,448 | 18.2% | A 10-K for a fiscal year ending within the last 18 months, at least 3 fiscal years, TTM revenue and net income, and all 8 core inputs: revenue, operating income, net income, operating cash flow, capex, equity, cash, total debt |
-| **Partial** | 3,393 | 42.7% | Current 10-K data, but at least one core input or the TTM is missing, so some ratios or the DCF stay blank |
-| **Stale** | 184 | 2.3% | 10-K data exists, but the latest fiscal year ended before 2025-06-11 |
-| **None** | 2,928 | 36.8% | No 10-K financial statements FinLens can read |
+| **Full** | 1,400 | 17.6% | A 10-K for a fiscal year ending within the last 18 months, at least 3 fiscal years, TTM revenue and net income, and all 8 core inputs: revenue, operating income, net income, operating cash flow, capex, equity, cash, total debt |
+| **Partial** | 3,435 | 43.2% | Current 10-K data, but at least one core input or the TTM is missing, so some ratios or the DCF stay blank |
+| **Stale** | 183 | 2.3% | 10-K data exists, but the latest fiscal year ended before 2025-06-15 |
+| **None** | 2,926 | 36.8% | No 10-K financial statements FinLens can read |
 
-- **Why Partial** (a company can miss several): no total-debt figure 2,293 (764 of them miss nothing else: FinLens cannot tell a debt-free company from debt filed under a tag it does not read, and never treats unknown debt as zero), no capex 1,498, no TTM 1,135, no operating income 1,079 (banks such as `JPM` and `BAC`, drugmakers such as `PFE`, `LLY`, `JNJ`), no revenue 1,030, no cash 999.
-- **Why None**: 977 have no XBRL financial data on SEC at all (`SPY` and other funds, OTC foreign ADRs); 760 are foreign issuers reporting US GAAP on 20-F/40-F (`ASML`, `SONY`, `BABA`) and 411 report IFRS (`TSM`, `SAP`), while FinLens reads only 10-K/10-Q; 404 have US GAAP facts but no 10-K annual yet (new listings with only 10-Qs, funds filing N-CSR, foreign issuers filing 6-K); 376 carry no US GAAP figures, only filing-fee, closed-end-fund or SPAC tags.
-- **Field coverage** in the latest 10-K of the 4,841 current filers (Full + Partial): equity 98.1%, net income 97.4%, operating cash flow 96.9%, cash 79.4%, revenue 78.7%, operating income 77.7%, capex 69.1%, total debt 52.6%.
+- **Why Partial** (a company can miss several): no total-debt figure 2,396 (803 of them miss nothing else: FinLens cannot tell a debt-free company from debt filed under a tag it does not read, and never treats unknown debt as zero or short-term debt alone as the total), no capex 1,498, no TTM 1,270, no operating income 1,077 (banks such as `JPM` and `BAC`, drugmakers such as `PFE`, `LLY`, `JNJ`), no revenue 1,031, no cash 999.
+- **Why None**: 981 have no XBRL financial data on SEC at all (`SPY` and other funds, OTC foreign ADRs); 759 are foreign issuers reporting US GAAP on 20-F/40-F (`ASML`, `SONY`, `BABA`) and 410 report IFRS (`TSM`, `SAP`), while FinLens reads only 10-K/10-Q; 407 have US GAAP facts but no 10-K annual yet (new listings with only 10-Qs, funds filing N-CSR, foreign issuers filing 6-K); 369 carry no US GAAP figures, only filing-fee, closed-end-fund or SPAC tags.
+- **Field coverage** in the latest 10-K of the 4,835 current filers (Full + Partial): equity 98.1%, net income 97.4%, operating cash flow 96.9%, cash 79.3%, revenue 78.7%, operating income 77.7%, capex 69.0%, total debt 50.4%.
 - Of the 15 benchmark companies, 13 are Full; `LLY` and `JNJ` are Partial (no operating-income line; `LLY` files capex under a tag FinLens does not read).
-- The census measures SEC coverage alone. The company index recalculates coverage at refresh time and excludes TTM windows older than the latest fiscal year-end. Query `/api/companies/categories` for the installed snapshot.
+- The census applies the rules of the company index, which recalculates coverage at every import. Query `/api/companies/categories` for the installed snapshot.
 
 ## Data and privacy
 
@@ -258,7 +258,7 @@ As of 2026-12-15:
 | CLI and REST/SSE API | Implemented | Offline unit tests; PostgreSQL integration tests; live `snapshot`, `ingest`, `analyze`, `compare` and API runs on 2026-12-15 |
 | Offline quality gate | Passing | GitHub Actions on every push to `main`: ruff, format check, mypy, pytest |
 | Benchmark | Run 2026-12-15 | [`evals/results/latest_ablation.md`](evals/results/latest_ablation.md) |
-| SEC coverage census | Run 2026-12-10 | [SEC data coverage](#sec-data-coverage) |
+| SEC coverage census | Run 2026-12-15 | [SEC data coverage](#sec-data-coverage) |
 | Company discovery and screening | Implemented | Local bulk import and PostgreSQL API integration tests |
 | Market and report updates | Implemented | Live market import and single-company snapshot, simulated scheduled checks and PostgreSQL report refresh with replayed model responses |
 | Web UI | Not started | Next item on the roadmap |
@@ -277,7 +277,7 @@ As of 2026-12-15:
 | Earnings call transcripts | Not available | SEC does not publish transcripts; free sources are scarce | Requires a data vendor, most of them paid |
 | News | Not used | 10 headlines per company, no article text | Low value; 8-K filings already serve as official company news |
 | Intraday prices | Daily bars only | 1-minute bars for the last 5 trading days, 390 per day | Real-time latency not verified: the probe ran after the close |
-| Foreign issuers on 20-F / 40-F | Not supported (1,171 companies) | SEC has IFRS data for `TSM`, but only through FY2024 and with no quarterly data | Needs 20-F parsing and IFRS tag mapping |
+| Foreign issuers on 20-F / 40-F | Not supported (1,169 companies) | SEC has IFRS data for `TSM`, but only through FY2024 and with no quarterly data | Needs 20-F parsing and IFRS tag mapping |
 | Listings outside the US (Taiwan, Hong Kong) | Not supported | Yahoo has daily prices; SEC has nothing | Close to a separate project; not planned |
 
 **Parser gaps found in the same probe**: capex filed as `PaymentsToAcquireOtherPropertyPlantAndEquipment` (`LLY`) is not read; companies without an `OperatingIncomeLoss` line (banks, `LLY`, `JNJ`) get no operating income; total liabilities is blank when the `Liabilities` tag is absent (`AMD`, `AMZN`, `WMT`, `LLY`); quarterly depreciation and amortization is not fetched.
@@ -355,8 +355,15 @@ src/finlens/
 - **Live report market data is unofficial.** Prices, beta inputs, and market cap come from `yfinance`, which wraps Yahoo Finance endpoints that can change or rate-limit without notice.
 - **The verifier checks numbers and citations, not judgment.** A fully verified report can still draw a weak conclusion from correct figures.
 - **The prose check reads dollar amounts, percentages (`%` or the word percent) and multiples (`x` or `×`).** A bare ratio in a sentence, such as a beta, is checked only when the report also lists it as a structured claim. A dollar figure must be within 1% of the verified value, so `$3.0 trillion` for $3.03 trillion is reported as unbacked. A prose figure is matched against all verified figures of the report, not against the company named beside it.
-- **Total debt can be understated.** FinLens reads one long-term debt tag and adds the current portion when that tag excludes it. Short-term borrowings and commercial paper reported next to `LongTermDebt` are not added: by the filers' own XBRL tags on 2026-12-15 this leaves out 2.5% of `AAPL`'s debt, 0.7% of `AMZN`'s, 13.6% of `JNJ`'s and 14.7% of `WMT`'s, which carries into net debt, EV multiples and the DCF equity value. Filers tag these lines inconsistently, so adding them blindly would double count others.
-- **Revenue can be off when a company tags it twice.** Some companies file both `Revenues` and revenue from customer contracts, which leaves out premiums, interest, rent and membership fees. FinLens takes the figure that adds up with the costs and profit of the newest fiscal year, else the larger one, and reads every period by that tag. On 2026-12-15 the result was checked against the income statements of companies whose two figures differ. In the 124 cases where the statement prints only one of the two, `RSG` is the one large error: FinLens reads $19.0 billion where the statement says $16.6 billion, and nothing else in its XBRL data settles it. `PPL` (1.4%), `HTO` (0.6%) and `D` (0.1%) are slightly high. For 44 companies the statement prints neither figure, so theirs is unchecked.
+- **Total debt can be off when a company uses tags of its own.** FinLens adds up the debt lines of one balance sheet: long-term debt plus everything due within a year, commercial paper and short-term borrowings included. Leases count only where the company's own debt line includes them. On 2026-12-15 the result was compared with the balance sheet in the latest 10-K:
+
+  | Companies with debt on the balance sheet | Within 1% | Further off | Left blank |
+  | :--- | ---: | ---: | ---: |
+  | 946 mostly large companies | 767 | 89 | 90 |
+  | 520 picked at random, mostly small | 263 | 75 | 182 |
+
+  The gaps mostly come from debt filed under custom tags, such as the vehicle loans of car dealers (`LAD`, `PAG`), or from a standard tag used in another sense, which leaves `TSLA` about 21% low. The total stays blank when no tag covers long-term debt as a whole, for example when only short-term debt (`DE`) has a standard tag.
+- **Revenue can be off when a company tags it twice.** Some companies file both `Revenues` and revenue from customer contracts, which leaves out premiums, interest, rent and membership fees. FinLens takes the figure that adds up with the costs and profit of the newest fiscal year, else the larger one, and reads every period by that tag. On 2026-12-15 no large error was left in the 120 cases where the income statement prints only one of the two; `PPL` (1.4%) and `D` (0.1%) are slightly high. Where the statement prints neither figure, the choice is unchecked.
 - **Filings are indexed whole, with three gaps.** The cover page and the table of contents are left out, and so is anything past 1,000,000 characters of cleaned text (the longest 10-K among the 15 benchmark companies has 516,000). In a 10-Q, Part I and Part II reuse item numbers, so `Item1` holds both the financial statements and legal proceedings. A chunk is at most 320 words of whole sentences; 4.4% of chunks, mostly statement tables, are longer than the 512 tokens the embedding model reads, so their vector covers the first part only while keyword search covers all of it.
 - **The first report on a company waits for indexing.** Its latest 10-K, 10-Q and 8-K come to about 340 chunks, and the local embedding model handles 3 to 10 chunks per second on an Apple M4 laptop (the low end in Low Power Mode), so indexing takes from half a minute to two minutes. `finlens ingest TICKER` does it ahead of time; later reports reuse the index until a newer filing appears. They reuse it as stored, so an index built before a change to the chunker stays until `finlens ingest TICKER` rebuilds it.
 - **Benchmark results are one run.** Model output varies, so verifier repair and flag counts change between runs.
