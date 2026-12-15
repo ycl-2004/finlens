@@ -130,6 +130,9 @@ def normalize_and_compare_metric(
         rep_v = reported_val * _USD_SCALE[reported_unit]
         act_v = actual_val * _USD_SCALE[actual_unit]
         common_unit = "USD"
+    elif {reported_unit, actual_unit} == {"ratio", "multiple"}:
+        # Both are plain numbers: an interest coverage of 12.87 is also written "12.87x"
+        rep_v, act_v, common_unit = reported_val, actual_val, actual_unit
     else:
         return None
 
@@ -299,13 +302,9 @@ def _value_in_ledger(
     for mv in ledger_values:
         if stated_fall and mv.value > 0.0 and _CHANGE_METRIC_RE.search(mv.name):
             continue  # "revenue fell 17.79%" is not backed by revenue growth of +17.79%
-        # Allow prose "2.47x" to match ratio metrics too (e.g. OCF/NI or interest coverage)
-        target_unit: MetricUnit = unit
-        if unit == "multiple" and mv.unit == "ratio":
-            target_unit = "ratio"
         cmp = normalize_and_compare_metric(
             reported_val=val,
-            reported_unit=target_unit,
+            reported_unit=unit,
             actual_val=mv.value,
             actual_unit=mv.unit,
             rel_tolerance=max(

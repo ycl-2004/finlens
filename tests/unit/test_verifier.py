@@ -14,7 +14,7 @@ from finlens.domain.schemas import (
     NumericClaim,
     Provenance,
 )
-from finlens.domain.verifier import verify_report_claims
+from finlens.domain.verifier import normalize_and_compare_metric, verify_report_claims
 
 
 def _ground_truth() -> tuple[dict[str, MetricValue], list[FilingChunk]]:
@@ -492,3 +492,21 @@ def test_empty_ledger_backs_no_prose_figure_and_a_missing_company_is_flagged_at_
         required_tickers=["NVDA"],
     )
     assert covered.status == "verified"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("reported", "unit", "verified"),
+    [
+        (12.87, "multiple", True),  # "12.87x" is the same plain number as a ratio of 12.87
+        (13.9, "multiple", False),  # an interchangeable unit does not excuse a wrong value
+        (12.87, "pct", False),  # a percentage is not
+    ],
+)
+def test_a_ratio_may_be_stated_as_a_multiple(
+    reported: float, unit: MetricUnit, verified: bool
+) -> None:
+    result = normalize_and_compare_metric(
+        reported_val=reported, reported_unit=unit, actual_val=12.87, actual_unit="ratio"
+    )
+    assert (result is not None and result[0]) is verified
