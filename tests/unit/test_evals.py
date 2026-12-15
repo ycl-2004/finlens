@@ -3,23 +3,26 @@
 from __future__ import annotations
 
 import json
+from collections import Counter
+from collections.abc import Callable
 from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
 
-from finlens.agents.llm_client import ModelTier, ReplayLLMClient
+from finlens.agents.llm_client import LLMClient, ModelTier, ReplayLLMClient
 from finlens.config import Settings
-from finlens.domain.schemas import NumericClaim
+from finlens.domain.schemas import LLMCallRecord, NumericClaim
 from finlens.evals.metrics import (
     aggregate_mode_outcomes,
     render_ablation_markdown,
     score_expected_metrics,
     values_match_within_tolerance,
 )
-from finlens.evals.run_eval import run_ablation_suite
+from finlens.evals.run_eval import load_eval_questions, run_ablation_suite
 from finlens.evals.schemas import (
     AblationReport,
+    EvalMode,
     EvalQuestion,
     ExpectedMetricTarget,
     QuestionEvalOutcome,
@@ -76,6 +79,19 @@ def test_tolerance_and_prose_fallback_scoring() -> None:
         report_markdown="FY2026 gross margin reached 71.07%.",
     )
     assert (matched, total) == (2, 2)
+
+    # A prose-only answer may spell the scale as bn, mn or thousand
+    for prose in (
+        "Revenue was $215.94bn.",
+        "Revenue was $215,938mn.",
+        "Revenue: 215,938,000 thousand",
+    ):
+        assert score_expected_metrics(
+            expected_targets=targets[:1], numeric_claims=[], report_markdown=prose
+        ) == (1, 1), prose
+    assert score_expected_metrics(
+        expected_targets=targets[:1], numeric_claims=[], report_markdown="Revenue was $115.94bn."
+    ) == (0, 1)
 
 
 @pytest.mark.unit
@@ -138,11 +154,21 @@ def test_aggregate_and_render_markdown() -> None:
     assert "- `full_verified` `Q100`: run failed: Invalid JSON: EOF" in md
 
 
-@pytest.mark.unit
-async def test_run_ablation_suite_offline_end_to_end(tmp_path: Path) -> None:
+_ALL_MODES: tuple[EvalMode, ...] = ("baseline", "tools_parallel", "full_verified")
+
+_WRONG_REVENUE: dict[str, object] = {
+    "claim_text": "Revenue $110B",
+    "metric_name": "revenue_usd",
+    "reported_value": 110.0,
+    "unit": "USD_B",
+    "source_metric_id": "NVDA:revenue_usd",
+}
+
+
+def _write_mini_eval(tmp_path: Path, *, question_count: int = 1) -> tuple[Path, Path]:
+    """Write an NVDA revenue question (repeated `question_count` times) and its frozen snapshot."""
     dataset_path = tmp_path / "mini.jsonl"
     snapshot_path = tmp_path / "snap.json"
-    out_dir = tmp_path / "results"
 
     q = EvalQuestion(
         question_id="Q001",
@@ -160,7 +186,13 @@ async def test_run_ablation_suite_offline_end_to_end(tmp_path: Path) -> None:
         ],
         snapshot_date=date(2025, 2, 26),
     )
-    dataset_path.write_text(q.model_dump_json() + "\n", encoding="utf-8")
+    dataset_path.write_text(
+        "".join(
+            q.model_copy(update={"question_id": f"Q{i:03d}"}).model_dump_json() + "\n"
+            for i in range(1, question_count + 1)
+        ),
+        encoding="utf-8",
+    )
 
     bars = [
         {
@@ -239,6 +271,14 @@ async def test_run_ablation_suite_offline_end_to_end(tmp_path: Path) -> None:
     }
     snapshot_path.write_text(json.dumps(snap), encoding="utf-8")
 
+    return dataset_path, snapshot_path
+
+
+def _mini_responder(
+    baseline_claims: list[dict[str, object]], *, writer_reply: str | None = None
+) -> Callable[[str, ModelTier, str], str]:
+    """Replay a planner, a baseline answer with the given claims, and a correct graph report."""
+
     def responder(node_name: str, tier: ModelTier, user_prompt: str) -> str:
         if node_name == "planner":
             return json.dumps(
@@ -254,18 +294,12 @@ async def test_run_ablation_suite_offline_end_to_end(tmp_path: Path) -> None:
                 {
                     "executive_summary": "Estimated revenue was $110B.",
                     "report_markdown": "Estimated revenue was $110B.",
-                    "numeric_claims": [
-                        {
-                            "claim_text": "Revenue $110B",
-                            "metric_name": "revenue_usd",
-                            "reported_value": 110.0,
-                            "unit": "USD_B",
-                            "source_metric_id": "NVDA:revenue_usd",
-                        }
-                    ],
+                    "numeric_claims": baseline_claims,
                     "citation_claims": [],
                 }
             )
+        if writer_reply is not None:
+            return writer_reply
         return json.dumps(
             {
                 "executive_summary": "Verified revenue was $130.50B.",
@@ -288,21 +322,195 @@ async def test_run_ablation_suite_offline_end_to_end(tmp_path: Path) -> None:
             }
         )
 
-    report = await run_ablation_suite(
+    return responder
+
+
+async def _run_mini(
+    tmp_path: Path,
+    *,
+    modes: tuple[EvalMode, ...] = _ALL_MODES,
+    question_count: int = 1,
+    limit: int | None = None,
+    llm_client: LLMClient | None = None,
+) -> AblationReport:
+    dataset_path, snapshot_path = _write_mini_eval(tmp_path, question_count=question_count)
+    return await run_ablation_suite(
         dataset_path=dataset_path,
         snapshot_path=snapshot_path,
-        output_dir=out_dir,
-        modes=("baseline", "full_verified"),
+        output_dir=tmp_path / "results",
+        modes=modes,
+        limit=limit,
         settings=Settings(),
-        llm_client=ReplayLLMClient(responder),
+        llm_client=llm_client or ReplayLLMClient(_mini_responder([_WRONG_REVENUE])),
         embedder=DeterministicHashEmbedder(dimension=64),
     )
 
-    assert len(report.summaries) == 2
-    assert report.summaries[0].numerical_accuracy_pct == 0.0
-    assert report.summaries[1].numerical_accuracy_pct == 100.0
-    assert (out_dir / "latest_ablation.md").exists()
+
+@pytest.mark.unit
+async def test_run_ablation_suite_offline_end_to_end(tmp_path: Path) -> None:
+    report = await _run_mini(tmp_path)
+    out_dir = tmp_path / "results"
+
+    baseline, tools, full = report.summaries
+    assert [s.ablation_mode for s in report.summaries] == list(_ALL_MODES)
+    assert (baseline.numerical_accuracy_pct, baseline.numeric_hallucination_rate_pct) == (
+        0.0,
+        100.0,
+    )
+    assert (tools.numerical_accuracy_pct, tools.numeric_hallucination_rate_pct) == (100.0, 0.0)
+    assert (full.numerical_accuracy_pct, full.numeric_hallucination_rate_pct) == (100.0, 0.0)
+    assert all(o.success and o.error is None for o in report.outcomes)
+
+    # The rendered counts come from the run, not from the size of the published benchmark
+    md = (out_dir / "latest_ablation.md").read_text(encoding="utf-8")
+    assert "`1` ground-truth questions across 1 S&P 500 issuers" in md
+    assert "Fundamentals & TTM (1Q) | Quant Risk (0Q) | Peer Compare (0Q)" in md
     assert (out_dir / "latest_ablation.json").exists()
+    assert not (out_dir / "partial_ablation.md").exists()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("modes", "limit"),
+    [(("baseline",), None), (_ALL_MODES, 1)],
+    ids=["subset of modes", "subset of questions"],
+)
+async def test_partial_run_leaves_the_published_result_alone(
+    tmp_path: Path, modes: tuple[EvalMode, ...], limit: int | None
+) -> None:
+    out_dir = tmp_path / "results"
+    out_dir.mkdir()
+    published = out_dir / "latest_ablation.json"
+    published.write_text("published", encoding="utf-8")
+
+    await _run_mini(tmp_path, modes=modes, question_count=2, limit=limit)
+
+    assert published.read_text(encoding="utf-8") == "published"
+    assert not (out_dir / "latest_ablation.md").exists()
+    assert (out_dir / "partial_ablation.md").exists()
+    assert (out_dir / "partial_ablation.json").exists()
+
+
+@pytest.mark.unit
+async def test_baseline_claims_are_audited_against_every_figure_computed_for_the_issuer(
+    tmp_path: Path,
+) -> None:
+    # The question asks only for revenue; a correct gross margin is still a backed claim
+    correct_margin: dict[str, object] = {
+        "claim_text": "Gross margin 74.99%",
+        "metric_name": "gross_margin_pct",
+        "reported_value": 74.99,
+        "unit": "pct",
+        "source_metric_id": "NVDA:gross_margin_pct",
+    }
+    report = await _run_mini(
+        tmp_path,
+        modes=("baseline",),
+        llm_client=ReplayLLMClient(_mini_responder([_WRONG_REVENUE, correct_margin])),
+    )
+    outcome = report.outcomes[0]
+    assert (outcome.hallucinated_claims, outcome.total_numeric_claims) == (1, 2)
+
+    # An answer with no structured claim states nothing to audit: it misses, it does not hallucinate
+    silent = await _run_mini(
+        tmp_path, modes=("baseline",), llm_client=ReplayLLMClient(_mini_responder([]))
+    )
+    assert (silent.outcomes[0].hallucinated_claims, silent.outcomes[0].total_numeric_claims) == (
+        0,
+        0,
+    )
+    assert silent.summaries[0].numerical_accuracy_pct == 0.0
+
+
+class _PaidReplayClient(ReplayLLMClient):
+    """Replay client whose calls cost money, to see what a run that fails is charged."""
+
+    @property
+    def call_records(self) -> list[LLMCallRecord]:
+        return [r.model_copy(update={"estimated_cost_usd": 0.002}) for r in super().call_records]
+
+
+@pytest.mark.unit
+async def test_failed_run_keeps_its_cost_and_adds_no_claims(tmp_path: Path) -> None:
+    client = _PaidReplayClient(_mini_responder([_WRONG_REVENUE], writer_reply="not json"))
+    report = await _run_mini(tmp_path, modes=("tools_parallel",), llm_client=client)
+
+    outcome = report.outcomes[0]
+    assert outcome.success is False
+    assert outcome.error
+    # Planner and writer were both called and billed before the run failed
+    assert outcome.cost_usd == pytest.approx(0.004)
+    assert (outcome.numerical_matched, outcome.numerical_total) == (0, 1)
+    assert (outcome.hallucinated_claims, outcome.total_numeric_claims) == (0, 0)
+    assert "run failed:" in (tmp_path / "results" / "partial_ablation.md").read_text(
+        encoding="utf-8"
+    )
+
+
+@pytest.mark.unit
+async def test_run_with_a_failed_data_tool_is_not_a_success(tmp_path: Path) -> None:
+    dataset_path, snapshot_path = _write_mini_eval(tmp_path)
+    # Two price bars are too few for any risk metric: the risk tool fails, the others work
+    snapshot = json.loads(snapshot_path.read_text(encoding="utf-8"))
+    snapshot["market_snapshots"]["NVDA"]["bars"] = snapshot["market_snapshots"]["NVDA"]["bars"][:2]
+    snapshot_path.write_text(json.dumps(snapshot), encoding="utf-8")
+
+    report = await run_ablation_suite(
+        dataset_path=dataset_path,
+        snapshot_path=snapshot_path,
+        output_dir=tmp_path / "results",
+        modes=("tools_parallel",),
+        settings=Settings(),
+        llm_client=ReplayLLMClient(_mini_responder([])),
+        embedder=DeterministicHashEmbedder(dimension=64),
+    )
+
+    outcome = report.outcomes[0]
+    assert outcome.success is False
+    assert outcome.error is not None and outcome.error.startswith("quant_risk(NVDA)")
+    # The fundamentals tool still worked, so the revenue the report states is scored as usual
+    assert (outcome.numerical_matched, outcome.numerical_total) == (1, 1)
+    assert report.summaries[0].tool_success_rate_pct == 0.0
+
+
+@pytest.mark.unit
+def test_golden_dataset_asks_every_template_and_every_issuer() -> None:
+    from finlens.evals.build_dataset import DEFAULT_EVAL_TICKERS, EVAL_DATASET_PATH
+
+    root = Path(__file__).resolve().parents[2]
+    questions = load_eval_questions(root / EVAL_DATASET_PATH)
+    by_category = Counter(q.category for q in questions)
+    assert by_category == {
+        "fundamentals_ttm": 40,
+        "quant_risk": 25,
+        "peer_compare": 20,
+        "filing_rag": 15,
+    }
+
+    asked = {
+        (q.category, em.metric_key.split(":", 1)[1]) for q in questions for em in q.expected_metrics
+    }
+    # One metric from each fundamentals and risk template: annual, growth, valuation, TTM,
+    # quarterly, leverage, and each of the three risk questions
+    for category, metric in [
+        ("fundamentals_ttm", "revenue_usd"),
+        ("fundamentals_ttm", "free_cash_flow_usd"),
+        ("fundamentals_ttm", "roe_pct"),
+        ("fundamentals_ttm", "revenue_yoy_pct"),
+        ("fundamentals_ttm", "pe_ratio"),
+        ("fundamentals_ttm", "ttm_revenue_usd"),
+        ("fundamentals_ttm", "revenue_qoq_pct"),
+        ("fundamentals_ttm", "p_fcf_ratio"),
+        ("fundamentals_ttm", "debt_to_equity"),
+        ("quant_risk", "beta"),
+        ("quant_risk", "max_drawdown_pct"),
+        ("quant_risk", "sharpe_ratio"),
+    ]:
+        assert (category, metric) in asked, f"no {category} question asks for {metric}"
+
+    for category in ("fundamentals_ttm", "quant_risk"):
+        issuers = {t for q in questions if q.category == category for t in q.tickers}
+        assert issuers == set(DEFAULT_EVAL_TICKERS), category
 
 
 @pytest.mark.unit

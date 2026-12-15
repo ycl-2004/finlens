@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Iterator
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -103,6 +104,15 @@ def _extract_top_keywords(chunks: list[FilingChunk], *, limit: int = 3) -> list[
     return found[:limit] if found else ["risk", "revenue"]
 
 
+def _template_turns(template_count: int, tickers: list[str]) -> Iterator[tuple[int, str]]:
+    """Yield (template index, ticker) with the templates taking turns, each starting at an evenly
+    spaced issuer, so a capped category asks every template and spreads over every issuer."""
+    n = len(tickers)
+    for turn in range(n):
+        for idx in range(template_count):
+            yield idx, tickers[(idx * n // template_count + turn) % n]
+
+
 def generate_100_questions_from_snapshots(
     *,
     identities: dict[str, CompanyIdentity],
@@ -137,7 +147,8 @@ def generate_100_questions_from_snapshots(
             ["operating_margin_pct", "net_margin_pct", "roe_pct"],
         ),
         (
-            "What were {name} ({t})'s latest fiscal year YoY revenue growth and trailing P/E multiple?",
+            "What were {name} ({t})'s latest fiscal year YoY revenue growth and its P/E multiple "
+            "on latest fiscal year net income?",
             ["revenue_yoy_pct", "pe_ratio"],
         ),
         (
@@ -149,7 +160,8 @@ def generate_100_questions_from_snapshots(
             ["latest_quarter_revenue_usd", "revenue_qoq_pct"],
         ),
         (
-            "What are {name} ({t})'s trailing P/S ratio and P/FCF valuation multiple?",
+            "What are {name} ({t})'s P/S and P/FCF multiples on latest fiscal year revenue and "
+            "free cash flow?",
             ["ps_ratio", "p_fcf_ratio"],
         ),
         (
@@ -158,29 +170,26 @@ def generate_100_questions_from_snapshots(
         ),
     ]
     fund_count = 0
-    for tmpl_idx in range(len(fund_templates)):
-        prompt_tmpl, keys = fund_templates[tmpl_idx]
-        for tk in tickers:
-            if fund_count >= 40:
-                break
-            targets = [t for k in keys if (t := _target(tk, k, all_metrics)) is not None]
-            if not targets:
-                continue
-            questions.append(
-                EvalQuestion(
-                    question_id=f"Q{q_num:03d}",
-                    category="fundamentals_ttm",
-                    mode="single_stock",
-                    tickers=[tk],
-                    question=prompt_tmpl.format(name=identities[tk].company_name, t=tk),
-                    expected_metrics=targets,
-                    snapshot_date=snapshot_date,
-                )
-            )
-            q_num += 1
-            fund_count += 1
+    for tmpl_idx, tk in _template_turns(len(fund_templates), tickers):
         if fund_count >= 40:
             break
+        prompt_tmpl, keys = fund_templates[tmpl_idx]
+        targets = [t for k in keys if (t := _target(tk, k, all_metrics)) is not None]
+        if not targets:
+            continue
+        questions.append(
+            EvalQuestion(
+                question_id=f"Q{q_num:03d}",
+                category="fundamentals_ttm",
+                mode="single_stock",
+                tickers=[tk],
+                question=prompt_tmpl.format(name=identities[tk].company_name, t=tk),
+                expected_metrics=targets,
+                snapshot_date=snapshot_date,
+            )
+        )
+        q_num += 1
+        fund_count += 1
 
     # 2. 25 Quantitative Risk questions
     risk_templates: list[tuple[str, list[str]]] = [
@@ -198,28 +207,26 @@ def generate_100_questions_from_snapshots(
         ),
     ]
     risk_count = 0
-    for prompt_tmpl, keys in risk_templates:
-        for tk in tickers:
-            if risk_count >= 25:
-                break
-            targets = [t for k in keys if (t := _target(tk, k, all_metrics)) is not None]
-            if not targets:
-                continue
-            questions.append(
-                EvalQuestion(
-                    question_id=f"Q{q_num:03d}",
-                    category="quant_risk",
-                    mode="single_stock",
-                    tickers=[tk],
-                    question=prompt_tmpl.format(name=identities[tk].company_name, t=tk),
-                    expected_metrics=targets,
-                    snapshot_date=snapshot_date,
-                )
-            )
-            q_num += 1
-            risk_count += 1
+    for tmpl_idx, tk in _template_turns(len(risk_templates), tickers):
         if risk_count >= 25:
             break
+        prompt_tmpl, keys = risk_templates[tmpl_idx]
+        targets = [t for k in keys if (t := _target(tk, k, all_metrics)) is not None]
+        if not targets:
+            continue
+        questions.append(
+            EvalQuestion(
+                question_id=f"Q{q_num:03d}",
+                category="quant_risk",
+                mode="single_stock",
+                tickers=[tk],
+                question=prompt_tmpl.format(name=identities[tk].company_name, t=tk),
+                expected_metrics=targets,
+                snapshot_date=snapshot_date,
+            )
+        )
+        q_num += 1
+        risk_count += 1
 
     # 3. 20 Peer Comparison questions (2 angles per pair x 10 pairs = 20)
     peer_count = 0
@@ -301,14 +308,22 @@ def compute_snapshot_metrics(snapshot: dict[str, Any]) -> dict[str, MetricValue]
         annuals = [AnnualFinancialStatement.model_validate(s) for s in snapshot["annuals"][tk]]
         quarters = [QuarterlyFinancialStatement.model_validate(s) for s in snapshot["quarters"][tk]]
         snap = MarketSnapshot.model_validate(snapshot["market_snapshots"][tk])
+        ttm = (
+            compute_ttm_and_quarterly_metrics(
+                quarters, latest_annual_end=annuals[-1].period_end if annuals else None
+            )
+            if quarters
+            else None
+        )
+        if ttm is not None:
+            for k, mv in ttm.metrics.items():
+                all_metrics[f"{tk}:{k}"] = mv
         if annuals:
             ratios = compute_financial_ratios(annuals)
-            multiples = compute_valuation_multiples(annuals[-1], snap)
+            multiples = compute_valuation_multiples(
+                annuals[-1], snap, ttm=ttm, risk_free_rate=rf.rate
+            )
             for k, mv in {**ratios.metrics, **multiples}.items():
-                all_metrics[f"{tk}:{k}"] = mv
-        if quarters:
-            ttm = compute_ttm_and_quarterly_metrics(quarters)
-            for k, mv in ttm.metrics.items():
                 all_metrics[f"{tk}:{k}"] = mv
         if len(snap.bars) >= 3:
             risk = compute_risk_metrics(

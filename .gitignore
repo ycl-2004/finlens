@@ -24,5 +24,6 @@ build/
 # Local data & eval artifacts
 docs/
 evals/results/*.tmp.json
+evals/results/partial_ablation.*
 web/node_modules/
 web/dist/

@@ -7,13 +7,14 @@ import json
 import time
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field
 
 from finlens.agents.graph import FinLensOrchestrator
 from finlens.agents.llm_client import LLMClient, OpenAICompatLLMClient
+from finlens.agents.state import data_tool_errors
 from finlens.config import Settings, get_settings
 from finlens.domain.schemas import (
     AnnualFinancialStatement,
@@ -21,12 +22,14 @@ from finlens.domain.schemas import (
     CompanyIdentity,
     FilingChunk,
     MarketSnapshot,
+    MetricValue,
     NumericClaim,
     PriceBar,
     QuarterlyFinancialStatement,
     RiskFreeRateQuote,
 )
 from finlens.domain.verifier import verify_report_claims
+from finlens.evals.build_dataset import compute_snapshot_metrics
 from finlens.evals.metrics import (
     aggregate_mode_outcomes,
     render_ablation_markdown,
@@ -137,7 +140,11 @@ async def _measure_serial_vs_parallel_speedup(
     providers: FrozenSnapshotProviders,
     retriever: HybridFilingRetriever,
 ) -> tuple[float, float, float]:
-    """Measure real (zero-sleep) serial vs parallel worker execution with alternating order."""
+    """Time the three workers run one after another vs together, on the frozen snapshot.
+
+    The snapshot is in memory, so this times the local computation and retrieval only; live runs
+    also wait on SEC, market data and FRED, where running together saves more.
+    """
     from finlens.domain.ratios import compute_financial_ratios, compute_ttm_and_quarterly_metrics
     from finlens.domain.risk import compute_risk_metrics
 
@@ -198,12 +205,19 @@ async def _measure_serial_vs_parallel_speedup(
     return round(s_p95, 1), round(p_p95, 1), speedup
 
 
+def _run_cost(llm_client: LLMClient, run_id: str) -> float:
+    """Estimated spend of every model call the run made, whether or not it finished."""
+    return round(
+        sum(r.estimated_cost_usd for r in llm_client.call_records if r.run_id == run_id), 6
+    )
+
+
 async def _eval_one_baseline(
     q: EvalQuestion,
     *,
     llm_client: LLMClient,
     retriever: HybridFilingRetriever,
-    providers: FrozenSnapshotProviders,
+    snapshot_metrics: dict[str, MetricValue],
 ) -> QuestionEvalOutcome:
     """Mode 1 (Baseline): Naive LLM + SEC RAG only (no deterministic XBRL/risk tools, no Verifier)."""
     t0 = time.perf_counter()
@@ -230,7 +244,6 @@ async def _eval_one_baseline(
             response_model=_BaselineDraft,
         )
         latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-        cost_usd = sum(r.estimated_cost_usd for r in llm_client.call_records if r.run_id == run_id)
 
         num_matched, num_total = score_expected_metrics(
             expected_targets=q.expected_metrics,
@@ -238,26 +251,14 @@ async def _eval_one_baseline(
             report_markdown=draft.report_markdown,
         )
 
-        # Measure hallucinations against ground truth targets + real providers
-        gt_map = {}
-        for t in q.expected_metrics:
-            from finlens.domain.schemas import MetricValue, Provenance
-
-            gt_map[t.metric_key] = MetricValue(
-                name=t.metric_key.split(":")[-1],
-                value=t.expected_value,
-                unit=t.unit,
-                period="EVAL",
-                provenance=Provenance(
-                    source="sec_xbrl",
-                    identifier=t.provenance_id,
-                    as_of_date=q.snapshot_date,
-                ),
-            )
+        # Same question as in the graph modes: which stated claims match no figure computed for
+        # these issuers. The baseline never saw those figures; the audit is what compares them.
         ver = verify_report_claims(
             numeric_claims=draft.numeric_claims,
             citation_claims=draft.citation_claims,
-            ground_truth_metrics=gt_map,
+            ground_truth_metrics={
+                k: v for k, v in snapshot_metrics.items() if k.split(":", 1)[0] in q.tickers
+            },
             retrieved_chunks=[h.chunk for h in hits],
             revision_count=0,
             max_revisions=0,
@@ -268,12 +269,6 @@ async def _eval_one_baseline(
             retrieved_chunks=[h.chunk for h in hits],
             report_markdown=draft.report_markdown,
         )
-        # Ensure baseline claims that contradict ground truth count as hallucinations
-        hallucinated = len(ver.unverified_numeric)
-        total_claims = max(len(draft.numeric_claims), num_total)
-        if len(draft.numeric_claims) == 0 and num_total > 0:
-            hallucinated = num_total - num_matched
-
         return QuestionEvalOutcome(
             question_id=q.question_id,
             category=q.category,
@@ -281,8 +276,8 @@ async def _eval_one_baseline(
             success=True,
             numerical_matched=num_matched,
             numerical_total=num_total,
-            hallucinated_claims=hallucinated,
-            total_numeric_claims=total_claims,
+            hallucinated_claims=len(ver.unverified_numeric),
+            total_numeric_claims=len(draft.numeric_claims),
             valid_citations=valid_c,
             total_citations=total_c,
             keyword_recall=kw_rec,
@@ -290,7 +285,7 @@ async def _eval_one_baseline(
             revision_count=0,
             verifier_repaired=False,
             latency_ms=latency_ms,
-            cost_usd=round(cost_usd, 6),
+            cost_usd=_run_cost(llm_client, run_id),
         )
     except Exception as exc:
         return QuestionEvalOutcome(
@@ -300,14 +295,14 @@ async def _eval_one_baseline(
             success=False,
             numerical_matched=0,
             numerical_total=len(q.expected_metrics),
-            hallucinated_claims=len(q.expected_metrics),
-            total_numeric_claims=len(q.expected_metrics),
+            hallucinated_claims=0,
+            total_numeric_claims=0,
             valid_citations=0,
             total_citations=0,
             keyword_recall=0.0,
             verification_status="disabled",
             latency_ms=round((time.perf_counter() - t0) * 1000.0, 2),
-            cost_usd=0.0,
+            cost_usd=_run_cost(llm_client, run_id),
             error=str(exc)[:200],
         )
 
@@ -333,9 +328,10 @@ async def _eval_one_orchestrator(
             run_id=run_id,
         )
         latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-        cost_usd = sum(r.estimated_cost_usd for r in llm_client.call_records if r.run_id == run_id)
 
         report = state["final_report"]
+        # A report written around a failed data tool is not a successful run
+        tool_errors = data_tool_errors(state)
         retrieved = [h.chunk for h in (state.get("retrieved_chunks") or [])]
         gt_metrics = state.get("ground_truth_metrics") or {}
 
@@ -378,7 +374,7 @@ async def _eval_one_orchestrator(
             question_id=q.question_id,
             category=q.category,
             ablation_mode=mode,
-            success=True,
+            success=not tool_errors,
             numerical_matched=num_matched,
             numerical_total=num_total,
             hallucinated_claims=len(audit.unverified_numeric),
@@ -395,7 +391,8 @@ async def _eval_one_orchestrator(
             revision_count=report.revision_count,
             verifier_repaired=repaired,
             latency_ms=latency_ms,
-            cost_usd=round(cost_usd, 6),
+            cost_usd=_run_cost(llm_client, run_id),
+            error="; ".join(tool_errors)[:200] or None,
         )
     except Exception as exc:
         return QuestionEvalOutcome(
@@ -405,14 +402,14 @@ async def _eval_one_orchestrator(
             success=False,
             numerical_matched=0,
             numerical_total=len(q.expected_metrics),
-            hallucinated_claims=len(q.expected_metrics),
-            total_numeric_claims=len(q.expected_metrics),
+            hallucinated_claims=0,
+            total_numeric_claims=0,
             valid_citations=0,
             total_citations=0,
             keyword_recall=0.0,
             verification_status="flagged" if enable_verifier else "disabled",
             latency_ms=round((time.perf_counter() - t0) * 1000.0, 2),
-            cost_usd=0.0,
+            cost_usd=_run_cost(llm_client, run_id),
             error=str(exc)[:200],
         )
 
@@ -429,11 +426,19 @@ async def run_ablation_suite(
     llm_client: LLMClient | None = None,
     embedder: EmbeddingProvider | None = None,
 ) -> AblationReport:
-    """Execute the full 3-way ablation benchmark and persist JSON + Markdown results."""
+    """Execute the ablation benchmark and persist JSON + Markdown results.
+
+    Only a run of every mode over the whole dataset replaces `latest_ablation.*`, the published
+    result; a subset is written to `partial_ablation.*` next to it.
+    """
     cfg = settings or get_settings()
     questions = load_eval_questions(dataset_path, limit=limit)
+    complete = set(modes) == set(get_args(EvalMode)) and len(questions) == len(
+        load_eval_questions(dataset_path)
+    )
     snapshot_payload = json.loads(snapshot_path.read_text(encoding="utf-8"))
     providers = FrozenSnapshotProviders(snapshot_payload)
+    snapshot_metrics = compute_snapshot_metrics(snapshot_payload)
 
     emb = embedder or create_embedding_provider(cfg)
     retriever = HybridFilingRetriever(embedder=emb, filing_repo=None)
@@ -470,7 +475,7 @@ async def run_ablation_suite(
             async with sem:
                 if m == "baseline":
                     return await _eval_one_baseline(
-                        q, llm_client=c, retriever=retriever, providers=providers
+                        q, llm_client=c, retriever=retriever, snapshot_metrics=snapshot_metrics
                     )
                 return await _eval_one_orchestrator(
                     q,
@@ -497,6 +502,7 @@ async def run_ablation_suite(
         question_count=len(questions),
         model_fast=cfg.llm_fast_model,
         model_strong=cfg.llm_strong_model,
+        issuer_count=len({tk for q in questions for tk in q.tickers}),
         serial_worker_p95_ms=serial_p95,
         parallel_worker_p95_ms=parallel_p95,
         parallel_speedup_x=speedup,
@@ -505,10 +511,8 @@ async def run_ablation_suite(
     )
 
     output_dir.mkdir(parents=True, exist_ok=True)
-    (output_dir / "latest_ablation.json").write_text(
-        report.model_dump_json(indent=2), encoding="utf-8"
-    )
-    (output_dir / "latest_ablation.md").write_text(
-        render_ablation_markdown(report), encoding="utf-8"
-    )
+    stem = "latest_ablation" if complete else "partial_ablation"
+    (output_dir / f"{stem}.json").write_text(report.model_dump_json(indent=2), encoding="utf-8")
+    (output_dir / f"{stem}.md").write_text(render_ablation_markdown(report), encoding="utf-8")
+    print(f"[EVAL] saved {output_dir / f'{stem}.md'}", flush=True)
     return report

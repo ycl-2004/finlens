@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Sequence
 
 import numpy as np
@@ -25,7 +26,7 @@ _USD_SCALE: dict[MetricUnit, float] = {
 
 # Extracts signed numbers with optional $, B/M/K/x/% suffixes from prose for baseline evaluation
 _PROSE_NUM_RE = re.compile(
-    r"(?P<sign>-?)\s*(?P<dollar>\$?)\s*(?P<num>\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)\s*(?P<suffix>billion|million|trillion|[BMKx%])?",
+    r"(?P<sign>-?)\s*(?P<dollar>\$?)\s*(?P<num>\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)\s*(?P<suffix>billion|million|trillion|thousand|[bm]n|[BMKx%])?",
     re.IGNORECASE,
 )
 
@@ -72,11 +73,11 @@ def extract_prose_candidates(text: str) -> list[tuple[float, str]]:
 
         if suffix == "%":
             candidates.append((val, "pct"))
-        elif suffix in {"b", "billion"}:
+        elif suffix in {"b", "bn", "billion"}:
             candidates.append((val * 1_000_000_000.0, "USD"))
         elif suffix in {"k", "thousand"}:
             candidates.append((val * 1_000.0, "USD"))
-        elif suffix in {"m", "million"}:
+        elif suffix in {"m", "mn", "million"}:
             candidates.append((val * 1_000_000.0, "USD"))
         elif suffix in {"trillion"}:
             candidates.append((val * 1_000_000_000_000.0, "USD"))
@@ -272,12 +273,13 @@ def render_ablation_markdown(report: AblationReport) -> str:
         f"# FinLens 3-Way Ablation Benchmark ({report.question_count} S&P 500 Questions)",
         "",
         f"- **Generated**: `{report.generated_at}`",
-        f"- **Dataset**: `{report.dataset_name}` (`{report.question_count}` ground-truth questions across 15 S&P 500 issuers)",
+        f"- **Dataset**: `{report.dataset_name}` (`{report.question_count}` ground-truth questions across {report.issuer_count} S&P 500 issuers)",
         f"- **Models**: Fast=`{report.model_fast}`, Strong=`{report.model_strong}`",
         (
-            f"- **Worker Parallelism Benchmark**: Serial P95 `{report.serial_worker_p95_ms:.1f} ms` "
-            f"vs Parallel Fan-out P95 `{report.parallel_worker_p95_ms:.1f} ms` "
-            f"(**`{report.parallel_speedup_x:.2f}x` speedup**)"
+            f"- **Worker fan-out on the in-memory snapshot (no network waits)**: "
+            f"one after another P95 `{report.serial_worker_p95_ms:.1f} ms` "
+            f"vs together P95 `{report.parallel_worker_p95_ms:.1f} ms` "
+            f"(`{report.parallel_speedup_x:.2f}x`)"
         ),
         "",
         "## Core 3-Way Ablation Results",
@@ -294,12 +296,23 @@ def render_ablation_markdown(report: AblationReport) -> str:
             f"{s.p50_latency_ms:.0f} / {s.p95_latency_ms:.0f} ms | `${s.avg_cost_usd:.5f}` | {s.verifier_repair_count} |"
         )
 
+    asked = (
+        Counter(
+            o.category
+            for o in report.outcomes
+            if o.ablation_mode == report.outcomes[0].ablation_mode
+        )
+        if report.outcomes
+        else Counter()
+    )
     lines.extend(
         [
             "",
             "## Accuracy Breakdown by Question Category",
             "",
-            "| Ablation Mode | Fundamentals & TTM (40Q) | Quant Risk (25Q) | Peer Compare (20Q) | Filing RAG Recall (15Q) |",
+            f"| Ablation Mode | Fundamentals & TTM ({asked['fundamentals_ttm']}Q) | "
+            f"Quant Risk ({asked['quant_risk']}Q) | Peer Compare ({asked['peer_compare']}Q) | "
+            f"Filing RAG Recall ({asked['filing_rag']}Q) |",
             "| :--- | :---: | :---: | :---: | :---: |",
         ]
     )

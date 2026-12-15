@@ -96,6 +96,7 @@ class AblationReport(BaseModel):
     generated_at: str
     dataset_name: str
     question_count: int
+    issuer_count: int = Field(default=0, ge=0)
     model_fast: str
     model_strong: str
     serial_worker_p95_ms: float = Field(default=0.0, ge=0.0)
