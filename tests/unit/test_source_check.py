@@ -9,11 +9,14 @@ import pytest
 from finlens.domain.schemas import (
     AnnualFinancialStatement,
     PriceBar,
+    Provenance,
     QuarterlyFinancialStatement,
+    RiskFreeRateQuote,
 )
 from finlens.evals.source_check import (
     Comparison,
     compare_prices,
+    compare_rate,
     compare_statements,
     printed_figures,
     render_source_check,
@@ -94,7 +97,10 @@ QUARTER = [
         "Statements of Cash Flows",
         _span(2, "9 Months Ended") + _span(1, "12 Months Ended"),
         (">Sep. 30, 2025", ">Sep. 30, 2024", ">Dec. 31, 2025"),
-        [("Net cash provided by operating activities", ("210", "190", ""))],
+        [
+            ("Net cash provided by operating activities of discontinued operations", ("9", "0")),
+            ("Net cash provided by operating activities", ("210", "190", "")),
+        ],
     ),
 ]
 
@@ -161,9 +167,14 @@ def test_wrong_missing_and_unprinted_figures_are_told_apart() -> None:
     assert results["operating_cash_flow", "Q4 2025"].agrees is False
     # Without the second quarter's filing a third cannot be derived
     assert results["operating_cash_flow", "Q3 2025"].source is None
+    # The oldest quarter of a snapshot takes the nine months from the filings as well
+    oldest = compare_statements(printed, [annual], quarters[1:])
+    assert [r for r in oldest if r.period == "Q4 2025"] == [
+        r for r in results.values() if r.period == "Q4 2025"
+    ]
 
     report = render_source_check("2026-02-02", list(results.values()))
-    assert "| EX | 7 of 9 |  |" in report
+    assert "| EX | 7 of 9 |  |  |" in report
     assert "| EX | revenue | FY2025 | 900,000,000 | 1,000,000,000 |" in report
     assert "| EX | capex | FY2025 | none | 90,000,000 |" in report
     assert "- EX FY2025: total_debt\n- EX Q3 2025: operating_cash_flow\n" in report
@@ -197,3 +208,21 @@ def test_prices_and_share_classes() -> None:
     )
     assert shares_on_cover(StatementPage(cover + "</table>")) == 6_000_000
     assert shares_on_cover(ANNUAL[0]) is None
+
+
+@pytest.mark.parametrize(
+    ("day", "rate", "agrees"),
+    [(11, 0.0488, True), (11, 0.0487, False), (10, 0.0488, None), (9, 0.0488, None)],
+)
+def test_risk_free_rate_against_the_treasury(day: int, rate: float, agrees: bool | None) -> None:
+    as_of = date(2026, 12, day)
+    quote = RiskFreeRateQuote(
+        rate=rate,
+        as_of_date=as_of,
+        provenance=Provenance(source="fred", identifier="fred:DGS10", as_of_date=as_of),
+    )
+    yields = 'Date,"2 Yr","10 Yr"\n12/11/2026,4.74,4.88\n12/10/2026,4.78,\n'
+    result = compare_rate(quote, yields)
+    assert result.agrees is agrees
+    if agrees:
+        assert "| US Treasury |  |  | 1 of 1 |" in render_source_check("2026-12-11", [result])

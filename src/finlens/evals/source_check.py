@@ -1,12 +1,14 @@
-"""Compare the benchmark's frozen inputs with the filings as printed and with Nasdaq's prices.
+"""Compare the benchmark's frozen inputs with the filings as printed, Nasdaq and the Treasury.
 
 The benchmark derives its expected values from the snapshot the system reads, so a wrong source
 figure scores as correct. Here the lines are found by their printed label, while `sec_edgar`
-picks them by XBRL tag, and prices come from Nasdaq instead of Yahoo.
+picks them by XBRL tag, prices come from Nasdaq instead of Yahoo, and the risk-free rate from the
+Treasury instead of FRED.
 """
 
 from __future__ import annotations
 
+import csv
 import re
 from collections.abc import Iterable, Sequence
 from datetime import date, datetime
@@ -16,11 +18,13 @@ from typing import Any, NamedTuple
 import httpx
 
 from finlens.domain.balance_sheet import SHEET_TOTAL_TAG, debt_lines, plain_label
+from finlens.domain.ratios import MAX_QUARTER_DAYS, MIN_QUARTER_DAYS
 from finlens.domain.schemas import (
     AnnualFinancialStatement,
     MarketSnapshot,
     PriceBar,
     QuarterlyFinancialStatement,
+    RiskFreeRateQuote,
 )
 from finlens.providers.sec_edgar import SecEdgarProvider
 from finlens.providers.sec_statements import StatementPage, page_balance_sheet, statement_pages
@@ -29,11 +33,18 @@ NASDAQ_HISTORY_URL = (
     "https://api.nasdaq.com/api/quote/{ticker}/historical"
     "?assetclass={kind}&fromdate={start}&todate={end}&limit=999"
 )
+TREASURY_YIELDS_URL = (
+    "https://home.treasury.gov/resource-center/data-chart-center/interest-rates"
+    "/daily-treasury-rates.csv/{year}/all?type=daily_treasury_yield_curve"
+    "&field_tdr_date_value={year}&page&_format=csv"
+)
 SOURCE_CHECK_PATH = Path("evals/results/source_check.md")
 TOLERANCE = 0.001  # statements print millions
 SHARES_TOLERANCE = 0.02  # the cover counts shares some weeks before the snapshot
+CLOSE_ITEM = "close"
 SHARES_ITEM = "shares behind market cap"
-_TEN_QS = 3  # with the 10-K and prior-year columns these print the last eight quarters
+RATE_ITEM = "10-year Treasury yield, %"
+_TEN_QS = 4  # with the 10-K and prior-year columns these print the last eight quarters
 
 _STATEMENT_TITLE = re.compile(
     r"^(?!.*(comprehensive|equity)).*(income|operations|earnings|cash flow|balance sheet"
@@ -57,7 +68,7 @@ _LABELS: dict[str, tuple[str, ...]] = {
     ),
     "operating_cash_flow": (
         r".*operating activit.*including discontinued operation.*",
-        r"(net )?cash (flows )?(provided|generated|from).*operati(ng activities|ons)",
+        r"(?!.*discontinued)(net )?cash (flows )?(provided|generated|from).*operati(ng activities|ons)",
     ),
     "capex": (
         r"(purchases?|additions?|payments?)( (for|of|to|related to|acquisition))+ property\b"
@@ -133,15 +144,23 @@ def compare_statements(
         lengths = [m for m in lengths if (m == 12) == is_year_end]
         return printed[field, max(lengths), end] if lengths else None
 
-    for position, quarter in enumerate(quarters):
+    for quarter in quarters:
+        # By date, as the oldest quarter has none before it in the snapshot
+        previous = next(
+            (
+                day
+                for _, months, day in printed
+                if months
+                and MIN_QUARTER_DAYS <= (quarter.period_end - day).days <= MAX_QUARTER_DAYS
+            ),
+            None,
+        )
         for field in _FLOWS:
             source = printed.get((field, 3, quarter.period_end))
             if source is None:
                 source = year_to_date(field, quarter.period_end)
                 if quarter.fiscal_quarter != "Q1" and source is not None:
-                    before = (
-                        year_to_date(field, quarters[position - 1].period_end) if position else None
-                    )
+                    before = year_to_date(field, previous) if previous else None
                     source = None if before is None else source - before
             period = f"{quarter.fiscal_quarter} {quarter.fiscal_year}"
             results.append(
@@ -155,10 +174,21 @@ def compare_prices(
 ) -> list[Comparison]:
     return [
         Comparison(
-            ticker, "close", bar.trade_date.isoformat(), bar.close, closes.get(bar.trade_date)
+            ticker, CLOSE_ITEM, bar.trade_date.isoformat(), bar.close, closes.get(bar.trade_date)
         )
         for bar in bars
     ]
+
+
+def compare_rate(quote: RiskFreeRateQuote, treasury_csv: str) -> Comparison:
+    """The Treasury publishes the yields that the FRED series DGS10 repeats."""
+    yields = {
+        datetime.strptime(row["Date"], "%m/%d/%Y").date(): float(row["10 Yr"])
+        for row in csv.DictReader(treasury_csv.splitlines())
+        if row["10 Yr"]
+    }
+    day = quote.as_of_date
+    return Comparison("US Treasury", RATE_ITEM, day.isoformat(), quote.rate * 100, yields.get(day))
 
 
 def shares_on_cover(page: StatementPage) -> float | None:
@@ -242,8 +272,13 @@ async def _check_company(
 
 async def check_snapshot(snapshot: dict[str, Any], sec: SecEdgarProvider) -> list[Comparison]:
     benchmark = [PriceBar.model_validate(bar) for bar in snapshot["spy_bars"]]
+    quote = RiskFreeRateQuote.model_validate(snapshot["risk_free_rate"])
     async with httpx.AsyncClient(timeout=30) as client:
-        results = compare_prices("SPY", benchmark, await _nasdaq_closes(client, "SPY", benchmark))
+        url = TREASURY_YIELDS_URL.format(year=quote.as_of_date.year)
+        rates = await client.get(url, headers={"User-Agent": "FinLens/0.1"})
+        rates.raise_for_status()
+        results = [compare_rate(quote, rates.text)]
+        results += compare_prices("SPY", benchmark, await _nasdaq_closes(client, "SPY", benchmark))
         for ticker in snapshot["identities"]:
             results += await _check_company(sec, client, snapshot, ticker)
     return results
@@ -259,25 +294,20 @@ def render_source_check(snapshot_date: str, results: Sequence[Comparison]) -> st
         "# Source Check of the Benchmark Snapshot",
         "",
         f"Snapshot of `{snapshot_date}`. Statement figures are compared with the lines printed in "
-        "the 10-K and 10-Qs, closing prices with Nasdaq, and the share count behind the market "
-        "cap with the cover page of the newest filing.",
+        "the 10-K and 10-Qs, closing prices with Nasdaq, the share count behind the market cap "
+        "with the cover page of the newest filing, and the risk-free rate with the Treasury.",
         "",
-        "| Company | Statement figures equal | Closing prices equal |",
-        "| :--- | ---: | ---: |",
+        "| Company | Statement figures equal | Closing prices equal | Share count or rate equal |",
+        "| :--- | ---: | ---: | ---: |",
     ]
+    columns = {CLOSE_ITEM: 1, SHARES_ITEM: 2, RATE_ITEM: 2}  # every other item is in column 0
     for ticker in dict.fromkeys(result.ticker for result in results):
-        counts = []
-        for is_price in (False, True):
-            compared = [
-                result.agrees
-                for result in results
-                if result.ticker == ticker
-                and (result.item == "close") == is_price
-                and result.item != SHARES_ITEM
-                and result.agrees is not None
-            ]
-            counts.append(f"{sum(compared)} of {len(compared)}" if compared else "")
-        lines.append(f"| {ticker} | {counts[0]} | {counts[1]} |")
+        compared: tuple[list[bool], ...] = ([], [], [])
+        for result in results:
+            if result.ticker == ticker and result.agrees is not None:
+                compared[columns.get(result.item, 0)].append(result.agrees)
+        counts = [f"{sum(group)} of {len(group)}" if group else "" for group in compared]
+        lines.append(f"| {ticker} | {' | '.join(counts)} |")
 
     lines += ["", "## Differences", "", "| Company | Figure | Period | Snapshot | Source |"]
     lines += ["| :--- | :--- | :--- | ---: | ---: |"]
@@ -291,5 +321,7 @@ def render_source_check(snapshot_date: str, results: Sequence[Comparison]) -> st
         if r.source is None and r.ours is not None:
             unchecked.setdefault((r.ticker, r.period), []).append(r.item)
     lines += ["", "## Not Found in the Source", ""]
-    lines += [f"- {ticker} {period}: {', '.join(i)}" for (ticker, period), i in unchecked.items()]
+    lines += [
+        f"- {ticker} {period}: {', '.join(i)}" for (ticker, period), i in unchecked.items()
+    ] or ["Every figure was found."]
     return "\n".join(lines) + "\n"
