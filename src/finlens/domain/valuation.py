@@ -2,18 +2,26 @@
 
 from __future__ import annotations
 
+import math
 from typing import Literal, NamedTuple
 
 from finlens.domain.schemas import (
+    GROWTH_MAX,
+    GROWTH_MIN,
     AnnualFinancialStatement,
     DCFInputs,
+    DCFParameters,
     DCFResult,
+    DCFScenarios,
     DCFSensitivityCell,
+    ExitSensitivityCell,
     MarketSnapshot,
     MetricValue,
     Provenance,
     ProvenanceSource,
     RatioSummary,
+    ReverseDCFInputs,
+    ReverseDCFResult,
     TTMSummary,
 )
 
@@ -47,7 +55,7 @@ def derive_dcf_inputs(
 ) -> DCFPlan:
     """Choose the DCF assumptions every entry point shares (report, API snapshot, CLI snapshot).
 
-    Base FCF is TTM when positive, else the latest annual figure. Shares are the live count, so a
+    Use annual FCF only when TTM is absent. Non-positive TTM stops valuation. Shares are the live count, so a
     split after the 10-K does not distort the implied price. The discount rate is a CAPM cost of
     equity on the Blume-adjusted beta; growth is half the historical revenue CAGR. Both are clamped,
     and every default is stated in `notes` and in the formula strings.
@@ -76,7 +84,16 @@ def derive_dcf_inputs(
         if ttm is not None and "ttm_free_cash_flow_usd" in ttm.metrics
         else None
     )
-    base_fcf = ttm_fcf if ttm_fcf is not None and ttm_fcf > 0.0 else latest.free_cash_flow
+    if ttm_fcf is not None and ttm_fcf <= 0:
+        return skipped(
+            "DCF skipped because TTM free cash flow is non-positive. "
+            "An older annual figure cannot establish a positive starting cash flow."
+        )
+    base_fcf = ttm_fcf if ttm_fcf is not None else latest.free_cash_flow
+    if ttm_fcf is None and base_fcf is not None:
+        notes.append(
+            f"DCF uses FY{latest.fiscal_year} free cash flow because TTM FCF is unavailable."
+        )
 
     shares = market.shares_outstanding
     if (
@@ -88,6 +105,10 @@ def derive_dcf_inputs(
         shares = market.market_cap / market.current_price
     if shares is None:
         shares = latest.diluted_shares
+        if shares is not None:
+            notes.append(
+                f"DCF uses FY{latest.fiscal_year} diluted shares because live shares are unavailable."
+            )
 
     if base_fcf is None or base_fcf <= 0.0 or shares is None or shares <= 0.0:
         return skipped(
@@ -143,46 +164,96 @@ def derive_dcf_inputs(
     return DCFPlan(inputs, wacc_formula, growth_formula, notes)
 
 
-def _dcf_share_price(
-    *,
-    base_fcf: float,
-    fcf_growth_rate: float,
-    wacc: float,
-    terminal_growth_rate: float,
-    projection_years: int,
-    cash_and_equivalents: float,
-    total_debt: float,
-    diluted_shares: float,
-) -> tuple[list[float], float, float, float, float, float, float]:
-    if wacc <= terminal_growth_rate:
-        raise ValueError(
-            f"WACC ({wacc:.4f}) must be strictly greater than terminal_growth_rate ({terminal_growth_rate:.4f})."
-        )
+class _Projection(NamedTuple):
+    flows: list[float]
+    pv_flows: float
+    terminal: float
+    pv_terminal: float
+    enterprise: float
+    equity: float
+    price: float
 
-    projected_fcfs: list[float] = []
-    pv_projected = 0.0
-    for year in range(1, projection_years + 1):
-        fcf_t = base_fcf * ((1.0 + fcf_growth_rate) ** year)
-        projected_fcfs.append(fcf_t)
-        pv_projected += fcf_t / ((1.0 + wacc) ** year)
 
-    terminal_fcf = projected_fcfs[-1] * (1.0 + terminal_growth_rate)
-    terminal_value = terminal_fcf / (wacc - terminal_growth_rate)
-    pv_terminal = terminal_value / ((1.0 + wacc) ** projection_years)
+def _project(
+    inputs: DCFParameters, rates: list[float], wacc: float, terminal: float
+) -> _Projection:
+    flows = []
+    fcf = inputs.base_fcf
+    for rate in rates:
+        fcf *= 1 + rate
+        flows.append(fcf)
+    pv_flows = sum(v / (1 + wacc) ** year for year, v in enumerate(flows, start=1))
+    if inputs.exit_metric == "ev_fcf":
+        terminal_value = fcf * terminal
+    elif inputs.terminal_ebitda is not None:
+        terminal_value = inputs.terminal_ebitda * terminal
+    else:
+        if wacc <= terminal:
+            raise ValueError("WACC must be strictly greater than terminal_growth_rate.")
+        terminal_value = fcf * (1 + terminal) / (wacc - terminal)
+    pv_terminal = terminal_value / (1 + wacc) ** inputs.projection_years
+    enterprise = pv_flows + pv_terminal
+    equity = max(enterprise + inputs.cash_and_equivalents - inputs.total_debt, 0.0)
+    price = equity / inputs.diluted_shares
+    if not all(math.isfinite(v) for v in (terminal_value, enterprise, equity, price)):
+        raise ValueError("Projection exceeds the supported numeric range.")
+    return _Projection(flows, pv_flows, terminal_value, pv_terminal, enterprise, equity, price)
 
-    enterprise_value = pv_projected + pv_terminal
-    # Limited liability: equity value and implied share price cannot fall below $0.00
-    equity_value = max(enterprise_value + cash_and_equivalents - total_debt, 0.0)
-    implied_price = equity_value / diluted_shares
-    return (
-        projected_fcfs,
-        pv_projected,
-        terminal_value,
-        pv_terminal,
-        enterprise_value,
-        equity_value,
-        implied_price,
+
+def _terminal_parameter(inputs: DCFParameters) -> float:
+    if inputs.terminal_growth_rate is not None:
+        return inputs.terminal_growth_rate
+    assert inputs.exit_multiple is not None
+    return inputs.exit_multiple
+
+
+def reverse_dcf(inputs: ReverseDCFInputs) -> ReverseDCFResult:
+    """Solve for one constant annual FCF growth rate at fixed spot, WACC and terminal assumptions."""
+    terminal = _terminal_parameter(inputs)
+
+    def price(rate: float) -> float:
+        return _project(inputs, [rate] * inputs.projection_years, inputs.wacc, terminal).price
+
+    # Monotone with positive base FCF. The standard library has no scalar root solver.
+    lo, hi = math.nextafter(GROWTH_MIN, GROWTH_MAX), math.nextafter(GROWTH_MAX, GROWTH_MIN)
+    spot = inputs.current_price
+    rate = matched = None
+    warning = None
+    if price(lo) <= spot <= price(hi):
+        for _ in range(64):
+            mid = (lo + hi) / 2
+            if price(mid) < spot:
+                lo = mid
+            else:
+                hi = mid
+        candidate = (lo + hi) / 2
+        check = price(candidate)
+        if math.isclose(check, spot, rel_tol=1e-9, abs_tol=1e-7):
+            rate, matched = candidate, check
+        else:
+            warning = "The implied rate could not reproduce the supplied price."
+    else:
+        warning = f"No implied growth rate within ({GROWTH_MIN:.0%}, {GROWTH_MAX:.0%}) for these assumptions."
+    return ReverseDCFResult(
+        inputs=inputs,
+        implied_growth_rate=rate,
+        matched_price=matched,
+        warning=warning,
+        provenance=Provenance(
+            source="computed",
+            identifier=f"computed:{inputs.ticker}:reverse_dcf:{inputs.as_of_date}",
+            as_of_date=inputs.as_of_date,
+            formula="solve DCF_share_price(constant_annual_FCF_growth) = current_price",
+        ),
     )
+
+
+def compute_scenarios(request: DCFScenarios) -> dict[str, DCFResult]:
+    return {
+        "bear": compute_dcf_valuation(request.bear.apply(request.base)),
+        "base": compute_dcf_valuation(request.base),
+        "bull": compute_dcf_valuation(request.bull.apply(request.base)),
+    }
 
 
 def compute_dcf_valuation(
@@ -191,7 +262,9 @@ def compute_dcf_valuation(
     wacc_deltas: tuple[float, ...] = (-0.01, -0.005, 0.0, 0.005, 0.01),
     tgr_deltas: tuple[float, ...] = (-0.005, -0.0025, 0.0, 0.0025, 0.005),
 ) -> DCFResult:
-    """Run a deterministic FCFF DCF model and generate a WACC x Terminal Growth sensitivity grid."""
+    """Discount a compounded growth path and stress only the selected terminal method."""
+    rates = inputs.annual_rates()
+    terminal = _terminal_parameter(inputs)
     (
         projected_fcfs,
         pv_projected,
@@ -200,46 +273,43 @@ def compute_dcf_valuation(
         enterprise_value,
         equity_value,
         implied_price,
-    ) = _dcf_share_price(
-        base_fcf=inputs.base_fcf,
-        fcf_growth_rate=inputs.fcf_growth_rate,
-        wacc=inputs.wacc,
-        terminal_growth_rate=inputs.terminal_growth_rate,
-        projection_years=inputs.projection_years,
-        cash_and_equivalents=inputs.cash_and_equivalents,
-        total_debt=inputs.total_debt,
-        diluted_shares=inputs.diluted_shares,
-    )
-
-    upside_pct: float | None = None
-    if inputs.current_price is not None and inputs.current_price > 0.0:
+    ) = _project(inputs, rates, inputs.wacc, terminal)
+    upside_pct = None
+    if inputs.current_price is not None:
         upside_pct = ((implied_price - inputs.current_price) / inputs.current_price) * 100.0
+        if not math.isfinite(upside_pct):
+            raise ValueError("Upside exceeds the supported numeric range.")
 
     sensitivity_grid: list[DCFSensitivityCell] = []
+    exit_grid: list[ExitSensitivityCell] = []
     for dw in wacc_deltas:
-        w = round(inputs.wacc + dw, 6)
+        w = inputs.wacc if dw == 0 else round(inputs.wacc + dw, 6)
+        if inputs.exit_multiple is not None:
+            for factor in (0.8, 0.9, 1.0, 1.1, 1.2):
+                multiple = terminal * factor
+                price = _project(inputs, rates, w, multiple).price
+                exit_grid.append(
+                    ExitSensitivityCell(
+                        wacc=w, exit_multiple=multiple, implied_share_price=round(price, 2)
+                    )
+                )
+            continue
         for dg in tgr_deltas:
-            g = round(inputs.terminal_growth_rate + dg, 6)
+            g = terminal if dg == 0 else round(terminal + dg, 6)
             if w <= g or g < 0.0:
                 continue
-            _, _, _, _, _, _, cell_price = _dcf_share_price(
-                base_fcf=inputs.base_fcf,
-                fcf_growth_rate=inputs.fcf_growth_rate,
-                wacc=w,
-                terminal_growth_rate=g,
-                projection_years=inputs.projection_years,
-                cash_and_equivalents=inputs.cash_and_equivalents,
-                total_debt=inputs.total_debt,
-                diluted_shares=inputs.diluted_shares,
-            )
+            price = _project(inputs, rates, w, g).price
             sensitivity_grid.append(
                 DCFSensitivityCell(
-                    wacc=w,
-                    terminal_growth_rate=g,
-                    implied_share_price=round(cell_price, 2),
+                    wacc=w, terminal_growth_rate=g, implied_share_price=round(price, 2)
                 )
             )
 
+    terminal_formula = {
+        "ev_ebitda": "EBITDA_N * exit_multiple",
+        "ev_fcf": "FCF_N * exit_multiple",
+        None: "FCF_N*(1+g)/(WACC-g)",
+    }[inputs.exit_metric]
     period = f"DCF_{inputs.projection_years}Y"
     metrics: dict[str, MetricValue] = {
         "dcf_enterprise_value_usd": MetricValue(
@@ -251,7 +321,7 @@ def compute_dcf_valuation(
                 source="computed",
                 identifier=f"computed:{inputs.ticker}:dcf_ev:{inputs.as_of_date.isoformat()}",
                 as_of_date=inputs.as_of_date,
-                formula="sum(PV(FCF_1..N)) + PV(FCF_N*(1+g)/(WACC-g))",
+                formula=f"sum(PV(FCF_1..N)) + PV({terminal_formula})",
             ),
         ),
         "dcf_equity_value_usd": MetricValue(
@@ -263,7 +333,7 @@ def compute_dcf_valuation(
                 source="computed",
                 identifier=f"computed:{inputs.ticker}:dcf_equity:{inputs.as_of_date.isoformat()}",
                 as_of_date=inputs.as_of_date,
-                formula="enterprise_value + cash - total_debt",
+                formula="max(enterprise_value + cash - total_debt, 0)",
             ),
         ),
         "dcf_implied_share_price_usd": MetricValue(
@@ -306,6 +376,7 @@ def compute_dcf_valuation(
         implied_share_price=round(implied_price, 2),
         upside_pct=None if upside_pct is None else round(upside_pct, 2),
         sensitivity_grid=sensitivity_grid,
+        exit_sensitivity_grid=exit_grid,
         metrics=metrics,
     )
 

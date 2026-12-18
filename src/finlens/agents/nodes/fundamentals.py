@@ -5,8 +5,11 @@ from __future__ import annotations
 import asyncio
 import time
 from datetime import date
+from typing import NamedTuple
 
+from finlens.agents.market import benchmark_bars
 from finlens.agents.state import FinLensState
+from finlens.domain.charts import statement_rows
 from finlens.domain.ratios import compute_financial_ratios, compute_ttm_and_quarterly_metrics
 from finlens.domain.risk import compute_risk_metrics
 from finlens.domain.safe_expr import evaluate_safe_expression
@@ -15,6 +18,7 @@ from finlens.domain.schemas import (
     MarketSnapshot,
     MetricValue,
     NodeTraceEvent,
+    PriceBar,
     Provenance,
 )
 from finlens.domain.valuation import (
@@ -25,14 +29,19 @@ from finlens.domain.valuation import (
 from finlens.providers.protocols import FinancialDataProvider, MacroProvider, MarketDataProvider
 
 
+class _History(NamedTuple):
+    annual: list[dict[str, object]]
+    quarterly: list[dict[str, object]]
+
+
 async def _analyze_one_ticker_fundamentals(
     ticker: str,
     *,
     sec_provider: FinancialDataProvider,
     market_provider: MarketDataProvider,
     macro_provider: MacroProvider,
-    spy_bars: list[object],
-) -> tuple[dict[str, MetricValue], DCFResult | None, list[dict[str, object]], str]:
+    spy_bars: list[PriceBar],
+) -> tuple[dict[str, MetricValue], DCFResult | None, _History, str]:
     async def fetch_quote() -> MarketSnapshot | None:
         # A quote outage must not discard a successful SEC download.
         try:
@@ -50,7 +59,6 @@ async def _analyze_one_ticker_fundamentals(
     canonical_tk = ticker.upper()
     metrics: dict[str, MetricValue] = {}
     notes: list[str] = [f"{identity.company_name} ({canonical_tk}, CIK {identity.cik})"]
-    history_rows: list[dict[str, object]] = []
     if snapshot is None:
         notes.append("Live quote unavailable. Market multiples and DCF omitted.")
 
@@ -90,35 +98,6 @@ async def _analyze_one_ticker_fundamentals(
         notes.append(f"Latest annual FY{latest.fiscal_year} ended {latest.period_end}")
         notes.extend(ratios.warnings)
 
-        for stmt in annuals:
-            rev = stmt.revenue
-            gm = (
-                round((stmt.gross_profit / rev) * 100.0, 2)
-                if rev and rev > 0 and stmt.gross_profit is not None
-                else None
-            )
-            om = (
-                round((stmt.operating_income / rev) * 100.0, 2)
-                if rev and rev > 0 and stmt.operating_income is not None
-                else None
-            )
-            fcf_v = stmt.free_cash_flow
-            fm = round((fcf_v / rev) * 100.0, 2) if rev and rev > 0 and fcf_v is not None else None
-            history_rows.append(
-                {
-                    "fiscal_year": stmt.fiscal_year,
-                    "period_end": stmt.period_end.isoformat(),
-                    "revenue_b": round(rev / 1e9, 2) if rev is not None else None,
-                    "net_income_b": round(stmt.net_income / 1e9, 2)
-                    if stmt.net_income is not None
-                    else None,
-                    "fcf_b": round(fcf_v / 1e9, 2) if fcf_v is not None else None,
-                    "gross_margin_pct": gm,
-                    "operating_margin_pct": om,
-                    "fcf_margin_pct": fm,
-                }
-            )
-
     dcf_res: DCFResult | None = None
     if annuals and snapshot is not None:
         latest = annuals[-1]
@@ -129,7 +108,7 @@ async def _analyze_one_ticker_fundamentals(
                 beta = compute_risk_metrics(
                     ticker=canonical_tk,
                     bars=snapshot.bars,
-                    benchmark_bars=spy_bars,  # type: ignore[arg-type]
+                    benchmark_bars=spy_bars,
                     risk_free_rate=rf.rate,
                 ).beta
             except Exception:
@@ -146,6 +125,10 @@ async def _analyze_one_ticker_fundamentals(
         )
         notes.extend(plan.notes)
         if plan.inputs is not None:
+            assert (
+                plan.inputs.fcf_growth_rate is not None
+                and plan.inputs.terminal_growth_rate is not None
+            )
             dcf_res = compute_dcf_valuation(plan.inputs)
             for k, mv in dcf_res.metrics.items():
                 metrics[f"{canonical_tk}:{k}"] = mv
@@ -176,7 +159,12 @@ async def _analyze_one_ticker_fundamentals(
                 f"growth={plan.inputs.fcf_growth_rate * 100:.1f}%, Rf={rf.rate * 100:.2f}%)"
             )
 
-    return metrics, dcf_res, history_rows, " | ".join(notes)
+    return (
+        metrics,
+        dcf_res,
+        _History(statement_rows(annuals), statement_rows(quarters)),
+        " | ".join(notes),
+    )
 
 
 def _compute_peer_spreads_via_safe_expr(
@@ -229,13 +217,11 @@ async def run_fundamentals_node(
     all_metrics: dict[str, MetricValue] = {}
     dcf_map: dict[str, DCFResult] = {}
     history_map: dict[str, list[dict[str, object]]] = {}
+    quarter_map: dict[str, list[dict[str, object]]] = {}
     notes: list[str] = []
     errors: list[str] = []
 
-    try:
-        spy_bars: list[object] = list(await market_provider.fetch_price_bars("SPY", period="1y"))
-    except Exception:
-        spy_bars = []
+    spy_bars = await benchmark_bars(market_provider, "1y")
 
     results = await asyncio.gather(
         *[
@@ -255,12 +241,14 @@ async def run_fundamentals_node(
         if isinstance(res, BaseException):
             errors.append(f"fundamentals({tk}): {res}")
             continue
-        m_dict, dcf_res, hist_rows, note = res
+        m_dict, dcf_res, history, note = res
         all_metrics.update(m_dict)
         if dcf_res is not None:
             dcf_map[tk.upper()] = dcf_res
-        if hist_rows:
-            history_map[tk.upper()] = hist_rows
+        if history.annual:
+            history_map[tk.upper()] = history.annual
+        if history.quarterly:
+            quarter_map[tk.upper()] = history.quarterly
         notes.append(note)
 
     if len(plan.tickers) >= 2:
@@ -271,6 +259,7 @@ async def run_fundamentals_node(
         "ground_truth_metrics": all_metrics,
         "dcf_results": dcf_map,
         "annual_history": history_map,
+        "quarterly_history": quarter_map,
         "worker_notes": notes,
         "errors": errors,
         "trace_events": [

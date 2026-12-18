@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Protocol
 
+from finlens.domain.charts import AnalystConsensus
 from finlens.domain.schemas import (
     AnnualFinancialStatement,
     CompanyIdentity,
@@ -40,3 +41,9 @@ class MacroProvider(Protocol):
     """Contract for fetching macroeconomic rates such as the 10-Year US Treasury yield."""
 
     async def fetch_risk_free_rate(self) -> RiskFreeRateQuote: ...
+
+
+class ResearchMarketProvider(MarketDataProvider, Protocol):
+    """Optional interactive requests outside the report graph."""
+
+    async def fetch_consensus(self, ticker: str) -> AnalystConsensus: ...

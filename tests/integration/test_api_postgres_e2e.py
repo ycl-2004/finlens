@@ -305,3 +305,54 @@ def test_latest_only_report_refresh_survives_restart_and_rejects_stale_writers(
         assert status["state"] == "completed" and status["refresh"] is True
         assert after_restart.get("/api/runs").json()[0]["refresh_count"] == 2
         assert after_restart.get(url + "/export").status_code == 200
+
+
+@pytest.mark.integration
+def test_browse_existing_chunks_by_ticker_form_section_and_query(pg_db: DatabaseManager) -> None:
+    runtime = _build_pg_runtime(pg_db)
+    repo = FilingRepository(pg_db)
+    runtime.filing_repo = repo
+    seed = FilingChunk(
+        chunk_id="a",
+        ticker="NVDA",
+        cik="0001045810",
+        filing_type="10-K",
+        filing_date=date(2025, 2, 26),
+        section="Item1A",
+        chunk_index=0,
+        content="Foundry export restrictions.",
+        token_count=3,
+    )
+    repo.upsert_chunks(
+        [
+            seed,
+            seed.model_copy(
+                update={"chunk_id": "b", "chunk_index": 1, "content": "Supply chain risk."}
+            ),
+            seed.model_copy(update={"chunk_id": "c", "ticker": "AMD"}),
+            seed.model_copy(update={"chunk_id": "d", "filing_type": "10-Q", "section": "Item2"}),
+            seed.model_copy(
+                update={"chunk_id": "e", "filing_type": "8-K", "filing_date": date(2025, 3, 7)}
+            ),
+        ]
+    )
+    with TestClient(create_app(runtime=runtime), base_url="http://localhost") as client:
+        path = "/api/companies/nvda/filings"
+        first = client.get(path, params={"limit": 1}).json()
+        assert first["total"] == 4 and first["items"][0]["chunk_id"] == "e"
+        filtered = client.get(
+            path, params={"filing_type": "10-K", "section": "Item1A", "q": "supply chain"}
+        ).json()
+        assert filtered["items"] == [
+            seed.model_copy(
+                update={"chunk_id": "b", "chunk_index": 1, "content": "Supply chain risk."}
+            ).model_dump(mode="json")
+        ]
+        assert client.get(path, params={"chunk_id": "c"}).json()["total"] == 0
+        assert client.get(path, params={"chunk_id": "d"}).json()["items"][0]["section"] == "Item2"
+        end = client.get(path, params={"offset": 500}).json()
+        assert end["items"] == [] and end["total"] == 4
+        assert client.get(path, params={"filing_type": "10-Q", "q": "foundry"}).json()["total"] == 1
+        assert client.get(path, params={"filing_type": "20-F"}).status_code == 422
+        assert client.get(path, params={"limit": 101}).status_code == 422
+        assert not runtime.llm_client.call_records and not runtime.runs

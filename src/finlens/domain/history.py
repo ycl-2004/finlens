@@ -95,6 +95,7 @@ class RefreshRejectedError(RuntimeError):
 class ReportPeriods(BaseModel):
     model_config = ConfigDict(extra="forbid")
     reported_fy_end: date | None
+    reported_quarter_end: date | None
     last_price_date: date | None
 
     @classmethod
@@ -105,6 +106,7 @@ class ReportPeriods(BaseModel):
 
         return cls(
             reported_fy_end=latest("annual_history", "period_end"),
+            reported_quarter_end=latest("quarterly_history", "period_end"),
             last_price_date=latest("price_series", "date"),
         )
 
@@ -128,6 +130,14 @@ class ReportFreshness(BaseModel):
     companies: list[CompanyFreshness]
 
 
+def _filing_tickers(payload: dict[str, Any]) -> set[str]:
+    # Older archives can have flat rows instead of a nested RetrievedChunk.
+    return {
+        str(row.get("chunk", row).get("ticker", "")).upper()
+        for row in payload.get("retrieved_chunks") or []
+    } - {""}
+
+
 def validate_replacement(prior: dict[str, Any], payload: dict[str, Any]) -> None:
     """Reject mismatched inputs, incomplete results and upstream data regressions."""
     spec = ReportRequest.from_archive(prior)
@@ -138,6 +148,7 @@ def validate_replacement(prior: dict[str, Any], payload: dict[str, Any]) -> None
         payload["errors"]
         or status != ("verified" if spec.enable_verifier else "skipped")
         or (prior.get("retrieved_chunks") and not payload.get("retrieved_chunks"))
+        or _filing_tickers(prior) - _filing_tickers(payload)
     ):
         raise RefreshRejectedError(
             "Incomplete or flagged analysis. The previous report was retained."
@@ -152,6 +163,7 @@ def validate_replacement(prior: dict[str, Any], payload: dict[str, Any]) -> None
         new = ReportPeriods.read(payload, ticker)
         for previous, current in (
             (old.reported_fy_end, new.reported_fy_end),
+            (old.reported_quarter_end, new.reported_quarter_end),
             (old.last_price_date, new.last_price_date),
         ):
             if previous and (current is None or current < previous):

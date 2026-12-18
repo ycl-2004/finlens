@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 import time
 
+from finlens.agents.market import benchmark_bars
 from finlens.agents.state import FinLensState
+from finlens.domain.charts import price_history
 from finlens.domain.risk import compute_risk_metrics
 from finlens.domain.schemas import MetricValue, NodeTraceEvent
 from finlens.providers.protocols import MacroProvider, MarketDataProvider
@@ -27,7 +29,7 @@ async def run_quant_risk_node(
 
     try:
         spy_bars, rf = await asyncio.gather(
-            market_provider.fetch_price_bars("SPY", period="1y"),
+            benchmark_bars(market_provider, "1y"),
             macro_provider.fetch_risk_free_rate(),
         )
     except Exception as exc:
@@ -55,6 +57,10 @@ async def run_quant_risk_node(
             continue
         try:
             canonical_tk = tk.upper()
+            if res:
+                chart = price_history(canonical_tk, "1y", res, spy_bars)
+                price_series[canonical_tk] = [p.model_dump(mode="json") for p in chart.points]
+                notes.extend(f"{canonical_tk}: {warning}" for warning in chart.warnings)
             risk = compute_risk_metrics(
                 ticker=canonical_tk,
                 bars=res,
@@ -66,29 +72,6 @@ async def run_quant_risk_node(
             if risk.warnings:
                 notes.append(f"{canonical_tk} risk: {' '.join(risk.warnings)}")
 
-            # Compact daily close + running drawdown series for frontend price and drawdown charts
-            ordered = sorted(res, key=lambda b: b.trade_date)
-            peak = 0.0
-            series_rows: list[dict[str, object]] = []
-            closes_so_far: list[float] = []
-            for bar in ordered:
-                c_val = bar.adj_close
-                closes_so_far.append(c_val)
-                if c_val > peak:
-                    peak = c_val
-                dd_pct = ((c_val - peak) / peak) * 100.0 if peak > 0 else 0.0
-                sma50 = (
-                    round(sum(closes_so_far[-50:]) / 50.0, 2) if len(closes_so_far) >= 50 else None
-                )
-                series_rows.append(
-                    {
-                        "date": bar.trade_date.isoformat(),
-                        "close": round(c_val, 2),
-                        "sma50": sma50,
-                        "drawdown_pct": round(dd_pct, 2),
-                    }
-                )
-            price_series[canonical_tk] = series_rows
         except Exception as exc:
             errors.append(f"quant_risk({tk}): {exc}")
 

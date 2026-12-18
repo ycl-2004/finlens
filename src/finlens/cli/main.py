@@ -155,6 +155,9 @@ async def _run_snapshot(ticker: str, years: int) -> None:
         ttm=ttm,
     )
     if plan.inputs is not None:
+        assert (
+            plan.inputs.fcf_growth_rate is not None and plan.inputs.terminal_growth_rate is not None
+        )
         dcf = compute_dcf_valuation(plan.inputs)
         upside_str = f" ({dcf.upside_pct:+.1f}%)" if dcf.upside_pct is not None else ""
         console.print(

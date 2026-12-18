@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from datetime import date, datetime
-from typing import Literal
+from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from finlens.domain.tickers import Ticker
 
 AnalysisMode = Literal["single_stock", "peer_compare", "filing_diff"]
 VerificationStatus = Literal["verified", "needs_revision", "flagged", "skipped"]
@@ -46,8 +48,8 @@ class CompanyIdentity(BaseModel):
     company_name: str = Field(min_length=1)
 
 
-class AnnualFinancialStatement(BaseModel):
-    """Normalized annual US-GAAP financial statement facts for one fiscal year."""
+class FinancialStatement(BaseModel):
+    """Normalized SEC statement. Monetary amounts are USD, except per-share EPS."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -80,30 +82,15 @@ class AnnualFinancialStatement(BaseModel):
     source_tags: dict[str, str] = Field(default_factory=dict)
 
 
-class QuarterlyFinancialStatement(BaseModel):
-    """Normalized single-quarter US-GAAP financial facts (from 10-Q or derived Q4)."""
+class AnnualFinancialStatement(FinancialStatement):
+    """One fiscal year."""
 
-    model_config = ConfigDict(extra="forbid")
 
-    ticker: str
-    cik: str = Field(pattern=r"^\d{10}$")
-    fiscal_year: int = Field(ge=1990, le=2100)
+class QuarterlyFinancialStatement(FinancialStatement):
+    """Single-quarter flows and period-end balances from a 10-Q or 10-K."""
+
     fiscal_quarter: Literal["Q1", "Q2", "Q3", "Q4"]
-    period_end: date
-    filed_date: date
     is_derived_q4: bool = False
-    revenue: float | None = None
-    gross_profit: float | None = None
-    operating_income: float | None = None
-    net_income: float | None = None
-    operating_cash_flow: float | None = None
-    capex: float | None = None
-    free_cash_flow: float | None = None
-    cash_and_equivalents: float | None = None
-    shareholders_equity: float | None = None
-    eps_diluted: float | None = None
-    depreciation_and_amortization: float | None = None
-    source_tags: dict[str, str] = Field(default_factory=dict)
 
 
 class TTMSummary(BaseModel):
@@ -172,22 +159,137 @@ class RatioSummary(BaseModel):
     warnings: list[str] = Field(default_factory=list)
 
 
-class DCFInputs(BaseModel):
-    """Explicit assumptions driving a 5-year FCFF Discounted Cash Flow model."""
+GROWTH_MIN = -0.5
+GROWTH_MAX = 1.0
+ExitMetric = Literal["ev_ebitda", "ev_fcf"]
+GrowthRate = Annotated[float, Field(gt=GROWTH_MIN, lt=GROWTH_MAX)]
+DiscountRate = Annotated[float, Field(gt=0.02, lt=0.35)]
+TerminalGrowth = Annotated[float, Field(ge=0.0, lt=0.06)]
+PositiveAmount = Annotated[float, Field(gt=0.0)]
 
-    model_config = ConfigDict(extra="forbid")
 
-    ticker: str
+class GrowthStage(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    years: int = Field(ge=1, le=10, strict=True)
+    growth_rate: GrowthRate
+
+
+class DCFParameters(BaseModel):
+    """Common balance sheet, discount rate, projection window and terminal method."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    ticker: Ticker
     as_of_date: date
-    base_fcf: float = Field(gt=0.0)
-    fcf_growth_rate: float = Field(gt=-0.5, lt=1.0)
-    wacc: float = Field(gt=0.02, lt=0.35)
-    terminal_growth_rate: float = Field(ge=0.0, lt=0.06)
-    projection_years: int = Field(default=5, ge=3, le=10)
-    cash_and_equivalents: float = Field(default=0.0, ge=0.0)
-    total_debt: float = Field(default=0.0, ge=0.0)
-    diluted_shares: float = Field(gt=0.0)
-    current_price: float | None = Field(default=None, gt=0.0)
+    base_fcf: PositiveAmount
+    wacc: DiscountRate
+    terminal_growth_rate: TerminalGrowth | None = None
+    exit_metric: ExitMetric | None = None
+    exit_multiple: PositiveAmount | None = None
+    terminal_ebitda: PositiveAmount | None = None
+    projection_years: int = Field(default=5, ge=3, le=10, strict=True)
+    cash_and_equivalents: float = Field(ge=0.0)
+    total_debt: float = Field(ge=0.0)
+    diluted_shares: PositiveAmount
+    current_price: PositiveAmount | None = None
+
+    @model_validator(mode="after")
+    def _terminal(self) -> Self:
+        if self.exit_metric is None:
+            if (
+                self.terminal_growth_rate is None
+                or self.exit_multiple is not None
+                or self.terminal_ebitda is not None
+            ):
+                raise ValueError(
+                    "Supply terminal_growth_rate alone or select an exit_metric with exit_multiple."
+                )
+        elif self.exit_multiple is None or self.terminal_growth_rate is not None:
+            raise ValueError("Exit valuation requires exit_multiple and no terminal_growth_rate.")
+        elif (self.exit_metric == "ev_ebitda") != (self.terminal_ebitda is not None):
+            raise ValueError("Supply terminal_ebitda only and always for ev_ebitda.")
+        return self
+
+
+class DCFInputs(DCFParameters):
+    """A single rate or chronological stages covering the entire horizon."""
+
+    fcf_growth_rate: GrowthRate | None = None
+    growth_stages: list[GrowthStage] | None = Field(default=None, min_length=1, max_length=10)
+
+    @model_validator(mode="after")
+    def _growth(self) -> Self:
+        if (self.fcf_growth_rate is None) == (self.growth_stages is None):
+            raise ValueError("Supply exactly one of fcf_growth_rate and growth_stages.")
+        if (
+            self.growth_stages
+            and sum(stage.years for stage in self.growth_stages) != self.projection_years
+        ):
+            raise ValueError("Growth stage lengths must sum to projection_years.")
+        return self
+
+    def annual_rates(self) -> list[float]:
+        if self.fcf_growth_rate is not None:
+            return [self.fcf_growth_rate] * self.projection_years
+        return [stage.growth_rate for stage in self.growth_stages or [] for _ in range(stage.years)]
+
+
+class ScenarioOverrides(BaseModel):
+    """Change forecast assumptions only, keeping the base financials fixed."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    wacc: DiscountRate | None = None
+    fcf_growth_rate: GrowthRate | None = None
+    growth_stages: list[GrowthStage] | None = Field(default=None, min_length=1, max_length=10)
+    terminal_growth_rate: TerminalGrowth | None = None
+    exit_metric: ExitMetric | None = None
+    exit_multiple: PositiveAmount | None = None
+    terminal_ebitda: PositiveAmount | None = None
+
+    def apply(self, base: DCFInputs) -> DCFInputs:
+        changes = self.model_dump(exclude_none=True)
+        if not changes:
+            raise ValueError("Supply at least one scenario assumption.")
+        values = base.model_dump()
+        if "fcf_growth_rate" in changes or "growth_stages" in changes:
+            values.update(fcf_growth_rate=None, growth_stages=None)
+        if "terminal_growth_rate" in changes:
+            values.update(exit_metric=None, exit_multiple=None, terminal_ebitda=None)
+        elif "exit_metric" in changes and self.exit_metric != base.exit_metric:
+            # A multiple in a different unit cannot be inherited.
+            values.update(terminal_growth_rate=None, exit_multiple=None, terminal_ebitda=None)
+        elif "exit_multiple" in changes or "terminal_ebitda" in changes:
+            values.update(terminal_growth_rate=None)
+        return DCFInputs.model_validate({**values, **changes})
+
+
+class DCFScenarios(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    base: DCFInputs
+    bear: ScenarioOverrides
+    bull: ScenarioOverrides
+
+
+class ReverseDCFInputs(DCFParameters):
+    current_price: PositiveAmount
+    # Accept an unmodified constant-growth snapshot. Its forward rate is replaced, never fitted as a second unknown.
+    fcf_growth_rate: GrowthRate | None = None
+    growth_stages: None = None
+
+
+class ReverseDCFResult(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    inputs: ReverseDCFInputs
+    implied_growth_rate: float | None
+    matched_price: float | None
+    warning: str | None
+    provenance: Provenance
+
+
+class ExitSensitivityCell(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    wacc: float
+    exit_multiple: float
+    implied_share_price: float
 
 
 class DCFSensitivityCell(BaseModel):
@@ -217,6 +319,7 @@ class DCFResult(BaseModel):
     implied_share_price: float
     upside_pct: float | None = None
     sensitivity_grid: list[DCFSensitivityCell] = Field(default_factory=list)
+    exit_sensitivity_grid: list[ExitSensitivityCell] = Field(default_factory=list)
     metrics: dict[str, MetricValue] = Field(default_factory=dict)
 
 
@@ -379,3 +482,22 @@ class EquityResearchReport(BaseModel):
         "For informational and educational research purposes only. "
         "Does not constitute personalized investment, legal, or tax advice."
     )
+
+
+class FilingSearch(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    filing_type: Literal["10-K", "10-Q", "8-K"] | None = None
+    section: str | None = Field(default=None, min_length=1, max_length=80)
+    chunk_id: str | None = Field(default=None, min_length=1, max_length=200)
+    q: str | None = Field(default=None, min_length=1, max_length=256)
+    offset: int = Field(default=0, ge=0, le=2_147_483_647)
+    limit: int = Field(default=20, ge=1, le=100)
+
+
+class FilingPage(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    ticker: str
+    items: list[FilingChunk]
+    total: int
+    offset: int
+    limit: int

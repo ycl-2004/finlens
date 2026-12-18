@@ -757,6 +757,8 @@ def test_api_compare_stream_validation_404_422_503_and_evals() -> None:
             "fcf_growth_rate": 0.1,
             "wacc": 0.03,
             "terminal_growth_rate": 0.03,
+            "cash_and_equivalents": 0,
+            "total_debt": 0,
             "diluted_shares": 10.0,
         },
     )

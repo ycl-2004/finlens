@@ -59,6 +59,8 @@ def test_dcf_rejects_wacc_less_than_or_equal_terminal_growth() -> None:
         fcf_growth_rate=0.05,
         wacc=0.03,
         terminal_growth_rate=0.03,
+        cash_and_equivalents=0,
+        total_debt=0,
         diluted_shares=10.0,
     )
     with pytest.raises(ValueError, match="strictly greater"):
@@ -235,6 +237,8 @@ def test_dcf_inputs_strict_schema_validation() -> None:
             fcf_growth_rate=0.05,
             wacc=0.10,
             terminal_growth_rate=0.025,
+            cash_and_equivalents=0,
+            total_debt=0,
             diluted_shares=10.0,
         )
     with pytest.raises(ValidationError):
@@ -246,6 +250,8 @@ def test_dcf_inputs_strict_schema_validation() -> None:
                 "fcf_growth_rate": 0.05,
                 "wacc": 0.10,
                 "terminal_growth_rate": 0.025,
+                "cash_and_equivalents": 0,
+                "total_debt": 0,
                 "diluted_shares": 10.0,
                 "unexpected_field": 123,
             }

@@ -20,9 +20,15 @@ from finlens.domain.history import (
     ReportRequest,
     RunQuery,
 )
-from finlens.domain.schemas import DCFInputs
+from finlens.domain.schemas import (
+    DCFInputs,
+    DCFResult,
+    DCFScenarios,
+    ReverseDCFInputs,
+    ReverseDCFResult,
+)
 from finlens.domain.tickers import Ticker
-from finlens.domain.valuation import compute_dcf_valuation
+from finlens.domain.valuation import compute_dcf_valuation, compute_scenarios, reverse_dcf
 
 router = APIRouter(prefix="/api", tags=["analysis"])
 RetryKey = Annotated[str | None, Header(alias="Idempotency-Key", min_length=1, max_length=128)]
@@ -179,10 +185,28 @@ async def compare_stocks_live_stream(
 
 
 @router.post("/valuation/dcf")
-async def recompute_dcf(inputs: DCFInputs) -> dict[str, Any]:
+async def recompute_dcf(inputs: DCFInputs) -> DCFResult:
     """Recalculate a sensitivity grid using the DCF inputs included with new reports."""
     try:
-        return compute_dcf_valuation(inputs).model_dump(mode="json")
+        return compute_dcf_valuation(inputs)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@router.post("/valuation/dcf/scenarios")
+async def dcf_scenarios(body: DCFScenarios) -> dict[str, DCFResult]:
+    """Compare three assumption sets with identical starting financials."""
+    try:
+        return compute_scenarios(body)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@router.post("/valuation/dcf/reverse")
+async def implied_growth(body: ReverseDCFInputs) -> ReverseDCFResult:
+    """Infer a constant FCF growth rate from spot with all other inputs held fixed."""
+    try:
+        return reverse_dcf(body)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
 

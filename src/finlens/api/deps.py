@@ -28,6 +28,7 @@ from finlens.domain.history import (
 )
 from finlens.providers.fred import FredMacroProvider
 from finlens.providers.market_data import YFinanceMarketProvider
+from finlens.providers.protocols import ResearchMarketProvider
 from finlens.providers.sec_edgar import SecEdgarProvider
 from finlens.providers.sec_filings import SecFilingTextProvider
 from finlens.rag.embeddings import create_embedding_provider
@@ -62,6 +63,8 @@ class AppRuntime:
     llmops_repo: LLMOpsRepository | None = None
     run_repo: AnalysisRunRepository | None = None
     company_repo: CompanyRepository | None = None
+    filing_repo: FilingRepository | None = None
+    market: ResearchMarketProvider | None = None
     catalog: CatalogUpdater | None = None
     prepare_refresh: Callable[[list[str]], Awaitable[None]] | None = None
     sec: SecEdgarProvider | None = None  # shared, so that imports and analyses keep one rate limit
@@ -253,6 +256,7 @@ def build_runtime(
     run_repo = AnalysisRunRepository(db)
 
     client = llm_client or OpenAICompatLLMClient(settings=cfg, llmops_repo=llmops_repo)
+    market = YFinanceMarketProvider()
     if orchestrator is not None:
         return AppRuntime(
             settings=cfg,
@@ -261,6 +265,8 @@ def build_runtime(
             llmops_repo=llmops_repo,
             run_repo=run_repo,
             company_repo=CompanyRepository(db),
+            filing_repo=filing_repo,
+            market=market,
         )
 
     sec = _sec_provider(cfg)
@@ -269,7 +275,6 @@ def build_runtime(
         rate_limit_rps=cfg.sec_rate_limit_rps,
         sec_provider=sec,
     )
-    market = YFinanceMarketProvider()
     macro = FredMacroProvider(api_key=cfg.fred_api_key)
     embedder = create_embedding_provider(cfg)
     retriever = HybridFilingRetriever(embedder=embedder, filing_repo=filing_repo)
@@ -290,6 +295,8 @@ def build_runtime(
         orchestrator=orch,
         prepare_refresh=prepare_refresh,
         sec=sec,
+        filing_repo=filing_repo,
+        market=market,
         llm_client=client,
         llmops_repo=llmops_repo,
         run_repo=run_repo,
@@ -319,6 +326,7 @@ def serialize_run_state(state: FinLensState) -> dict[str, Any]:
         "report": final_report.model_dump(mode="json") if final_report is not None else None,
         "dcf_results": {k: v.model_dump(mode="json") for k, v in dcf_map.items()},
         "annual_history": dict(state.get("annual_history") or {}),
+        "quarterly_history": dict(state.get("quarterly_history") or {}),
         "price_series": dict(state.get("price_series") or {}),
         "ground_truth_metrics": {k: v.model_dump(mode="json") for k, v in metrics.items()},
         "retrieved_chunks": [c.model_dump(mode="json") for c in chunks],

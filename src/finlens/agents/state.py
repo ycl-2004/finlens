@@ -61,6 +61,7 @@ class FinLensState(TypedDict, total=False):
     ground_truth_metrics: Annotated[dict[str, MetricValue], _merge_metric_dicts]
     dcf_results: Annotated[dict[str, DCFResult], _merge_dcf_dicts]
     annual_history: Annotated[dict[str, list[dict[str, object]]], _merge_list_dicts]
+    quarterly_history: Annotated[dict[str, list[dict[str, object]]], _merge_list_dicts]
     price_series: Annotated[dict[str, list[dict[str, object]]], _merge_list_dicts]
     retrieved_chunks: Annotated[list[RetrievedChunk], operator.add]
     worker_notes: Annotated[list[str], operator.add]

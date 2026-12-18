@@ -294,8 +294,10 @@ def _total_debt(filed: dict[str, float]) -> tuple[float, str] | None:
     return (filed[combined_tag], combined_tag) if combined_tag else None
 
 
-def _filed_debt_tags(us_gaap: dict[str, Any]) -> dict[date, list[dict[str, float]]]:
-    """Debt tags per fiscal year end, one dict per annual filing, newest filing first."""
+def _filed_debt_tags(
+    us_gaap: dict[str, Any], forms: frozenset[str] = ANNUAL_FORMS
+) -> dict[date, list[dict[str, float]]]:
+    """Debt tags per period end, one dict per filing, newest filing first."""
     filings: dict[date, dict[tuple[date, str], dict[str, float]]] = {}
     for tag in _DEBT_TAGS:
         for item in us_gaap.get(tag, {}).get("units", {}).get("USD", []):
@@ -304,7 +306,7 @@ def _filed_debt_tags(us_gaap: dict[str, Any]) -> dict[date, list[dict[str, float
                 _parse_iso_date(item.get("filed")),
                 item.get("val"),
             )
-            if item.get("form") not in ANNUAL_FORMS or end is None or filed_on is None:
+            if item.get("form") not in forms or end is None or filed_on is None:
                 continue
             if isinstance(val, int | float):
                 filing = filings.setdefault(end, {}).setdefault(
@@ -317,11 +319,13 @@ def _filed_debt_tags(us_gaap: dict[str, Any]) -> dict[date, list[dict[str, float
     }
 
 
-def _total_debt_by_date(us_gaap: dict[str, Any]) -> dict[date, tuple[float, str]]:
+def _total_debt_by_date(
+    us_gaap: dict[str, Any], forms: frozenset[str] = ANNUAL_FORMS
+) -> dict[date, tuple[float, str]]:
     """Total debt per balance sheet date, every part of it from the newest filing that has one."""
     totals = {
         end: next(filter(None, map(_total_debt, filings)), None)
-        for end, filings in _filed_debt_tags(us_gaap).items()
+        for end, filings in _filed_debt_tags(us_gaap, forms).items()
     }
     return {end: total for end, total in totals.items() if total is not None}
 
@@ -558,6 +562,25 @@ def _gross_profit(values: dict[str, float | None], source_tags: dict[str, str]) 
     return revenue - abs(cost)
 
 
+def _cash_with_investments(
+    values: dict[str, float | None], source_tags: dict[str, str]
+) -> float | None:
+    # Combine cash + short-term investments when only carrying cash was found
+    cash = values.get("cash_and_equivalents")
+    sti = values.get("short_term_investments")
+    if (
+        cash is not None
+        and sti is not None
+        and source_tags.get("cash_and_equivalents") != "CashCashEquivalentsAndShortTermInvestments"
+    ):
+        cash = cash + sti
+        source_tags["cash_and_equivalents"] = (
+            f"{source_tags.get('cash_and_equivalents', 'Cash')}+{source_tags.get('short_term_investments', 'STI')}"
+        )
+
+    return cash
+
+
 def parse_companyfacts_to_annual_statements(
     *,
     ticker: str,
@@ -639,20 +662,7 @@ def parse_companyfacts_to_annual_statements(
 
         gross_profit = _gross_profit(values, source_tags)
 
-        # Combine cash + short-term investments when only carrying cash was found
-        cash = values.get("cash_and_equivalents")
-        sti = values.get("short_term_investments")
-        if (
-            cash is not None
-            and sti is not None
-            and source_tags.get("cash_and_equivalents")
-            != "CashCashEquivalentsAndShortTermInvestments"
-        ):
-            cash = cash + sti
-            source_tags["cash_and_equivalents"] = (
-                f"{source_tags.get('cash_and_equivalents', 'Cash')}+{source_tags.get('short_term_investments', 'STI')}"
-            )
-
+        cash = _cash_with_investments(values, source_tags)
         debt, debt_source = debt_by_date.get(period_end, (None, ""))
         if debt is not None:
             source_tags["total_debt"] = debt_source
@@ -747,18 +757,14 @@ def parse_companyfacts_to_quarterly_statements(
     annual_by_fy = {s.fiscal_year: s for s in annuals}
     fy_end_month = _fiscal_period_anchor(annuals[-1].period_end)[1] if annuals else 12
 
-    quarterly_fields = {
-        "revenue",
-        "cost_of_revenue",
-        "gross_profit",
-        "operating_income",
-        "net_income",
-        "operating_cash_flow",
-        "capex",
-        "cash_and_equivalents",
-        "shareholders_equity",
-        "eps_diluted",
-    }
+    flow_fields = tuple(name for name, unit, flow, _ in _GAAP_TAG_SPECS if flow and unit == "USD")
+    balances = [
+        name
+        for name, _, flow, _ in _GAAP_TAG_SPECS
+        if not flow and name != "short_term_investments"
+    ]
+    balances.append("total_debt")
+    debt_by_date = _total_debt_by_date(us_gaap, _PERIODIC_FORMS)
 
     # Standalone single-quarter buckets keyed by exact period_end date:
     # period_end -> field -> (filed_date, value, tag)
@@ -768,8 +774,6 @@ def parse_companyfacts_to_quarterly_statements(
     ytd_buckets: dict[tuple[date, int], dict[str, tuple[date, float, str]]] = {}
 
     for field_name, expected_unit, is_flow, tag_chain in _GAAP_TAG_SPECS:
-        if field_name not in quarterly_fields:
-            continue
         for tag in _tags_by_priority(us_gaap, field_name, tag_chain):
             tag_obj = us_gaap.get(tag)
             if not isinstance(tag_obj, dict):
@@ -810,7 +814,7 @@ def parse_companyfacts_to_quarterly_statements(
                     existing = bucket.get(field_name)
                     if existing is None or (existing[2] == tag and filed_dt > existing[0]):
                         bucket[field_name] = (filed_dt, float(val), tag)
-                elif field_name in {"operating_cash_flow", "capex"}:
+                elif field_name in flow_fields:
                     ytd_months: int | None = None
                     if 160 <= days <= 200:
                         ytd_months = 6
@@ -834,33 +838,27 @@ def parse_companyfacts_to_quarterly_statements(
             end_dt, fy_end_month=fy_end_month, annual_by_end=annual_by_end
         )
         latest_filed = max(entry[0] for entry in bucket.values())
-        vals = {f: bucket[f][1] if f in bucket else None for f in quarterly_fields}
-        tags = {f: bucket[f][2] for f in quarterly_fields if f in bucket}
-        gross_profit = _gross_profit(vals, tags)
-
-        ocf = vals["operating_cash_flow"]
-        capex = vals["capex"]
-        fcf = ocf - abs(capex) if ocf is not None and capex is not None else None
-
-        built_by_fy_q[(fy, q_label)] = QuarterlyFinancialStatement(
-            ticker=ticker.upper(),
-            cik=cik,
-            fiscal_year=fy,
-            fiscal_quarter=q_label,
-            period_end=end_dt,
-            filed_date=latest_filed,
-            is_derived_q4=False,
-            revenue=vals["revenue"],
-            gross_profit=gross_profit,
-            operating_income=vals["operating_income"],
-            net_income=vals["net_income"],
-            operating_cash_flow=ocf,
-            capex=capex,
-            free_cash_flow=fcf,
-            cash_and_equivalents=vals["cash_and_equivalents"],
-            shareholders_equity=vals["shareholders_equity"],
-            eps_diluted=vals["eps_diluted"],
-            source_tags=tags,
+        tags = {name: entry[2] for name, entry in bucket.items()}
+        values: dict[str, float | None] = {name: entry[1] for name, entry in bucket.items()}
+        values["gross_profit"] = _gross_profit(values, tags)
+        values["cash_and_equivalents"] = _cash_with_investments(values, tags)
+        values.pop("short_term_investments", None)
+        if end_dt in debt_by_date:
+            values["total_debt"], tags["total_debt"] = debt_by_date[end_dt]
+        ocf, capex = values.get("operating_cash_flow"), values.get("capex")
+        if ocf is not None and capex is not None:
+            values["free_cash_flow"] = ocf - abs(capex)
+        built_by_fy_q[(fy, q_label)] = QuarterlyFinancialStatement.model_validate(
+            {
+                "ticker": ticker.upper(),
+                "cik": cik,
+                "fiscal_year": fy,
+                "fiscal_quarter": q_label,
+                "period_end": end_dt,
+                "filed_date": latest_filed,
+                "source_tags": tags,
+                **values,
+            }
         )
 
     # De-accumulate Q2 (6M YTD - Q1) and Q3 (9M YTD - 6M YTD) cash flows when 3M standalone omitted
@@ -870,14 +868,19 @@ def parse_companyfacts_to_quarterly_statements(
         updated_fields: dict[str, Any] = {}
         updated_tags = dict(stmt.source_tags)
 
-        for cf_field in ("operating_cash_flow", "capex"):
+        for cf_field in flow_fields:
             if getattr(stmt, cf_field) is not None:
                 continue
             if q_label == "Q2":
                 ytd6 = ytd_buckets.get((stmt.period_end, 6), {}).get(cf_field)
                 q1_stmt = built_by_fy_q.get((fy, "Q1"))
                 q1_val = getattr(q1_stmt, cf_field) if q1_stmt is not None else None
-                if ytd6 is not None and q1_val is not None:
+                if (
+                    ytd6 is not None
+                    and q1_val is not None
+                    and q1_stmt is not None
+                    and q1_stmt.source_tags.get(cf_field) == ytd6[2]
+                ):
                     updated_fields[cf_field] = ytd6[1] - q1_val
                     updated_tags[cf_field] = f"{ytd6[2]}(6M-Q1)"
             elif q_label == "Q3":
@@ -888,7 +891,7 @@ def parse_companyfacts_to_quarterly_statements(
                     if q2_stmt is not None
                     else None
                 )
-                if ytd9 is not None and ytd6 is not None:
+                if ytd9 is not None and ytd6 is not None and ytd9[2] == ytd6[2]:
                     updated_fields[cf_field] = ytd9[1] - ytd6[1]
                     updated_tags[cf_field] = f"{ytd9[2]}(9M-6M)"
 
@@ -900,63 +903,47 @@ def parse_companyfacts_to_quarterly_statements(
             updated_fields["source_tags"] = updated_tags
             built_by_fy_q[(fy, q_label)] = stmt.model_copy(update=updated_fields)
 
-    # Derive Q4 = FY - (Q1 + Q2 + Q3) when standalone Q4 was not reported directly
-    flow_fields = (
-        "revenue",
-        "gross_profit",
-        "operating_income",
-        "net_income",
-        "operating_cash_flow",
-        "capex",
-    )
+    # Never subtract balances, EPS or weighted average shares. A directly filed Q4
+    # can still lack standalone cash flows, so fill only its missing additive fields.
     for fy, ann in annual_by_fy.items():
-        if (fy, "Q4") in built_by_fy_q:
+        q4 = built_by_fy_q.get((fy, "Q4"))
+        first_three = [built_by_fy_q.get((fy, label)) for label in ("Q1", "Q2", "Q3")]
+        components = [q for q in first_three if q is not None]
+        if not q4 and len(components) != 3:
             continue
-        q1 = built_by_fy_q.get((fy, "Q1"))
-        q2 = built_by_fy_q.get((fy, "Q2"))
-        q3 = built_by_fy_q.get((fy, "Q3"))
-        if q1 is None or q2 is None or q3 is None:
-            continue
-
-        derived_vals: dict[str, float | None] = {}
-        derived_tags: dict[str, str] = {}
-        for f in flow_fields:
-            ann_v = getattr(ann, f)
-            q_vs = [getattr(q1, f), getattr(q2, f), getattr(q3, f)]
-            if ann_v is not None and all(v is not None for v in q_vs):
-                derived_vals[f] = ann_v - sum(v for v in q_vs if v is not None)
-                if f in ann.source_tags:
-                    derived_tags[f] = f"{ann.source_tags[f]}(derived_Q4)"
-            else:
-                derived_vals[f] = None
-
-        if derived_vals.get("revenue") is None:
-            continue
-
-        d_ocf = derived_vals.get("operating_cash_flow")
-        d_capex = derived_vals.get("capex")
-        d_fcf = d_ocf - abs(d_capex) if d_ocf is not None and d_capex is not None else None
-
-        built_by_fy_q[(fy, "Q4")] = QuarterlyFinancialStatement(
-            ticker=ticker.upper(),
-            cik=cik,
-            fiscal_year=fy,
-            fiscal_quarter="Q4",
-            period_end=ann.period_end,
-            filed_date=ann.filed_date,
-            is_derived_q4=True,
-            revenue=derived_vals["revenue"],
-            gross_profit=derived_vals["gross_profit"],
-            operating_income=derived_vals["operating_income"],
-            net_income=derived_vals["net_income"],
-            operating_cash_flow=d_ocf,
-            capex=d_capex,
-            free_cash_flow=d_fcf,
-            cash_and_equivalents=ann.cash_and_equivalents,
-            shareholders_equity=ann.shareholders_equity,
-            eps_diluted=None,
-            source_tags=derived_tags,
+        row: dict[str, Any] = (
+            q4.model_dump()
+            if q4
+            else {
+                "ticker": ticker.upper(),
+                "cik": cik,
+                "fiscal_year": fy,
+                "fiscal_quarter": "Q4",
+                "period_end": ann.period_end,
+                "filed_date": ann.filed_date,
+                "is_derived_q4": True,
+                "source_tags": {},
+            }
         )
+        for field in balances:
+            if getattr(ann, field) is not None:
+                row[field] = getattr(ann, field)
+                if field in ann.source_tags:
+                    row["source_tags"][field] = ann.source_tags[field]
+        for field in flow_fields:
+            if row.get(field) is not None or len(components) != 3:
+                continue
+            total = getattr(ann, field)
+            parts = [getattr(q, field) for q in components]
+            if total is not None and all(v is not None for v in parts):
+                row[field] = total - sum(parts)
+                if field in ann.source_tags:
+                    row["source_tags"][field] = f"{ann.source_tags[field]}(derived_Q4)"
+        if row.get("revenue") is None:
+            continue
+        if row.get("operating_cash_flow") is not None and row.get("capex") is not None:
+            row["free_cash_flow"] = row["operating_cash_flow"] - abs(row["capex"])
+        built_by_fy_q[(fy, "Q4")] = QuarterlyFinancialStatement.model_validate(row)
 
     ordered = sorted(built_by_fy_q.values(), key=lambda q: q.period_end)
     return ordered[-quarters:] if quarters > 0 else ordered

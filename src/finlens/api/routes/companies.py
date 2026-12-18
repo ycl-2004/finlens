@@ -7,12 +7,22 @@ from datetime import UTC, datetime
 from typing import Annotated
 
 import httpx
+import psycopg
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict
 
 from finlens.agents.catalog import CatalogUpdater, RefreshStatus, daily_window, due_for_refresh
+from finlens.agents.market import fetch_price_history
 from finlens.api.deps import AppRuntime, Catalog
-from finlens.domain.schemas import DCFResult, MetricValue
+from finlens.domain.charts import (
+    AnalystConsensus,
+    AnnualPoint,
+    PriceHistory,
+    PricePeriod,
+    PricePoint,
+    QuarterlyPoint,
+)
+from finlens.domain.schemas import DCFResult, FilingPage, FilingSearch, MetricValue
 from finlens.domain.screener import (
     CatalogState,
     CompanyCategories,
@@ -22,6 +32,7 @@ from finlens.domain.screener import (
     CompanyQuery,
 )
 from finlens.domain.tickers import Ticker
+from finlens.providers.protocols import ResearchMarketProvider
 
 router = APIRouter(prefix="/api/companies", tags=["companies"])
 
@@ -94,8 +105,9 @@ class LiveSnapshot(BaseModel):
     model_config = ConfigDict(extra="forbid")
     ticker: str
     fetched_at: datetime
-    annual_history: dict[str, list[dict[str, object]]]
-    price_series: dict[str, list[dict[str, object]]]
+    annual_history: dict[str, list[AnnualPoint]]
+    quarterly_history: dict[str, list[QuarterlyPoint]]
+    price_series: dict[str, list[PricePoint]]
     ground_truth_metrics: dict[str, MetricValue]
     dcf_results: dict[str, DCFResult]
     worker_notes: list[str]
@@ -112,15 +124,45 @@ async def live_snapshot(ticker: Ticker, request: Request) -> LiveSnapshot:
         raise HTTPException(404, "Unknown SEC ticker.") from exc
     except (httpx.HTTPError, TimeoutError) as exc:
         raise HTTPException(503, "Cannot resolve the ticker with SEC.") from exc
-    if not state["annual_history"] and not state["price_series"]:
+    if not state["annual_history"] and not state["quarterly_history"] and not state["price_series"]:
         raise HTTPException(503, "No usable company financials or prices returned.")
-    return LiveSnapshot(
-        ticker=ticker,
-        fetched_at=datetime.now(UTC),
-        annual_history=state["annual_history"],
-        price_series=state["price_series"],
-        ground_truth_metrics=state["ground_truth_metrics"],
-        dcf_results=state["dcf_results"],
-        worker_notes=state["worker_notes"],
-        errors=state["errors"],
-    )
+    return LiveSnapshot.model_validate({"ticker": ticker, "fetched_at": datetime.now(UTC), **state})
+
+
+@router.get("/{ticker}/filings")
+def browse_filings(
+    ticker: Ticker, query: Annotated[FilingSearch, Query()], request: Request
+) -> FilingPage:
+    """Browse indexed sections or search their text. Never ingest, embed or call a model."""
+    runtime: AppRuntime = request.app.state.runtime
+    if runtime.filing_repo is None:
+        raise HTTPException(503, "Filing index is not configured.")
+    try:
+        return runtime.filing_repo.browse(ticker, query)
+    except psycopg.Error as exc:
+        raise HTTPException(503, "Filing index unavailable.") from exc
+
+
+def _market(request: Request) -> ResearchMarketProvider:
+    runtime: AppRuntime = request.app.state.runtime
+    if runtime.market is None:
+        raise HTTPException(503, "Market provider is not configured.")
+    return runtime.market
+
+
+@router.get("/{ticker}/prices")
+async def prices(ticker: Ticker, request: Request, period: PricePeriod = "1y") -> PriceHistory:
+    """Adjusted daily closes and returns relative to SPY for a selectable chart window."""
+    try:
+        return await fetch_price_history(_market(request), ticker, period)
+    except (ConnectionError, TimeoutError) as exc:
+        raise HTTPException(503, "Price history unavailable.") from exc
+
+
+@router.get("/{ticker}/consensus")
+async def consensus(ticker: Ticker, request: Request) -> AnalystConsensus:
+    """Current analyst target prices and EPS estimates, independent of report generation."""
+    try:
+        return await _market(request).fetch_consensus(ticker)
+    except (ConnectionError, TimeoutError) as exc:
+        raise HTTPException(503, "Analyst estimates unavailable.") from exc

@@ -803,3 +803,38 @@ def test_a_year_split_by_a_merger_is_no_single_kind_of_capital_expenditure() -> 
         ticker="TEST", cik="0000000001", payload={"facts": {"us-gaap": gaap}}
     )
     assert statements[-1].capex is None
+
+
+@pytest.mark.unit
+def test_quarterly_extended_flows_and_instant_balances() -> None:
+    import copy
+
+    payload = json.loads((FIXTURES_DIR / "nvda_companyfacts_sample.json").read_text())
+    tags = payload["facts"]["us-gaap"]
+    for name in (
+        "ResearchAndDevelopmentExpense",
+        "ShareBasedCompensation",
+        "DepreciationAndAmortization",
+    ):
+        tags[name] = copy.deepcopy(tags["NetCashProvidedByUsedInOperatingActivities"])
+    for name, value in (
+        ("LongTermDebtNoncurrent", 80),
+        ("LongTermDebtCurrent", 7),
+        ("Liabilities", 201),
+        ("CashAndCashEquivalentsAtCarryingValue", 60),
+        ("ShortTermInvestments", 35),
+    ):
+        tags.setdefault(name, {"units": {"USD": []}})["units"]["USD"].append(
+            {"end": "2024-07-28", "val": value, "form": "10-Q", "filed": "2024-08-28"}
+        )
+    rows = parse_companyfacts_to_quarterly_statements(
+        ticker="NVDA", cik="0001045810", payload=payload
+    )
+    assert rows[1].share_based_compensation == 14_489_000_000
+    assert rows[2].rd_expense == 17_627_000_000
+    assert rows[1].total_debt == 87 and rows[1].total_liabilities == 201
+    assert rows[1].cash_and_equivalents == 95
+    assert rows[0].total_debt is None
+    assert rows[-1].total_debt == 8_463_000_000
+    assert rows[-1].depreciation_and_amortization == 64_089_000_000 - 47_461_000_000
+    assert "derived_Q4" in rows[-1].source_tags["share_based_compensation"]

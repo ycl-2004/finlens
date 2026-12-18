@@ -7,7 +7,7 @@ from collections.abc import Sequence
 from datetime import date
 from typing import Literal, cast
 
-from finlens.domain.schemas import FilingChunk
+from finlens.domain.schemas import FilingChunk, FilingPage, FilingSearch
 from finlens.storage.db import DatabaseManager
 
 _FTS_TERM_RE = re.compile(r"[a-zA-Z0-9]+")
@@ -114,6 +114,44 @@ class FilingRepository:
             chunk_index=int(str(row["chunk_index"])),
             content=str(row["content"]),
             token_count=int(str(row["token_count"])),
+        )
+
+    def browse(self, ticker: str, query: FilingSearch) -> FilingPage:
+        """Read only stored text. Keep page and count on one SQL snapshot, even past the last row."""
+        clauses = ["ticker = %s"]
+        params: list[object] = [ticker.upper()]
+        for column in ("filing_type", "section", "chunk_id"):
+            value = getattr(query, column)
+            if value is not None:
+                clauses.append(f"{column} = %s")
+                params.append(value)
+        if query.q:
+            clauses.append("content_tsv @@ websearch_to_tsquery('english', %s)")
+            params.append(query.q)
+        sql = f"""
+            WITH matches AS (
+                SELECT ticker, cik, filing_type, filing_date, section, chunk_index, chunk_id,
+                       content, token_count
+                FROM filing_chunks WHERE {" AND ".join(clauses)}
+            )
+            SELECT totals.n, page.*
+            FROM (SELECT count(*) AS n FROM matches) totals
+            LEFT JOIN (
+                SELECT * FROM matches
+                ORDER BY filing_date DESC, filing_type, section, chunk_index, chunk_id
+                LIMIT %s OFFSET %s
+            ) page ON TRUE
+            ORDER BY filing_date DESC, filing_type, section, chunk_index, chunk_id
+        """
+        with self._db.connection() as conn, conn.cursor() as cur:
+            cur.execute(sql, (*params, query.limit, query.offset))
+            rows = cur.fetchall()
+        return FilingPage(
+            ticker=ticker.upper(),
+            items=[self._row_to_chunk(row) for row in rows if row["chunk_id"]],
+            total=int(str(rows[0]["n"])),
+            limit=query.limit,
+            offset=query.offset,
         )
 
     def search_vector(

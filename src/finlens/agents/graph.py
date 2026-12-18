@@ -147,6 +147,7 @@ class FinLensOrchestrator:
             "ground_truth_metrics": {},
             "dcf_results": {},
             "annual_history": {},
+            "quarterly_history": {},
             "price_series": {},
             "retrieved_chunks": [],
             "worker_notes": [],
@@ -202,6 +203,7 @@ class FinLensOrchestrator:
                         "ground_truth_metrics",
                         "dcf_results",
                         "annual_history",
+                        "quarterly_history",
                         "price_series",
                     }:
                         existing = dict(state.get(k, {}))  # type: ignore[call-overload]
@@ -225,6 +227,7 @@ def _snapshot_state(fundamentals: dict[str, object], risk: dict[str, object]) ->
         },
         "dcf_results": f.get("dcf_results", {}),
         "annual_history": f.get("annual_history", {}),
+        "quarterly_history": f.get("quarterly_history", {}),
         "price_series": r.get("price_series", {}),
         "worker_notes": f.get("worker_notes", []) + r.get("worker_notes", []),
         "errors": f.get("errors", []) + r.get("errors", []),
