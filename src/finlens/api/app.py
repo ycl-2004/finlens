@@ -1,14 +1,18 @@
-"""FastAPI application factory with CORS, healthcheck, and modular route mounting."""
+"""FastAPI application factory: CORS, healthcheck, the API routes and the built web client."""
 
 from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 
 from finlens import __version__
 from finlens.api.deps import AppRuntime, build_runtime
@@ -41,16 +45,35 @@ def _check_origin(request: Request) -> None:
         raise HTTPException(403, "Unrecognized browser origin.")
 
 
+def _serve_web(app: FastAPI, dist: Path) -> None:
+    """Serve the built web client beside the API.
+
+    Its files are sent as built. Any other address outside `/api` gets `index.html`, and the
+    client's own router shows the page, so a reload or a pasted link opens where it points.
+    """
+    if (dist / "assets").is_dir():
+        app.mount("/assets", StaticFiles(directory=dist / "assets"), name="web-assets")
+
+    @app.get("/{page:path}", include_in_schema=False)
+    async def web_page(page: str) -> FileResponse:
+        if page == "api" or page.startswith("api/"):
+            raise HTTPException(404, "Not Found")
+        # Asset names carry a content hash; the page that names them must not be cached
+        return FileResponse(dist / "index.html", headers={"Cache-Control": "no-cache"})
+
+
 def create_app(
     *,
     runtime: AppRuntime | None = None,
     schedule_market: bool = False,
     extra_hosts: Sequence[str] = (),
+    web_dist: Path | None = None,
 ) -> FastAPI:
     """Create and configure the FinLens FastAPI application.
 
     `extra_hosts` adds Host names to accept besides `LOCAL_HOSTS`, for a server bound to
-    another address.
+    another address. `web_dist` is the built web client to serve; without a build in it the
+    application is the API alone.
     """
     services = runtime or build_runtime()
 
@@ -103,4 +126,11 @@ def create_app(
     async def health() -> dict[str, str]:
         return {"status": "ok", "version": __version__}
 
+    if web_dist is not None and (web_dist / "index.html").is_file():
+        _serve_web(app, web_dist)  # last: its catch-all route must not shadow the ones above
     return app
+
+
+def api_contract() -> dict[str, Any]:
+    """The OpenAPI document of the API. The web client's types are generated from it."""
+    return create_app().openapi()

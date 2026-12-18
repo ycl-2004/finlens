@@ -6,7 +6,8 @@
 2. **`providers/` (External Adapters)**: Async SEC EDGAR XBRL client (`sec_edgar.py`), statements as printed in a filing's pages or SEC's Financial Statement Data Sets (`sec_statements.py`), SEC 10-K/10-Q/8-K filing text client (`sec_filings.py`), `yfinance` market data adapter (`market_data.py`), and FRED 10Y Treasury adapter (`fred.py`) behind `Protocol` interfaces (`protocols.py`). The bulk adapter (`screening.py`) joins Nasdaq classifications and market caps to the SEC directory and reuses the SEC parsers for each CIK. `companyfacts` holds standard tags only, so the newest annual total debt is read from the printed balance sheet: from the filing's page for one company, and from the data sets for the bulk import, which turns to the filing's page for the companies the data sets cannot settle.
 3. **`storage/` (Persistence)**: PostgreSQL 16 + `pgvector` repositories for the atomically refreshed company snapshot (`company_repo.py`), filing chunks (`filing_repo.py`), LLM call logs (`llmops_repo.py`) and the analysis run archive (`run_repo.py`).
 4. **`rag/` & `agents/`**: Section-aware SEC filing chunking, hybrid `pgvector` + FTS/BM25 RRF retrieval, and the LangGraph planner → parallel workers → synthesizer → verifier loop.
-5. **`api/` & `cli/`**: Thin FastAPI REST/SSE and Typer CLI entrypoints.
+5. **`api/` & `cli/`**: Thin FastAPI REST/SSE and Typer CLI entrypoints. The API also serves the built web client: its files under `/assets`, and `index.html` for every other address outside `/api`.
+6. **`web/` (Browser client)**: Vite, React and TypeScript, outside the Python package. It reaches the system only through the API, with request and response types generated from the API's OpenAPI contract (`web/src/api/openapi.json`), and formats figures without computing any.
 
 ## Market updates
 

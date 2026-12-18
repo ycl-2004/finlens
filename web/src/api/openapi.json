@@ -1,0 +1,4630 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "FinLens API",
+    "description": "Verifiable US Equity Financial Analysis Multi-Agent API",
+    "version": "0.1.0"
+  },
+  "paths": {
+    "/api/analyze": {
+      "post": {
+        "tags": [
+          "analysis"
+        ],
+        "summary": "Analyze Stock",
+        "description": "Generate a report or request a background run with a pollable status.",
+        "operationId": "analyze_stock_api_analyze_post",
+        "parameters": [
+          {
+            "name": "background",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Background"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AnalyzeRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReportStatus"
+                }
+              }
+            },
+            "description": "Accepted"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/analyze/stream": {
+      "post": {
+        "tags": [
+          "analysis"
+        ],
+        "summary": "Analyze Stock Live Stream",
+        "description": "Stream the initial ID, agent traces and final single-company report.",
+        "operationId": "analyze_stock_live_stream_api_analyze_stream_post",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AnalyzeRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "text/event-stream": {}
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/compare": {
+      "post": {
+        "tags": [
+          "analysis"
+        ],
+        "summary": "Compare Stocks",
+        "description": "Compare two to four stocks in the supplied order.",
+        "operationId": "compare_stocks_api_compare_post",
+        "parameters": [
+          {
+            "name": "background",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Background"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CompareRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReportStatus"
+                }
+              }
+            },
+            "description": "Accepted"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/compare/stream": {
+      "post": {
+        "tags": [
+          "analysis"
+        ],
+        "summary": "Compare Stocks Live Stream",
+        "description": "Stream a peer comparison.",
+        "operationId": "compare_stocks_live_stream_api_compare_stream_post",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CompareRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "text/event-stream": {}
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/valuation/dcf": {
+      "post": {
+        "tags": [
+          "analysis"
+        ],
+        "summary": "Recompute Dcf",
+        "description": "Recalculate a sensitivity grid using the DCF inputs included with new reports.",
+        "operationId": "recompute_dcf_api_valuation_dcf_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DCFInputs"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DCFResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/valuation/dcf/scenarios": {
+      "post": {
+        "tags": [
+          "analysis"
+        ],
+        "summary": "Dcf Scenarios",
+        "description": "Compare three assumption sets with identical starting financials.",
+        "operationId": "dcf_scenarios_api_valuation_dcf_scenarios_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DCFScenarios"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "$ref": "#/components/schemas/DCFResult"
+                  },
+                  "type": "object",
+                  "title": "Response Dcf Scenarios Api Valuation Dcf Scenarios Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/valuation/dcf/reverse": {
+      "post": {
+        "tags": [
+          "analysis"
+        ],
+        "summary": "Implied Growth",
+        "description": "Infer a constant FCF growth rate from spot with all other inputs held fixed.",
+        "operationId": "implied_growth_api_valuation_dcf_reverse_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReverseDCFInputs"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReverseDCFResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/runs": {
+      "get": {
+        "tags": [
+          "analysis"
+        ],
+        "summary": "List Runs",
+        "description": "Newest first. X-Total-Count is the filtered count and X-Run-Source identifies the archive.",
+        "operationId": "list_runs_api_runs_get",
+        "parameters": [
+          {
+            "name": "ticker",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 12,
+                  "pattern": "^[A-Za-z0-9]+(?:[.-][A-Za-z0-9]+)*$"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Ticker"
+            }
+          },
+          {
+            "name": "mode",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "single_stock",
+                    "peer_compare",
+                    "filing_diff"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Mode"
+            }
+          },
+          {
+            "name": "verification_status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "verified",
+                    "needs_revision",
+                    "flagged",
+                    "skipped"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "const": "unknown",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Verification Status"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 500,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 2147483647,
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": true
+                  },
+                  "title": "Response List Runs Api Runs Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/runs/active": {
+      "get": {
+        "tags": [
+          "analysis"
+        ],
+        "summary": "Active Runs",
+        "description": "Recover active report IDs after a page reload.",
+        "operationId": "active_runs_api_runs_active_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ReportStatus"
+                  },
+                  "type": "array",
+                  "title": "Response Active Runs Api Runs Active Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/runs/{run_id}": {
+      "get": {
+        "tags": [
+          "analysis"
+        ],
+        "summary": "Get Run",
+        "description": "Read the latest successfully saved report. Never starts a model call.",
+        "operationId": "get_run_api_runs__run_id__get",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[A-Za-z0-9_.:-]+$",
+              "title": "Run Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Get Run Api Runs  Run Id  Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/runs/{run_id}/status": {
+      "get": {
+        "tags": [
+          "analysis"
+        ],
+        "summary": "Get Run Status",
+        "description": "Return the latest attempt, including failures that left an earlier report intact.",
+        "operationId": "get_run_status_api_runs__run_id__status_get",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[A-Za-z0-9_.:-]+$",
+              "title": "Run Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReportStatus"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/runs/{run_id}/freshness": {
+      "get": {
+        "tags": [
+          "analysis"
+        ],
+        "summary": "Report Freshness",
+        "description": "Compare annual periods using the local market index. No provider calls or analysis.",
+        "operationId": "report_freshness_api_runs__run_id__freshness_get",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[A-Za-z0-9_.:-]+$",
+              "title": "Run Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReportFreshness"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/runs/{run_id}/refresh": {
+      "post": {
+        "tags": [
+          "analysis"
+        ],
+        "summary": "Refresh Report",
+        "description": "Re-run this report on demand. Keep its URL and replace only after a successful refresh.",
+        "operationId": "refresh_report_api_runs__run_id__refresh_post",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[A-Za-z0-9_.:-]+$",
+              "title": "Run Id"
+            }
+          },
+          {
+            "name": "background",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": true,
+              "title": "Background"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReportStatus"
+                }
+              }
+            },
+            "description": "Accepted"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/runs/{run_id}/cancel": {
+      "post": {
+        "tags": [
+          "analysis"
+        ],
+        "summary": "Cancel Run",
+        "description": "Request cancellation before publication. Previously submitted provider calls may be billed.",
+        "operationId": "cancel_run_api_runs__run_id__cancel_post",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[A-Za-z0-9_.:-]+$",
+              "title": "Run Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReportStatus"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/runs/{run_id}/export": {
+      "get": {
+        "tags": [
+          "analysis"
+        ],
+        "summary": "Export Report",
+        "description": "Download the latest archived text with its verification status, dates and disclaimer.",
+        "operationId": "export_report_api_runs__run_id__export_get",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[A-Za-z0-9_.:-]+$",
+              "title": "Run Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "text/markdown": {}
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/runs/{run_id}/stream": {
+      "get": {
+        "tags": [
+          "analysis"
+        ],
+        "summary": "Stream Run Trace",
+        "description": "Reconnect to active work, or replay the most recent saved result without a new analysis.",
+        "operationId": "stream_run_trace_api_runs__run_id__stream_get",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[A-Za-z0-9_.:-]+$",
+              "title": "Run Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "text/event-stream": {}
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/companies": {
+      "get": {
+        "tags": [
+          "companies"
+        ],
+        "summary": "Search Companies",
+        "description": "Search tickers and issuer names, then filter and paginate one row per CIK.",
+        "operationId": "search_companies_api_companies_get",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 120,
+              "pattern": "^[^\\x00]*$",
+              "default": "",
+              "title": "Q"
+            }
+          },
+          {
+            "name": "coverage",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "enum": [
+                  "full",
+                  "partial",
+                  "stale",
+                  "none"
+                ],
+                "type": "string"
+              },
+              "maxItems": 4,
+              "title": "Coverage"
+            }
+          },
+          {
+            "name": "sector",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 160,
+                "pattern": "^[^\\x00]+$"
+              },
+              "maxItems": 50,
+              "title": "Sector"
+            }
+          },
+          {
+            "name": "industry",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 160,
+                "pattern": "^[^\\x00]+$"
+              },
+              "maxItems": 200,
+              "title": "Industry"
+            }
+          },
+          {
+            "name": "ttm_available",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Ttm Available"
+            }
+          },
+          {
+            "name": "filter",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 32,
+              "description": "Repeat metric:operator:number, e.g. pe_ratio:lt:20 or gross_margin_pct:gt:60. Operators: lt, lte, eq, gte, gt.",
+              "title": "Filter"
+            },
+            "description": "Repeat metric:operator:number, e.g. pe_ratio:lt:20 or gross_margin_pct:gt:60. Operators: lt, lte, eq, gte, gt."
+          },
+          {
+            "name": "sort_by",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "relevance, ticker, company_name, or a screening metric",
+              "default": "relevance",
+              "title": "Sort By"
+            },
+            "description": "relevance, ticker, company_name, or a screening metric"
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "asc",
+                "desc"
+              ],
+              "type": "string",
+              "default": "asc",
+              "title": "Order"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 25,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 2147483647,
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompanyPage"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/companies/categories": {
+      "get": {
+        "tags": [
+          "companies"
+        ],
+        "summary": "Company Categories",
+        "description": "Count issuers and available metrics across all matches before pagination.",
+        "operationId": "company_categories_api_companies_categories_get",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 120,
+              "pattern": "^[^\\x00]*$",
+              "default": "",
+              "title": "Q"
+            }
+          },
+          {
+            "name": "coverage",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "enum": [
+                  "full",
+                  "partial",
+                  "stale",
+                  "none"
+                ],
+                "type": "string"
+              },
+              "maxItems": 4,
+              "title": "Coverage"
+            }
+          },
+          {
+            "name": "sector",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 160,
+                "pattern": "^[^\\x00]+$"
+              },
+              "maxItems": 50,
+              "title": "Sector"
+            }
+          },
+          {
+            "name": "industry",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 160,
+                "pattern": "^[^\\x00]+$"
+              },
+              "maxItems": 200,
+              "title": "Industry"
+            }
+          },
+          {
+            "name": "ttm_available",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Ttm Available"
+            }
+          },
+          {
+            "name": "filter",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 32,
+              "description": "Repeat metric:operator:number, e.g. pe_ratio:lt:20 or gross_margin_pct:gt:60. Operators: lt, lte, eq, gte, gt.",
+              "title": "Filter"
+            },
+            "description": "Repeat metric:operator:number, e.g. pe_ratio:lt:20 or gross_margin_pct:gt:60. Operators: lt, lte, eq, gte, gt."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompanyCategories"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/companies/{ticker}": {
+      "get": {
+        "tags": [
+          "companies"
+        ],
+        "summary": "Get Company",
+        "description": "Look up one issuer by any share class, including the source and period of each metric.",
+        "operationId": "get_company_api_companies__ticker__get",
+        "parameters": [
+          {
+            "name": "ticker",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 12,
+              "pattern": "^[A-Za-z0-9]+(?:[.-][A-Za-z0-9]+)*$",
+              "title": "Ticker"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompanyDetail"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/companies/refresh/status": {
+      "get": {
+        "tags": [
+          "companies"
+        ],
+        "summary": "Market Status",
+        "description": "Snapshot availability, the UTC schedule and the most recent in-process attempt.",
+        "operationId": "market_status_api_companies_refresh_status_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MarketStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/companies/refresh": {
+      "post": {
+        "tags": [
+          "companies"
+        ],
+        "summary": "Refresh Market",
+        "description": "Start or join one market refresh. The current snapshot stays readable during the import.",
+        "operationId": "refresh_market_api_companies_refresh_post",
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RefreshStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/companies/{ticker}/snapshot": {
+      "post": {
+        "tags": [
+          "companies"
+        ],
+        "summary": "Live Snapshot",
+        "description": "Fetch one company's live metrics without updating a report, the screener or the LLM.",
+        "operationId": "live_snapshot_api_companies__ticker__snapshot_post",
+        "parameters": [
+          {
+            "name": "ticker",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 12,
+              "pattern": "^[A-Za-z0-9]+(?:[.-][A-Za-z0-9]+)*$",
+              "title": "Ticker"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LiveSnapshot"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/companies/{ticker}/filings": {
+      "get": {
+        "tags": [
+          "companies"
+        ],
+        "summary": "Browse Filings",
+        "description": "Browse indexed sections or search their text. Never ingest, embed or call a model.",
+        "operationId": "browse_filings_api_companies__ticker__filings_get",
+        "parameters": [
+          {
+            "name": "ticker",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 12,
+              "pattern": "^[A-Za-z0-9]+(?:[.-][A-Za-z0-9]+)*$",
+              "title": "Ticker"
+            }
+          },
+          {
+            "name": "filing_type",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "10-K",
+                    "10-Q",
+                    "8-K"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Filing Type"
+            }
+          },
+          {
+            "name": "section",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 80
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Section"
+            }
+          },
+          {
+            "name": "chunk_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Chunk Id"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Q"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 2147483647,
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 20,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FilingPage"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/companies/{ticker}/prices": {
+      "get": {
+        "tags": [
+          "companies"
+        ],
+        "summary": "Prices",
+        "description": "Adjusted daily closes and returns relative to SPY for a selectable chart window.",
+        "operationId": "prices_api_companies__ticker__prices_get",
+        "parameters": [
+          {
+            "name": "ticker",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 12,
+              "pattern": "^[A-Za-z0-9]+(?:[.-][A-Za-z0-9]+)*$",
+              "title": "Ticker"
+            }
+          },
+          {
+            "name": "period",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "1mo",
+                "3mo",
+                "6mo",
+                "ytd",
+                "1y",
+                "2y",
+                "5y",
+                "10y",
+                "max"
+              ],
+              "type": "string",
+              "default": "1y",
+              "title": "Period"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PriceHistory"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/companies/{ticker}/consensus": {
+      "get": {
+        "tags": [
+          "companies"
+        ],
+        "summary": "Consensus",
+        "description": "Current analyst target prices and EPS estimates, independent of report generation.",
+        "operationId": "consensus_api_companies__ticker__consensus_get",
+        "parameters": [
+          {
+            "name": "ticker",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 12,
+              "pattern": "^[A-Za-z0-9]+(?:[.-][A-Za-z0-9]+)*$",
+              "title": "Ticker"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnalystConsensus"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/llmops/metrics": {
+      "get": {
+        "tags": [
+          "llmops"
+        ],
+        "summary": "Get Llmops Metrics",
+        "description": "Return aggregate LLM call count, tokens, P95 latency, estimated cost, and recent calls.",
+        "operationId": "get_llmops_metrics_api_llmops_metrics_get",
+        "parameters": [
+          {
+            "name": "days",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 90,
+              "minimum": 1,
+              "default": 7,
+              "title": "Days"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Get Llmops Metrics Api Llmops Metrics Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/llmops/evals": {
+      "get": {
+        "tags": [
+          "llmops"
+        ],
+        "summary": "Get Latest Ablation Eval",
+        "description": "Return the latest 3-way ablation benchmark JSON summary.",
+        "operationId": "get_latest_ablation_eval_api_llmops_evals_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Get Latest Ablation Eval Api Llmops Evals Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/health": {
+      "get": {
+        "summary": "Health",
+        "operationId": "health_health_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "type": "object",
+                  "title": "Response Health Health Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "AnalystConsensus": {
+        "properties": {
+          "ticker": {
+            "type": "string",
+            "title": "Ticker"
+          },
+          "source": {
+            "type": "string",
+            "const": "yfinance",
+            "title": "Source",
+            "default": "yfinance"
+          },
+          "fetched_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Fetched At"
+          },
+          "price_targets": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PriceTargets"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "eps_estimates": {
+            "items": {
+              "$ref": "#/components/schemas/EarningsEstimate"
+            },
+            "type": "array",
+            "title": "Eps Estimates"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Warnings"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "ticker",
+          "fetched_at",
+          "price_targets",
+          "eps_estimates",
+          "warnings"
+        ],
+        "title": "AnalystConsensus"
+      },
+      "AnalyzeRequest": {
+        "properties": {
+          "ticker": {
+            "type": "string",
+            "maxLength": 12,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9]+(?:[.-][A-Za-z0-9]+)*$",
+            "title": "Ticker"
+          },
+          "query": {
+            "type": "string",
+            "maxLength": 2000,
+            "title": "Query",
+            "default": ""
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "single_stock",
+              "filing_diff"
+            ],
+            "title": "Mode",
+            "default": "single_stock"
+          },
+          "enable_verifier": {
+            "type": "boolean",
+            "title": "Enable Verifier",
+            "default": true
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "ticker"
+        ],
+        "title": "AnalyzeRequest"
+      },
+      "AnnualPoint": {
+        "properties": {
+          "revenue_b": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revenue B"
+          },
+          "net_income_b": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Net Income B"
+          },
+          "fcf_b": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fcf B"
+          },
+          "gross_margin_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gross Margin Pct"
+          },
+          "operating_margin_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Operating Margin Pct"
+          },
+          "net_margin_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Net Margin Pct"
+          },
+          "fcf_margin_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fcf Margin Pct"
+          },
+          "ticker": {
+            "type": "string",
+            "title": "Ticker"
+          },
+          "cik": {
+            "type": "string",
+            "pattern": "^\\d{10}$",
+            "title": "Cik"
+          },
+          "fiscal_year": {
+            "type": "integer",
+            "maximum": 2100.0,
+            "minimum": 1990.0,
+            "title": "Fiscal Year"
+          },
+          "period_end": {
+            "type": "string",
+            "format": "date",
+            "title": "Period End"
+          },
+          "filed_date": {
+            "type": "string",
+            "format": "date",
+            "title": "Filed Date"
+          },
+          "revenue": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revenue"
+          },
+          "gross_profit": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gross Profit"
+          },
+          "operating_income": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Operating Income"
+          },
+          "net_income": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Net Income"
+          },
+          "operating_cash_flow": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Operating Cash Flow"
+          },
+          "capex": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Capex"
+          },
+          "free_cash_flow": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Free Cash Flow"
+          },
+          "total_assets": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total Assets"
+          },
+          "total_liabilities": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total Liabilities"
+          },
+          "shareholders_equity": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Shareholders Equity"
+          },
+          "cash_and_equivalents": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cash And Equivalents"
+          },
+          "total_debt": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total Debt"
+          },
+          "diluted_shares": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Diluted Shares"
+          },
+          "eps_diluted": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Eps Diluted"
+          },
+          "depreciation_and_amortization": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Depreciation And Amortization"
+          },
+          "cost_of_revenue": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cost Of Revenue"
+          },
+          "interest_expense": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Interest Expense"
+          },
+          "current_assets": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Current Assets"
+          },
+          "current_liabilities": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Current Liabilities"
+          },
+          "share_based_compensation": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Share Based Compensation"
+          },
+          "rd_expense": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rd Expense"
+          },
+          "source_tags": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Source Tags"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "revenue_b",
+          "net_income_b",
+          "fcf_b",
+          "gross_margin_pct",
+          "operating_margin_pct",
+          "net_margin_pct",
+          "fcf_margin_pct",
+          "ticker",
+          "cik",
+          "fiscal_year",
+          "period_end",
+          "filed_date"
+        ],
+        "title": "AnnualPoint",
+        "description": "USD financials, rounded billions (_b) and margins in percentage points."
+      },
+      "CatalogState": {
+        "properties": {
+          "as_of_date": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "As Of Date"
+          },
+          "companies": {
+            "type": "integer",
+            "title": "Companies",
+            "default": 0
+          },
+          "checked_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checked At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "CatalogState"
+      },
+      "CompanyCategories": {
+        "properties": {
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "ticker_count": {
+            "type": "integer",
+            "title": "Ticker Count"
+          },
+          "as_of_date": {
+            "type": "string",
+            "format": "date",
+            "title": "As Of Date"
+          },
+          "coverage": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "propertyNames": {
+              "enum": [
+                "full",
+                "partial",
+                "stale",
+                "none"
+              ]
+            },
+            "type": "object",
+            "title": "Coverage"
+          },
+          "sectors": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Sectors"
+          },
+          "industries": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Industries"
+          },
+          "metric_units": {
+            "additionalProperties": {
+              "type": "string",
+              "enum": [
+                "USD",
+                "USD_M",
+                "USD_B",
+                "ratio",
+                "pct",
+                "shares",
+                "multiple",
+                "days"
+              ]
+            },
+            "type": "object",
+            "title": "Metric Units"
+          },
+          "metric_counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Metric Counts"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "total",
+          "ticker_count",
+          "as_of_date",
+          "coverage",
+          "sectors",
+          "industries",
+          "metric_units",
+          "metric_counts"
+        ],
+        "title": "CompanyCategories"
+      },
+      "CompanyDetail": {
+        "properties": {
+          "ticker": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Ticker"
+          },
+          "cik": {
+            "type": "string",
+            "pattern": "^\\d{10}$",
+            "title": "Cik"
+          },
+          "company_name": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Company Name"
+          },
+          "tickers": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Tickers"
+          },
+          "sector": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sector"
+          },
+          "industry": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Industry"
+          },
+          "coverage": {
+            "type": "string",
+            "enum": [
+              "full",
+              "partial",
+              "stale",
+              "none"
+            ],
+            "title": "Coverage"
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Reasons"
+          },
+          "latest_fy_end": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latest Fy End"
+          },
+          "ttm_available": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ttm Available"
+          },
+          "as_of_date": {
+            "type": "string",
+            "format": "date",
+            "title": "As Of Date"
+          },
+          "metrics": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": "object",
+            "title": "Metrics"
+          },
+          "matched_ticker": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Matched Ticker"
+          },
+          "metric_details": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/MetricValue"
+            },
+            "type": "object",
+            "title": "Metric Details"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Warnings",
+            "description": "Explain missing screening data separately from the SEC coverage tier.",
+            "readOnly": true
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "ticker",
+          "cik",
+          "company_name",
+          "tickers",
+          "sector",
+          "industry",
+          "coverage",
+          "reasons",
+          "latest_fy_end",
+          "ttm_available",
+          "as_of_date",
+          "metrics",
+          "metric_details",
+          "warnings"
+        ],
+        "title": "CompanyDetail"
+      },
+      "CompanyFreshness": {
+        "properties": {
+          "reported_fy_end": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reported Fy End"
+          },
+          "reported_quarter_end": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reported Quarter End"
+          },
+          "last_price_date": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Price Date"
+          },
+          "ticker": {
+            "type": "string",
+            "maxLength": 12,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9]+(?:[.-][A-Za-z0-9]+)*$",
+            "title": "Ticker"
+          },
+          "catalog_fy_end": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Catalog Fy End"
+          },
+          "newer_annual_available": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Newer Annual Available",
+            "readOnly": true
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "reported_fy_end",
+          "reported_quarter_end",
+          "last_price_date",
+          "ticker",
+          "catalog_fy_end",
+          "newer_annual_available"
+        ],
+        "title": "CompanyFreshness"
+      },
+      "CompanyMatch": {
+        "properties": {
+          "ticker": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Ticker"
+          },
+          "cik": {
+            "type": "string",
+            "pattern": "^\\d{10}$",
+            "title": "Cik"
+          },
+          "company_name": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Company Name"
+          },
+          "tickers": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Tickers"
+          },
+          "sector": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sector"
+          },
+          "industry": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Industry"
+          },
+          "coverage": {
+            "type": "string",
+            "enum": [
+              "full",
+              "partial",
+              "stale",
+              "none"
+            ],
+            "title": "Coverage"
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Reasons"
+          },
+          "latest_fy_end": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latest Fy End"
+          },
+          "ttm_available": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ttm Available"
+          },
+          "as_of_date": {
+            "type": "string",
+            "format": "date",
+            "title": "As Of Date"
+          },
+          "metrics": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": "object",
+            "title": "Metrics"
+          },
+          "matched_ticker": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Matched Ticker"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "ticker",
+          "cik",
+          "company_name",
+          "tickers",
+          "sector",
+          "industry",
+          "coverage",
+          "reasons",
+          "latest_fy_end",
+          "ttm_available",
+          "as_of_date",
+          "metrics"
+        ],
+        "title": "CompanyMatch"
+      },
+      "CompanyPage": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/CompanyMatch"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "offset": {
+            "type": "integer",
+            "title": "Offset"
+          },
+          "limit": {
+            "type": "integer",
+            "title": "Limit"
+          },
+          "as_of_date": {
+            "type": "string",
+            "format": "date",
+            "title": "As Of Date"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "items",
+          "total",
+          "offset",
+          "limit",
+          "as_of_date"
+        ],
+        "title": "CompanyPage"
+      },
+      "CompareRequest": {
+        "properties": {
+          "tickers": {
+            "items": {
+              "type": "string",
+              "maxLength": 12,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9]+(?:[.-][A-Za-z0-9]+)*$"
+            },
+            "type": "array",
+            "maxItems": 4,
+            "minItems": 2,
+            "title": "Tickers"
+          },
+          "query": {
+            "type": "string",
+            "maxLength": 2000,
+            "title": "Query",
+            "default": ""
+          },
+          "enable_verifier": {
+            "type": "boolean",
+            "title": "Enable Verifier",
+            "default": true
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "tickers"
+        ],
+        "title": "CompareRequest"
+      },
+      "DCFInputs": {
+        "properties": {
+          "ticker": {
+            "type": "string",
+            "maxLength": 12,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9]+(?:[.-][A-Za-z0-9]+)*$",
+            "title": "Ticker"
+          },
+          "as_of_date": {
+            "type": "string",
+            "format": "date",
+            "title": "As Of Date"
+          },
+          "base_fcf": {
+            "type": "number",
+            "exclusiveMinimum": 0.0,
+            "title": "Base Fcf"
+          },
+          "wacc": {
+            "type": "number",
+            "exclusiveMaximum": 0.35,
+            "exclusiveMinimum": 0.02,
+            "title": "Wacc"
+          },
+          "terminal_growth_rate": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMaximum": 0.06,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Terminal Growth Rate"
+          },
+          "exit_metric": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "ev_ebitda",
+                  "ev_fcf"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exit Metric"
+          },
+          "exit_multiple": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exit Multiple"
+          },
+          "terminal_ebitda": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Terminal Ebitda"
+          },
+          "projection_years": {
+            "type": "integer",
+            "maximum": 10.0,
+            "minimum": 3.0,
+            "title": "Projection Years",
+            "default": 5
+          },
+          "cash_and_equivalents": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Cash And Equivalents"
+          },
+          "total_debt": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Total Debt"
+          },
+          "diluted_shares": {
+            "type": "number",
+            "exclusiveMinimum": 0.0,
+            "title": "Diluted Shares"
+          },
+          "current_price": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Current Price"
+          },
+          "fcf_growth_rate": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMaximum": 1.0,
+                "exclusiveMinimum": -0.5
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fcf Growth Rate"
+          },
+          "growth_stages": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/GrowthStage"
+                },
+                "type": "array",
+                "maxItems": 10,
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Growth Stages"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "ticker",
+          "as_of_date",
+          "base_fcf",
+          "wacc",
+          "cash_and_equivalents",
+          "total_debt",
+          "diluted_shares"
+        ],
+        "title": "DCFInputs",
+        "description": "A single rate or chronological stages covering the entire horizon."
+      },
+      "DCFResult": {
+        "properties": {
+          "ticker": {
+            "type": "string",
+            "title": "Ticker"
+          },
+          "as_of_date": {
+            "type": "string",
+            "format": "date",
+            "title": "As Of Date"
+          },
+          "inputs": {
+            "$ref": "#/components/schemas/DCFInputs"
+          },
+          "projected_fcfs": {
+            "items": {
+              "type": "number"
+            },
+            "type": "array",
+            "title": "Projected Fcfs"
+          },
+          "pv_projected_fcfs": {
+            "type": "number",
+            "title": "Pv Projected Fcfs"
+          },
+          "terminal_value": {
+            "type": "number",
+            "title": "Terminal Value"
+          },
+          "pv_terminal_value": {
+            "type": "number",
+            "title": "Pv Terminal Value"
+          },
+          "enterprise_value": {
+            "type": "number",
+            "title": "Enterprise Value"
+          },
+          "equity_value": {
+            "type": "number",
+            "title": "Equity Value"
+          },
+          "implied_share_price": {
+            "type": "number",
+            "title": "Implied Share Price"
+          },
+          "upside_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Upside Pct"
+          },
+          "sensitivity_grid": {
+            "items": {
+              "$ref": "#/components/schemas/DCFSensitivityCell"
+            },
+            "type": "array",
+            "title": "Sensitivity Grid"
+          },
+          "exit_sensitivity_grid": {
+            "items": {
+              "$ref": "#/components/schemas/ExitSensitivityCell"
+            },
+            "type": "array",
+            "title": "Exit Sensitivity Grid"
+          },
+          "metrics": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/MetricValue"
+            },
+            "type": "object",
+            "title": "Metrics"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "ticker",
+          "as_of_date",
+          "inputs",
+          "projected_fcfs",
+          "pv_projected_fcfs",
+          "terminal_value",
+          "pv_terminal_value",
+          "enterprise_value",
+          "equity_value",
+          "implied_share_price"
+        ],
+        "title": "DCFResult",
+        "description": "Deterministic DCF valuation output with full sensitivity matrix."
+      },
+      "DCFScenarios": {
+        "properties": {
+          "base": {
+            "$ref": "#/components/schemas/DCFInputs"
+          },
+          "bear": {
+            "$ref": "#/components/schemas/ScenarioOverrides"
+          },
+          "bull": {
+            "$ref": "#/components/schemas/ScenarioOverrides"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "base",
+          "bear",
+          "bull"
+        ],
+        "title": "DCFScenarios"
+      },
+      "DCFSensitivityCell": {
+        "properties": {
+          "wacc": {
+            "type": "number",
+            "title": "Wacc"
+          },
+          "terminal_growth_rate": {
+            "type": "number",
+            "title": "Terminal Growth Rate"
+          },
+          "implied_share_price": {
+            "type": "number",
+            "title": "Implied Share Price"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "wacc",
+          "terminal_growth_rate",
+          "implied_share_price"
+        ],
+        "title": "DCFSensitivityCell",
+        "description": "Single cell in a WACC x Terminal Growth sensitivity grid."
+      },
+      "EarningsEstimate": {
+        "properties": {
+          "period": {
+            "type": "string",
+            "enum": [
+              "0q",
+              "+1q",
+              "0y",
+              "+1y"
+            ],
+            "title": "Period"
+          },
+          "mean": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mean"
+          },
+          "low": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Low"
+          },
+          "high": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "High"
+          },
+          "analysts": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Analysts"
+          },
+          "currency": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Currency"
+          },
+          "methodology": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Methodology"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "period",
+          "mean",
+          "low",
+          "high",
+          "analysts",
+          "currency",
+          "methodology"
+        ],
+        "title": "EarningsEstimate"
+      },
+      "ExitSensitivityCell": {
+        "properties": {
+          "wacc": {
+            "type": "number",
+            "title": "Wacc"
+          },
+          "exit_multiple": {
+            "type": "number",
+            "title": "Exit Multiple"
+          },
+          "implied_share_price": {
+            "type": "number",
+            "title": "Implied Share Price"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "wacc",
+          "exit_multiple",
+          "implied_share_price"
+        ],
+        "title": "ExitSensitivityCell"
+      },
+      "FilingChunk": {
+        "properties": {
+          "chunk_id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Chunk Id"
+          },
+          "ticker": {
+            "type": "string",
+            "title": "Ticker"
+          },
+          "cik": {
+            "type": "string",
+            "pattern": "^\\d{10}$",
+            "title": "Cik"
+          },
+          "filing_type": {
+            "type": "string",
+            "enum": [
+              "10-K",
+              "10-Q",
+              "8-K"
+            ],
+            "title": "Filing Type"
+          },
+          "filing_date": {
+            "type": "string",
+            "format": "date",
+            "title": "Filing Date"
+          },
+          "section": {
+            "type": "string",
+            "title": "Section"
+          },
+          "chunk_index": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Chunk Index"
+          },
+          "content": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Content"
+          },
+          "token_count": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Token Count"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "chunk_id",
+          "ticker",
+          "cik",
+          "filing_type",
+          "filing_date",
+          "section",
+          "chunk_index",
+          "content",
+          "token_count"
+        ],
+        "title": "FilingChunk",
+        "description": "Structured SEC filing text chunk with deterministic citation anchor."
+      },
+      "FilingPage": {
+        "properties": {
+          "ticker": {
+            "type": "string",
+            "title": "Ticker"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/FilingChunk"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "offset": {
+            "type": "integer",
+            "title": "Offset"
+          },
+          "limit": {
+            "type": "integer",
+            "title": "Limit"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "ticker",
+          "items",
+          "total",
+          "offset",
+          "limit"
+        ],
+        "title": "FilingPage"
+      },
+      "GrowthStage": {
+        "properties": {
+          "years": {
+            "type": "integer",
+            "maximum": 10.0,
+            "minimum": 1.0,
+            "title": "Years"
+          },
+          "growth_rate": {
+            "type": "number",
+            "exclusiveMaximum": 1.0,
+            "exclusiveMinimum": -0.5,
+            "title": "Growth Rate"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "years",
+          "growth_rate"
+        ],
+        "title": "GrowthStage"
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "type": "array",
+            "title": "Detail"
+          }
+        },
+        "type": "object",
+        "title": "HTTPValidationError"
+      },
+      "LiveSnapshot": {
+        "properties": {
+          "ticker": {
+            "type": "string",
+            "title": "Ticker"
+          },
+          "fetched_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Fetched At"
+          },
+          "annual_history": {
+            "additionalProperties": {
+              "items": {
+                "$ref": "#/components/schemas/AnnualPoint"
+              },
+              "type": "array"
+            },
+            "type": "object",
+            "title": "Annual History"
+          },
+          "quarterly_history": {
+            "additionalProperties": {
+              "items": {
+                "$ref": "#/components/schemas/QuarterlyPoint"
+              },
+              "type": "array"
+            },
+            "type": "object",
+            "title": "Quarterly History"
+          },
+          "price_series": {
+            "additionalProperties": {
+              "items": {
+                "$ref": "#/components/schemas/PricePoint"
+              },
+              "type": "array"
+            },
+            "type": "object",
+            "title": "Price Series"
+          },
+          "ground_truth_metrics": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/MetricValue"
+            },
+            "type": "object",
+            "title": "Ground Truth Metrics"
+          },
+          "dcf_results": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/DCFResult"
+            },
+            "type": "object",
+            "title": "Dcf Results"
+          },
+          "worker_notes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Worker Notes"
+          },
+          "errors": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Errors"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "ticker",
+          "fetched_at",
+          "annual_history",
+          "quarterly_history",
+          "price_series",
+          "ground_truth_metrics",
+          "dcf_results",
+          "worker_notes",
+          "errors"
+        ],
+        "title": "LiveSnapshot"
+      },
+      "MarketStatus": {
+        "properties": {
+          "snapshot": {
+            "$ref": "#/components/schemas/CatalogState"
+          },
+          "refresh": {
+            "$ref": "#/components/schemas/RefreshStatus"
+          },
+          "scheduled": {
+            "type": "boolean",
+            "title": "Scheduled"
+          },
+          "next_scheduled_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Scheduled At"
+          },
+          "due": {
+            "type": "boolean",
+            "title": "Due"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "snapshot",
+          "refresh",
+          "scheduled",
+          "next_scheduled_at",
+          "due"
+        ],
+        "title": "MarketStatus"
+      },
+      "MetricValue": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Name"
+          },
+          "value": {
+            "type": "number",
+            "title": "Value"
+          },
+          "unit": {
+            "type": "string",
+            "enum": [
+              "USD",
+              "USD_M",
+              "USD_B",
+              "ratio",
+              "pct",
+              "shares",
+              "multiple",
+              "days"
+            ],
+            "title": "Unit"
+          },
+          "period": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Period"
+          },
+          "provenance": {
+            "$ref": "#/components/schemas/Provenance"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "value",
+          "unit",
+          "period",
+          "provenance"
+        ],
+        "title": "MetricValue",
+        "description": "Single numeric metric with explicit unit, period, and provenance."
+      },
+      "PriceHistory": {
+        "properties": {
+          "ticker": {
+            "type": "string",
+            "title": "Ticker"
+          },
+          "period": {
+            "type": "string",
+            "enum": [
+              "1mo",
+              "3mo",
+              "6mo",
+              "ytd",
+              "1y",
+              "2y",
+              "5y",
+              "10y",
+              "max"
+            ],
+            "title": "Period"
+          },
+          "source": {
+            "type": "string",
+            "const": "yfinance",
+            "title": "Source",
+            "default": "yfinance"
+          },
+          "benchmark": {
+            "type": "string",
+            "const": "SPY",
+            "title": "Benchmark",
+            "default": "SPY"
+          },
+          "base_date": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Date"
+          },
+          "points": {
+            "items": {
+              "$ref": "#/components/schemas/PricePoint"
+            },
+            "type": "array",
+            "title": "Points"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Warnings"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "ticker",
+          "period",
+          "base_date",
+          "points",
+          "warnings"
+        ],
+        "title": "PriceHistory"
+      },
+      "PricePoint": {
+        "properties": {
+          "date": {
+            "type": "string",
+            "format": "date",
+            "title": "Date"
+          },
+          "close": {
+            "type": "number",
+            "title": "Close"
+          },
+          "sma50": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sma50"
+          },
+          "drawdown_pct": {
+            "type": "number",
+            "title": "Drawdown Pct"
+          },
+          "stock_index": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stock Index"
+          },
+          "spy_index": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Spy Index"
+          },
+          "excess_return_pp": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Excess Return Pp"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "date",
+          "close",
+          "sma50",
+          "drawdown_pct",
+          "stock_index",
+          "spy_index",
+          "excess_return_pp"
+        ],
+        "title": "PricePoint"
+      },
+      "PriceTargets": {
+        "properties": {
+          "current": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Current"
+          },
+          "low": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Low"
+          },
+          "mean": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mean"
+          },
+          "median": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Median"
+          },
+          "high": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "High"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "PriceTargets"
+      },
+      "Provenance": {
+        "properties": {
+          "source": {
+            "type": "string",
+            "enum": [
+              "sec_xbrl",
+              "sec_filing",
+              "yfinance",
+              "nasdaq",
+              "fred",
+              "computed"
+            ],
+            "title": "Source"
+          },
+          "identifier": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Identifier"
+          },
+          "as_of_date": {
+            "type": "string",
+            "format": "date",
+            "title": "As Of Date"
+          },
+          "formula": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Formula"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source",
+          "identifier",
+          "as_of_date"
+        ],
+        "title": "Provenance",
+        "description": "Explicit lineage for every reported or derived financial figure."
+      },
+      "QuarterlyPoint": {
+        "properties": {
+          "revenue_b": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revenue B"
+          },
+          "net_income_b": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Net Income B"
+          },
+          "fcf_b": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fcf B"
+          },
+          "gross_margin_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gross Margin Pct"
+          },
+          "operating_margin_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Operating Margin Pct"
+          },
+          "net_margin_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Net Margin Pct"
+          },
+          "fcf_margin_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fcf Margin Pct"
+          },
+          "ticker": {
+            "type": "string",
+            "title": "Ticker"
+          },
+          "cik": {
+            "type": "string",
+            "pattern": "^\\d{10}$",
+            "title": "Cik"
+          },
+          "fiscal_year": {
+            "type": "integer",
+            "maximum": 2100.0,
+            "minimum": 1990.0,
+            "title": "Fiscal Year"
+          },
+          "period_end": {
+            "type": "string",
+            "format": "date",
+            "title": "Period End"
+          },
+          "filed_date": {
+            "type": "string",
+            "format": "date",
+            "title": "Filed Date"
+          },
+          "revenue": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revenue"
+          },
+          "gross_profit": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gross Profit"
+          },
+          "operating_income": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Operating Income"
+          },
+          "net_income": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Net Income"
+          },
+          "operating_cash_flow": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Operating Cash Flow"
+          },
+          "capex": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Capex"
+          },
+          "free_cash_flow": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Free Cash Flow"
+          },
+          "total_assets": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total Assets"
+          },
+          "total_liabilities": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total Liabilities"
+          },
+          "shareholders_equity": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Shareholders Equity"
+          },
+          "cash_and_equivalents": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cash And Equivalents"
+          },
+          "total_debt": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total Debt"
+          },
+          "diluted_shares": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Diluted Shares"
+          },
+          "eps_diluted": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Eps Diluted"
+          },
+          "depreciation_and_amortization": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Depreciation And Amortization"
+          },
+          "cost_of_revenue": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cost Of Revenue"
+          },
+          "interest_expense": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Interest Expense"
+          },
+          "current_assets": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Current Assets"
+          },
+          "current_liabilities": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Current Liabilities"
+          },
+          "share_based_compensation": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Share Based Compensation"
+          },
+          "rd_expense": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rd Expense"
+          },
+          "source_tags": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Source Tags"
+          },
+          "fiscal_quarter": {
+            "type": "string",
+            "enum": [
+              "Q1",
+              "Q2",
+              "Q3",
+              "Q4"
+            ],
+            "title": "Fiscal Quarter"
+          },
+          "is_derived_q4": {
+            "type": "boolean",
+            "title": "Is Derived Q4",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "revenue_b",
+          "net_income_b",
+          "fcf_b",
+          "gross_margin_pct",
+          "operating_margin_pct",
+          "net_margin_pct",
+          "fcf_margin_pct",
+          "ticker",
+          "cik",
+          "fiscal_year",
+          "period_end",
+          "filed_date",
+          "fiscal_quarter"
+        ],
+        "title": "QuarterlyPoint",
+        "description": "Standalone quarter flows and quarter-end balances with per-field SEC tags."
+      },
+      "RefreshStatus": {
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "idle",
+              "running",
+              "completed",
+              "failed"
+            ],
+            "title": "State",
+            "default": "idle"
+          },
+          "stage": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stage"
+          },
+          "trigger": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "manual",
+                  "scheduled"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trigger"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "RefreshStatus"
+      },
+      "ReportFreshness": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "title": "Run Id"
+          },
+          "report_updated_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Report Updated At"
+          },
+          "catalog_as_of_date": {
+            "type": "string",
+            "format": "date",
+            "title": "Catalog As Of Date"
+          },
+          "companies": {
+            "items": {
+              "$ref": "#/components/schemas/CompanyFreshness"
+            },
+            "type": "array",
+            "title": "Companies"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "run_id",
+          "report_updated_at",
+          "catalog_as_of_date",
+          "companies"
+        ],
+        "title": "ReportFreshness"
+      },
+      "ReportStatus": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "title": "Run Id"
+          },
+          "tickers": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Tickers"
+          },
+          "refresh": {
+            "type": "boolean",
+            "title": "Refresh"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "running",
+              "saving",
+              "completed",
+              "cancelled",
+              "failed"
+            ],
+            "title": "State",
+            "default": "running"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "completed_steps": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Completed Steps"
+          },
+          "archived": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Archived"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "run_id",
+          "tickers",
+          "refresh"
+        ],
+        "title": "ReportStatus"
+      },
+      "ReverseDCFInputs": {
+        "properties": {
+          "ticker": {
+            "type": "string",
+            "maxLength": 12,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9]+(?:[.-][A-Za-z0-9]+)*$",
+            "title": "Ticker"
+          },
+          "as_of_date": {
+            "type": "string",
+            "format": "date",
+            "title": "As Of Date"
+          },
+          "base_fcf": {
+            "type": "number",
+            "exclusiveMinimum": 0.0,
+            "title": "Base Fcf"
+          },
+          "wacc": {
+            "type": "number",
+            "exclusiveMaximum": 0.35,
+            "exclusiveMinimum": 0.02,
+            "title": "Wacc"
+          },
+          "terminal_growth_rate": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMaximum": 0.06,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Terminal Growth Rate"
+          },
+          "exit_metric": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "ev_ebitda",
+                  "ev_fcf"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exit Metric"
+          },
+          "exit_multiple": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exit Multiple"
+          },
+          "terminal_ebitda": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Terminal Ebitda"
+          },
+          "projection_years": {
+            "type": "integer",
+            "maximum": 10.0,
+            "minimum": 3.0,
+            "title": "Projection Years",
+            "default": 5
+          },
+          "cash_and_equivalents": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Cash And Equivalents"
+          },
+          "total_debt": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Total Debt"
+          },
+          "diluted_shares": {
+            "type": "number",
+            "exclusiveMinimum": 0.0,
+            "title": "Diluted Shares"
+          },
+          "current_price": {
+            "type": "number",
+            "exclusiveMinimum": 0.0,
+            "title": "Current Price"
+          },
+          "fcf_growth_rate": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMaximum": 1.0,
+                "exclusiveMinimum": -0.5
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fcf Growth Rate"
+          },
+          "growth_stages": {
+            "type": "null",
+            "title": "Growth Stages"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "ticker",
+          "as_of_date",
+          "base_fcf",
+          "wacc",
+          "cash_and_equivalents",
+          "total_debt",
+          "diluted_shares",
+          "current_price"
+        ],
+        "title": "ReverseDCFInputs"
+      },
+      "ReverseDCFResult": {
+        "properties": {
+          "inputs": {
+            "$ref": "#/components/schemas/ReverseDCFInputs"
+          },
+          "implied_growth_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Implied Growth Rate"
+          },
+          "matched_price": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Matched Price"
+          },
+          "warning": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Warning"
+          },
+          "provenance": {
+            "$ref": "#/components/schemas/Provenance"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "inputs",
+          "implied_growth_rate",
+          "matched_price",
+          "warning",
+          "provenance"
+        ],
+        "title": "ReverseDCFResult"
+      },
+      "ScenarioOverrides": {
+        "properties": {
+          "wacc": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMaximum": 0.35,
+                "exclusiveMinimum": 0.02
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Wacc"
+          },
+          "fcf_growth_rate": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMaximum": 1.0,
+                "exclusiveMinimum": -0.5
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fcf Growth Rate"
+          },
+          "growth_stages": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/GrowthStage"
+                },
+                "type": "array",
+                "maxItems": 10,
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Growth Stages"
+          },
+          "terminal_growth_rate": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMaximum": 0.06,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Terminal Growth Rate"
+          },
+          "exit_metric": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "ev_ebitda",
+                  "ev_fcf"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exit Metric"
+          },
+          "exit_multiple": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exit Multiple"
+          },
+          "terminal_ebitda": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Terminal Ebitda"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ScenarioOverrides",
+        "description": "Change forecast assumptions only, keeping the base financials fixed."
+      },
+      "ValidationError": {
+        "properties": {
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Location"
+          },
+          "msg": {
+            "type": "string",
+            "title": "Message"
+          },
+          "type": {
+            "type": "string",
+            "title": "Error Type"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "ctx": {
+            "type": "object",
+            "title": "Context"
+          }
+        },
+        "type": "object",
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError"
+      }
+    }
+  }
+}

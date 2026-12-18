@@ -99,7 +99,8 @@ Embeddings run locally with `BAAI/bge-small-en-v1.5` (384 dimensions), so no emb
 | `finlens ingest TICKER` | Download and index recent filing text; exits 1 when nothing was stored |
 | `finlens analyze TICKER [-q QUESTION]` | Run the multi-agent analysis with verification (`--no-verify` to skip) |
 | `finlens compare T1 T2 [T3 T4]` | Verified side-by-side comparison of 2 to 4 distinct tickers |
-| `finlens serve` | Start the API on `127.0.0.1:8000` and check for daily market updates |
+| `finlens serve` | Start the API on `127.0.0.1:8000`, serve the web client if it is built, and check for daily market updates |
+| `finlens openapi FILE` | Write the API contract (OpenAPI JSON) that the web client's types are generated from |
 | `finlens eval` | Run the ablation benchmark described below |
 | `finlens check-sources` | Compare the benchmark's frozen figures with the printed filings, Nasdaq's prices and the Treasury's yields; no LLM |
 
@@ -324,7 +325,7 @@ FinLens has no accounts and stores everything locally. These are the outside ser
 
 ## Status
 
-As of 2026-12-18:
+As of 2026-12-19:
 
 | Area | State | Evidence |
 | :--- | :--- | :--- |
@@ -336,12 +337,12 @@ As of 2026-12-18:
 | Company discovery and screening | Implemented | Local bulk import and PostgreSQL API integration tests |
 | Market and report updates | Implemented | Live market import and single-company snapshot, simulated scheduled checks and PostgreSQL report refresh with replayed model responses |
 | Company charts, filing browser and forecasts | Backend API implemented | NVDA live snapshot, prices and consensus, PostgreSQL filing search, offline valuation and verification tests |
-| Web UI | Not started | Next item on the roadmap |
+| Web UI | Skeleton: one page showing the state of the API and the company index | Vitest unit tests; unit test of the API serving a built client; pages loaded in headless Chrome from the API and from the dev server on 2026-12-19 |
 | Packaged release | None | Run from source |
 
 ## Roadmap
 
-**Web UI.** The front end can use company search and screening, live snapshots, streamed analysis, report freshness and manual refresh, archive replay and interactive DCF sliders.
+**Web UI.** `web/` holds the client and its first page. Next, in this order: the company screener, the company page (overview charts and the filing browser), forecasts, and reports. The API already serves all of them: company search and screening, live snapshots, streamed analysis, report freshness and manual refresh, archive replay and DCF recalculation.
 
 **Deferred collaboration and hosting work.** FinLens runs locally for a single user. Neither of the following areas is implemented.
 
@@ -366,13 +367,19 @@ As of 2026-12-18:
 <details>
 <summary>Quality gate, benchmark, and dataset commands</summary>
 
-The same four steps run in CI on every push to `main` and on pull requests:
+The same steps run in CI on every push to `main` and on pull requests:
 
 ```bash
 uv run ruff check .
 uv run ruff format --check .
 uv run mypy src tests
 uv run pytest tests/unit -v
+
+cd web
+npm ci
+npm run typecheck
+npm test
+npm run build
 ```
 
 Benchmark inputs are committed under `evals/dataset/`: a frozen data snapshot of the 15 companies (`eval_snapshot_15.json`) and the 100 golden questions (`sp500_golden_100.jsonl`).
@@ -390,6 +397,20 @@ Two flags update the dataset before the run, and the full benchmark still runs a
 - `--rebuild-dataset` refetches live SEC and market data and rewrites both dataset files, for a new point in time. It stops and keeps the old files if a price history comes back empty. Run `finlens check-sources` afterwards (about 2 minutes, free).
 
 </details>
+
+### Web client
+
+`web/` is a Vite, React and TypeScript application. During development it runs beside the API and forwards `/api` and `/health` to it:
+
+```bash
+uv run finlens serve            # the API, on http://127.0.0.1:8000
+cd web && npm install
+npm run dev                     # the client, on http://localhost:5173
+```
+
+`npm run build` writes `web/dist`. `finlens serve` then serves the client itself at `http://127.0.0.1:8000`, and the dev server is not needed.
+
+The client's request and response types are generated, never written by hand. After changing a route or a response model, run `npm run gen:api` in `web/`: it writes the API contract to `src/api/openapi.json` and the types to `src/api/schema.d.ts`. A unit test fails while the committed contract differs from the API, and CI fails while the types differ from the contract. TypeScript stays on 5.x because `openapi-typescript` needs its compiler API.
 
 ## Engineering Standards
 
@@ -420,10 +441,11 @@ src/finlens/
 - **Explicit provenance**: every reported figure carries a `Provenance` record (`source`, `identifier`, `as_of_date`, optional `formula`) naming where that exact value came from.
 - **No silent fallbacks**: a missing value is `None` with a warning, never `0.0`; a default used in place of a missing input (such as beta 1.1 in the DCF WACC) is stated in the ledger. Warnings from `domain/` reach the report's worker notes and the `snapshot` output.
 - **Strict contracts**: Pydantic v2 models use `ConfigDict(extra="forbid")` and explicit units (`USD`, `USD_M`, `USD_B`, `ratio`, `pct`, `shares`, `multiple`, `days`).
+- **No arithmetic in the web client**: `web/` formats the figures the API returns and computes none of its own.
 
 ### Before every commit
 
-- The offline quality gate passes: `ruff check`, `ruff format --check`, `mypy src tests`, `pytest tests/unit`.
+- The offline quality gate passes: `ruff check`, `ruff format --check`, `mypy src tests`, `pytest tests/unit`; after a change under `web/`, also `npm run typecheck`, `npm test` and `npm run build` there.
 - `tests/unit/` stays deterministic and offline, using recorded fixtures in `tests/fixtures/`.
 - Conventional Commits (`feat(domain): ...`, `fix(rag): ...`, `test(unit): ...`, `chore(ci): ...`).
 - Never commit `.env`, API keys, or scratch artifacts.

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import date, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -13,7 +14,7 @@ from pydantic import BaseModel
 
 from finlens.agents.graph import FinLensOrchestrator
 from finlens.agents.llm_client import ModelTier, OpenAICompatLLMClient, ReplayLLMClient
-from finlens.api.app import create_app
+from finlens.api.app import api_contract, create_app
 from finlens.api.deps import AppRuntime
 from finlens.config import Settings
 from finlens.domain.history import RefreshRejectedError, RunPage, RunQuery
@@ -225,7 +226,6 @@ async def test_langgraph_parallel_fanout_and_verifier_self_correction_loop() -> 
 
 
 @pytest.mark.unit
-@pytest.mark.unit
 async def test_a_raw_dollar_claim_called_billions_needs_no_revision() -> None:
     def responder(node_name: str, tier: ModelTier, user_prompt: str) -> str:
         if node_name == "planner":
@@ -279,6 +279,7 @@ async def test_a_raw_dollar_claim_called_billions_needs_no_revision() -> None:
     assert drafted.details["claims_relabelled_usd"] == 1
 
 
+@pytest.mark.unit
 def test_fastapi_analyze_sse_stream_and_llmops_metrics() -> None:
     def responder(node_name: str, tier: ModelTier, user_prompt: str) -> str:
         if node_name == "planner":
@@ -616,6 +617,40 @@ def test_api_answers_only_requests_addressed_to_a_name_it_serves(
     client = TestClient(app, base_url=f"http://{host}")
     assert client.get("/health").status_code == status
     assert client.get("/api/runs").status_code == status
+
+
+@pytest.mark.unit
+def test_the_built_web_client_is_served_beside_the_api(tmp_path: Path) -> None:
+    (tmp_path / "assets").mkdir()
+    (tmp_path / "index.html").write_text("<div id=root></div>")
+    (tmp_path / "assets" / "app.js").write_text("start()")
+    app = create_app(runtime=_bare_runtime(None), web_dist=tmp_path)
+    client = TestClient(app, base_url="http://localhost")
+
+    assert client.get("/").text == "<div id=root></div>"
+    # An address only the client's router knows: a reload must open the client there
+    page = client.get("/companies/NVDA")
+    assert page.text == "<div id=root></div>"
+    assert page.headers["cache-control"] == "no-cache"
+    assert client.get("/assets/app.js").text == "start()"
+    assert client.get("/assets/missing.js").status_code == 404
+    # The API keeps its own answers, for known and unknown routes alike
+    assert client.get("/health").json()["status"] == "ok"
+    assert client.get("/api/runs").headers["content-type"] == "application/json"
+    unknown = client.get("/api/no-such-route")
+    assert (unknown.status_code, unknown.json()) == (404, {"detail": "Not Found"})
+
+    # Without a build the application is the API alone
+    bare = create_app(runtime=_bare_runtime(None), web_dist=tmp_path / "not-built")
+    assert TestClient(bare, base_url="http://localhost").get("/").status_code == 404
+
+
+@pytest.mark.unit
+def test_the_committed_api_contract_is_current() -> None:
+    committed = Path(__file__).resolve().parents[2] / "web" / "src" / "api" / "openapi.json"
+    assert json.loads(committed.read_text()) == api_contract(), (
+        "The API changed: run `npm run gen:api` in web/ to rewrite the contract and its types."
+    )
 
 
 @pytest.mark.unit

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Callable
 from pathlib import Path
 from typing import Annotated
@@ -330,13 +331,29 @@ def compare(
 def serve(
     host: str = typer.Option("127.0.0.1", "--host", help="Bind host."),
     port: int = typer.Option(8000, "--port", help="Bind port."),
+    web_dist: Annotated[
+        Path, typer.Option("--web-dist", help="Built web client to serve, when it exists.")
+    ] = Path("web/dist"),
 ) -> None:
-    """Start the FinLens FastAPI REST + SSE server."""
+    """Start the FinLens FastAPI REST + SSE server, and the web client once it is built."""
     import uvicorn
 
     from finlens.api.app import create_app
 
-    uvicorn.run(create_app(schedule_market=True, extra_hosts=[host]), host=host, port=port)
+    application = create_app(schedule_market=True, extra_hosts=[host], web_dist=web_dist)
+    uvicorn.run(application, host=host, port=port)
+
+
+@app.command("openapi")
+def openapi(
+    output: Annotated[Path, typer.Argument(help="File to write the OpenAPI JSON to.")],
+) -> None:
+    """Write the API contract. The web client generates its types from it."""
+    from finlens.api.app import api_contract
+
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(json.dumps(api_contract(), indent=2) + "\n", encoding="utf-8")
+    console.print(f"[green]Wrote the API contract[/green] to {output}")
 
 
 @app.command("check-sources")
