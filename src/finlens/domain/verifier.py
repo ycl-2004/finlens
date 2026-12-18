@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Mapping, Sequence
 from typing import Literal, NamedTuple
@@ -113,6 +114,9 @@ _DIRECTION_CUE_RE = re.compile(
 # Metrics that are a loss by definition and never positive. Prose gives their size, with or
 # without a word for the direction: "the parametric estimate of 3.52%".
 _LOSS_METRIC_RE = re.compile(r"^(?:c?var_|max_drawdown|dist_from_52w_high)")
+# Ratios of one amount to another. Prose may give them in percent: a `fcf_to_net_income` of
+# 0.7349 as "73.49% of net income". A beta or a Sharpe ratio is no share of anything.
+_SHARE_METRIC_RE = re.compile(r"_to_")
 # A direction word only describes figures in its own sentence. "vs." does not end one.
 _SENTENCE_END_RE = re.compile(r"(?:(?<!\bvs)\.|[;!?])(?=\s)|\n", re.IGNORECASE)
 # A fall stated on the figure itself: "fell 17.79%", "a decline of 17.79%", "17.79% downside"
@@ -222,11 +226,15 @@ def _extract_prose_financial_figures(text: str) -> list[ProseFigure]:
 
 def _half_unit(number: str) -> float:
     """Half of the last printed digit: the display rounding a figure written as `number` allows."""
-    return 0.5 * 10.0 ** -len(number.partition(".")[2])
+    return 0.5 * 10.0 ** -_decimals(number)
 
 
 def _significant_digits(number: str) -> int:
     return len(number.replace(",", "").replace(".", "").lstrip("0"))
+
+
+def _decimals(number: str) -> int:
+    return len(number.partition(".")[2])
 
 
 def _states_decline(text: str, fig: ProseFigure) -> bool:
@@ -342,16 +350,21 @@ def _value_in_ledger(
 ) -> bool:
     unit = fig.unit
     # Display rounding of a ratio or percentage: "0.24x" for 0.2438, "18%" for 17.79. One
-    # significant digit ("1x", "6%") is too coarse to identify a metric.
-    rounding = _half_unit(fig.number) if _significant_digits(fig.number) >= 2 else 0.0
+    # significant digit ("1x", "6%") is too coarse to identify a metric, unless two decimals
+    # pin it down ("0.09x" for 0.091).
+    fine = _significant_digits(fig.number) >= 2 or _decimals(fig.number) >= 2
+    rounding = _half_unit(fig.number) if fine else 0.0
     for mv in ledger_values:
         if stated_fall and mv.value > 0.0 and _CHANGE_METRIC_RE.search(mv.name):
             continue  # "revenue fell 17.79%" is not backed by revenue growth of +17.79%
+        actual, actual_unit = mv.value, mv.unit
+        if unit == "pct" and mv.unit == "ratio" and _SHARE_METRIC_RE.search(mv.name):
+            actual, actual_unit = mv.value * 100.0, "pct"
         cmp = normalize_and_compare_metric(
             reported_val=val,
             reported_unit=unit,
-            actual_val=mv.value,
-            actual_unit=mv.unit,
+            actual_val=actual,
+            actual_unit=actual_unit,
             rel_tolerance=max(
                 rel_tolerance, 0.01
             ),  # allow 1% display rounding in prose (e.g. $215.9B)
@@ -359,7 +372,7 @@ def _value_in_ledger(
         )
         if cmp is None:
             continue
-        if cmp[0] or (unit != "USD" and abs(val - mv.value) <= rounding + 1e-9):
+        if cmp[0] or (unit != "USD" and abs(val - actual) <= rounding + 1e-9):
             return True
     return False
 
@@ -399,6 +412,32 @@ def _metric_lookup(ground_truth_metrics: Mapping[str, MetricValue]) -> dict[str,
     for mv in ground_truth_metrics.values():
         lookup[mv.provenance.identifier] = mv
     return lookup
+
+
+def relabel_raw_dollar_claims(
+    numeric_claims: Sequence[NumericClaim], ground_truth_metrics: Mapping[str, MetricValue]
+) -> tuple[list[NumericClaim], int]:
+    """Give the ledger's unit to claims that state its raw dollar figure as millions or billions.
+
+    The ledger states dollars unscaled. A claim that copies such a value and calls it `USD_B`
+    names the right figure under the wrong unit, a slip of labelling and not of arithmetic.
+    Returns the claims and how many were relabelled.
+    """
+    lookup = _metric_lookup(ground_truth_metrics)
+    relabelled = 0
+    claims: list[NumericClaim] = []
+    for claim in numeric_claims:
+        actual = lookup.get(claim.source_metric_id)
+        if (
+            actual is not None
+            and actual.unit == "USD"
+            and claim.unit in ("USD_M", "USD_B")
+            and math.isclose(claim.reported_value, actual.value, rel_tol=1e-6, abs_tol=0.005)
+        ):
+            claim = claim.model_copy(update={"unit": "USD"})
+            relabelled += 1
+        claims.append(claim)
+    return claims, relabelled
 
 
 def _distinct_claims(numeric_claims: Sequence[NumericClaim]) -> list[NumericClaim]:

@@ -225,6 +225,60 @@ async def test_langgraph_parallel_fanout_and_verifier_self_correction_loop() -> 
 
 
 @pytest.mark.unit
+@pytest.mark.unit
+async def test_a_raw_dollar_claim_called_billions_needs_no_revision() -> None:
+    def responder(node_name: str, tier: ModelTier, user_prompt: str) -> str:
+        if node_name == "planner":
+            return json.dumps(
+                {
+                    "mode": "single_stock",
+                    "tickers": ["NVDA"],
+                    "focus_questions": ["Analyze NVDA revenue"],
+                    "rag_queries": ["TSMC supply chain export controls risk"],
+                }
+            )
+        assert node_name == "synthesizer"
+        return json.dumps(
+            {
+                "executive_summary": "NVDA generated $130.50B in FY2025 revenue.",
+                "report_markdown": "## Summary\nRevenue was $130.50B [NVDA:10-K:2025-02-26:Item1A:000].",
+                "numeric_claims": [
+                    {
+                        "claim_text": "Revenue $130.50B",
+                        "metric_name": "revenue_usd",
+                        "reported_value": 130_497_000_000.0,  # the ledger's raw dollars
+                        "unit": "USD_B",
+                        "source_metric_id": "NVDA:revenue_usd",
+                    }
+                ],
+                "citation_claims": [
+                    {
+                        "statement": "TSMC supply chain and export control risks",
+                        "chunk_id": "NVDA:10-K:2025-02-26:Item1A:000",
+                    }
+                ],
+            }
+        )
+
+    orch = FinLensOrchestrator(
+        llm_client=ReplayLLMClient(responder),
+        sec_provider=_FakeSecProvider(),
+        market_provider=_FakeMarketProvider(),
+        macro_provider=_FakeMacroProvider(),
+        retriever=_seeded_retriever(),
+    )
+
+    state = await orch.run(query="Analyze NVDA", tickers=["NVDA"], mode="single_stock")
+    report = state["final_report"]
+    assert report.verification.status == "verified"
+    assert report.revision_count == 0
+    assert [(c.reported_value, c.unit) for c in report.numeric_claims] == [
+        (130_497_000_000.0, "USD")
+    ]
+    drafted = next(ev for ev in state["trace_events"] if ev.node == "synthesizer")
+    assert drafted.details["claims_relabelled_usd"] == 1
+
+
 def test_fastapi_analyze_sse_stream_and_llmops_metrics() -> None:
     def responder(node_name: str, tier: ModelTier, user_prompt: str) -> str:
         if node_name == "planner":

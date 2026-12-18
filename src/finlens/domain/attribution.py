@@ -14,7 +14,10 @@ _DELIMITER_ROW = re.compile(r"\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$")
 # Words that set one side against another: "71.07% versus 49.52%"
 _CONTRAST = r"versus|vs\.?|against|compare[ds]? (?:\w+ly )?(?:with|to)|relative to|than"
 # Verbs that set their subject over the company named after them: "CRM leads MSFT on margin"
-_OVERTAKE = r"leads|trails|lags|tops|edges|beats|exceed(?:s|ed|ing)?|outperform(?:s|ed|ing)?"
+_OVERTAKE = (
+    r"leads|trails|lags|tops|edges|beats"
+    r"|exceed(?:s|ed|ing)?|outperform(?:s|ed|ing)?|surpass(?:es|ed|ing)?"
+)
 # Where a sentence that compares companies can pass from one to the other. A comma inside a
 # number ("$13,377M") and a hyphen inside a word are not breaks.
 _CLAUSE_BREAK = (

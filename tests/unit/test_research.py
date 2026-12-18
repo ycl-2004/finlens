@@ -29,7 +29,7 @@ from finlens.domain.schemas import (
     PriceBar,
     Provenance,
 )
-from finlens.domain.verifier import verify_report_claims
+from finlens.domain.verifier import relabel_raw_dollar_claims, verify_report_claims
 from finlens.evals.metrics import score_expected_metrics
 from finlens.evals.run_eval import FrozenSnapshotProviders, load_eval_questions
 from finlens.providers.market_data import YFinanceMarketProvider
@@ -295,6 +295,12 @@ def _read_for(text: str, tickers: str) -> dict[str, str]:
             "V earned 24.77%. Its 17.18% drawdown sits next to MA's 18.48%.",
             {"24.77%": "V", "17.18%": "MA or V", "18.48%": "MA"},
         ),
+        # "surpassed" sets the subject over the company it names, like "exceeds"
+        (
+            "LLY JNJ",
+            "LLY's net margin surpassed JNJ on a TTM basis (22.74% versus 20.73%).",
+            {"22.74%": "LLY", "20.73%": "JNJ or LLY"},
+        ),
         # Stated about no company in particular
         (
             "COST WMT",
@@ -423,6 +429,74 @@ def test_a_loss_metric_is_backed_by_its_size_and_a_signed_one_needs_a_direction(
     assert unbacked("The model implies 24.4%.") == 1
     assert unbacked("ACME holds a net-cash position of $2.14B.") == 0
     assert unbacked("ACME owes $2.14B.") == 1
+
+
+def test_a_ratio_may_be_written_as_a_share_or_rounded_to_two_decimals() -> None:
+    def ratio(name: str, value: float) -> MetricValue:
+        return _metric(name, value).model_copy(update={"unit": "ratio"})
+
+    ledger = {
+        "ACME:fcf_to_net_income": ratio("fcf_to_net_income", 0.73489),
+        "ACME:debt_to_equity": ratio("debt_to_equity", 0.091083),
+        "ACME:net_debt_to_ebitda": ratio("net_debt_to_ebitda", -0.01604),
+        "ACME:beta": ratio("beta", 0.5008),
+    }
+
+    def unbacked(text: str) -> int:
+        result = verify_report_claims(
+            numeric_claims=[],
+            citation_claims=[],
+            ground_truth_metrics=ledger,
+            retrieved_chunks=[],
+            report_markdown=text,
+        )
+        return len(result.unverified_prose_numeric)
+
+    # One amount as a share of another reads as well in percent
+    assert unbacked("Free cash flow came to 73.49% of net income.") == 0
+    assert unbacked("Free cash flow came to 37.49% of net income.") == 1
+    assert unbacked("Beta is 50.08%.") == 1  # not a share of anything
+    # Two decimals identify a small ratio that rounds to one significant digit
+    assert unbacked("Debt-to-equity is 0.09x.") == 0
+    assert unbacked("Net debt to EBITDA is -0.02x.") == 0
+    assert unbacked("Debt-to-equity is 0.08x.") == 1
+    assert unbacked("Debt-to-equity is 0.1x.") == 1
+
+
+def test_a_raw_dollar_claim_labelled_as_billions_takes_the_ledger_unit() -> None:
+    ledger = {
+        "ACME:revenue_usd": _metric("revenue_usd", 215_938_000_000.0).model_copy(
+            update={"unit": "USD"}
+        )
+    }
+
+    def claim(value: float, unit: Any) -> NumericClaim:
+        return NumericClaim(
+            claim_text="Revenue",
+            metric_name="revenue_usd",
+            reported_value=value,
+            unit=unit,
+            source_metric_id="ACME:revenue_usd",
+        )
+
+    claims, relabelled = relabel_raw_dollar_claims(
+        [claim(215_938_000_000.0, "USD_B"), claim(215.938, "USD_B"), claim(215_938.0, "USD_B")],
+        ledger,
+    )
+    assert relabelled == 1
+    assert [(c.reported_value, c.unit) for c in claims] == [
+        (215_938_000_000.0, "USD"),
+        (215.938, "USD_B"),
+        (215_938.0, "USD_B"),  # millions called billions: a wrong figure, left for the check
+    ]
+    result = verify_report_claims(
+        numeric_claims=claims,
+        citation_claims=[],
+        ground_truth_metrics=ledger,
+        retrieved_chunks=[],
+        report_markdown="",
+    )
+    assert len(result.unverified_numeric) == 1
 
 
 def test_each_occurrence_and_company_specific_evidence() -> None:

@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from finlens.agents.llm_client import LLMClient
 from finlens.agents.state import FinLensState, data_tool_errors
 from finlens.domain.schemas import CitationClaim, NodeTraceEvent, NumericClaim
+from finlens.domain.verifier import relabel_raw_dollar_claims
 
 
 class _DraftMemoPayload(BaseModel):
@@ -124,11 +125,14 @@ async def run_synthesizer_node(
             ],
         }
 
+    numeric_claims, relabelled = relabel_raw_dollar_claims(
+        draft.numeric_claims, state.get("ground_truth_metrics") or {}
+    )
     latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
     return {
         "executive_summary": draft.executive_summary,
         "report_markdown": draft.report_markdown,
-        "numeric_claims": draft.numeric_claims,
+        "numeric_claims": numeric_claims,
         "citation_claims": draft.citation_claims,
         "trace_events": [
             NodeTraceEvent(
@@ -143,6 +147,8 @@ async def run_synthesizer_node(
                     "attempt": revision_count + 1,
                     "numeric_claims": len(draft.numeric_claims),
                     "citation_claims": len(draft.citation_claims),
+                    # Raw ledger dollars the draft had labelled as millions or billions
+                    "claims_relabelled_usd": relabelled,
                 },
             )
         ],
