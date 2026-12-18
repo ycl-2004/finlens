@@ -1,11 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
-import { api } from "../api/client";
-
-const DASH = "\u2014";
-const when = (value: string | null | undefined) =>
-  value ? new Date(value).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" }) : DASH;
+import { health as healthQuery, marketStatus } from "../api/queries";
+import { ApiUnreachable } from "../components/Notice";
+import { count, DASH, when } from "../format";
 
 function Card({ title, children }: { title: string; children: ReactNode }) {
   return (
@@ -27,23 +25,11 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
 
 /** What the API and the company index are doing, read from the two status routes. */
 export function StatusPage() {
-  const health = useQuery({
-    queryKey: ["health"],
-    queryFn: async () => (await api.GET("/health")).data ?? null,
-  });
-  const market = useQuery({
-    queryKey: ["companies", "refresh", "status"],
-    queryFn: async () => (await api.GET("/api/companies/refresh/status")).data ?? null,
-  });
+  const health = useQuery(healthQuery);
+  const market = useQuery(marketStatus);
 
   if (health.isPending) return <p className="text-muted">Checking the API…</p>;
-  if (health.isError || !health.data) {
-    return (
-      <p role="alert" className="rounded-lg border border-caution-line bg-caution-surface px-4 py-3 text-caution">
-        The API does not answer at this address. Start it with <code>uv run finlens serve</code>.
-      </p>
-    );
-  }
+  if (health.isError) return <ApiUnreachable />;
 
   const index = market.data;
   return (
@@ -57,7 +43,7 @@ export function StatusPage() {
       <Card title="Company index">
         {index ? (
           <dl>
-            <Row label="Companies">{index.snapshot.companies.toLocaleString("en-US")}</Row>
+            <Row label="Companies">{count(index.snapshot.companies)}</Row>
             <Row label="Prices as of">{index.snapshot.as_of_date ?? DASH}</Row>
             <Row label="Last checked">{when(index.snapshot.checked_at)}</Row>
             <Row label="Refresh">

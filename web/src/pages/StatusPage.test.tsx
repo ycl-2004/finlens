@@ -1,7 +1,7 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
-import { expect, test, vi } from "vitest";
+import { screen } from "@testing-library/react";
+import { expect, test } from "vitest";
 
+import { showPage } from "../test/page";
 import { StatusPage } from "./StatusPage";
 
 const MARKET = {
@@ -12,20 +12,8 @@ const MARKET = {
   due: false,
 };
 
-function show(fetch: (request: Request) => Promise<Response>) {
-  vi.stubGlobal("fetch", vi.fn(fetch));
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  render(
-    <QueryClientProvider client={client}>
-      <StatusPage />
-    </QueryClientProvider>,
-  );
-}
-
 test("shows the API version and the state of the company index", async () => {
-  show(async (request) =>
-    Response.json(new URL(request.url).pathname === "/health" ? { status: "ok", version: "9.9.9" } : MARKET),
-  );
+  showPage(<StatusPage />, (url) => (url.pathname === "/health" ? { status: "ok", version: "9.9.9" } : MARKET));
 
   expect(await screen.findByText("9.9.9")).toBeTruthy();
   expect(await screen.findByText("5,412")).toBeTruthy();
@@ -34,7 +22,7 @@ test("shows the API version and the state of the company index", async () => {
 });
 
 test("says how to start the API when it does not answer", async () => {
-  show(async () => {
+  showPage(<StatusPage />, () => {
     throw new TypeError("fetch failed");
   });
 

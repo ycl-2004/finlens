@@ -9,5 +9,5 @@ const toApi = { target: API, changeOrigin: true };
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   server: { port: 5173, strictPort: true, proxy: { "/api": toApi, "/health": toApi } },
-  test: { environment: "jsdom", restoreMocks: true, unstubGlobals: true },
+  test: { environment: "jsdom", restoreMocks: true, unstubGlobals: true, setupFiles: ["src/test/setup.ts"] },
 });

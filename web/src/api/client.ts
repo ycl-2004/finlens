@@ -8,3 +8,27 @@ export const api = createClient<paths>({
   // Looked up per call, so a test can put its own `fetch` in place
   fetch: (request) => globalThis.fetch(request),
 });
+
+/** The API answered, and refused: `status` and the reason it gave. */
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    reason: string,
+  ) {
+    super(reason);
+  }
+}
+
+const reasonIn = (body: unknown) =>
+  typeof body === "object" && body !== null && "detail" in body && typeof body.detail === "string"
+    ? body.detail
+    : null;
+
+/** The body of a successful answer; an `ApiError` for any other. A request that gets no answer rejects as `fetch` does. */
+export async function answer<T>(call: Promise<{ data?: T; error?: unknown; response: Response }>): Promise<T> {
+  const { data, error, response } = await call;
+  if (data === undefined) {
+    throw new ApiError(response.status, reasonIn(error) ?? `The API answered ${response.status}.`);
+  }
+  return data;
+}

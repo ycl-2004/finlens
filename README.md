@@ -26,7 +26,7 @@ FinLens is a multi-agent system that answers questions about US-listed companies
 It is built for developers and analysts who want LLM-written analysis they can audit: each figure carries its source, identifier, date, and formula, and anything the verifier cannot confirm is flagged rather than passed through.
 
 > [!NOTE]
-> FinLens is source only: there is no packaged release, hosted demo, or web UI yet. It runs locally as a CLI and a REST/SSE API. It is an engineering project, not investment advice.
+> FinLens is source only: there is no packaged release or hosted demo. It runs locally as a CLI, a REST/SSE API and a web client that so far covers company screening. It is an engineering project, not investment advice.
 
 ## Quick start
 
@@ -337,12 +337,12 @@ As of 2026-12-19:
 | Company discovery and screening | Implemented | Local bulk import and PostgreSQL API integration tests |
 | Market and report updates | Implemented | Live market import and single-company snapshot, simulated scheduled checks and PostgreSQL report refresh with replayed model responses |
 | Company charts, filing browser and forecasts | Backend API implemented | NVDA live snapshot, prices and consensus, PostgreSQL filing search, offline valuation and verification tests |
-| Web UI | Skeleton: one page showing the state of the API and the company index | Vitest unit tests; unit test of the API serving a built client; pages loaded in headless Chrome from the API and from the dev server on 2026-12-19 |
+| Web UI | Company screener and a status page; the company page, forecasts and reports are not built | Vitest unit tests; unit test of the API serving a built client; the screener driven in headless Chrome against the local company index on 2026-12-19 |
 | Packaged release | None | Run from source |
 
 ## Roadmap
 
-**Web UI.** `web/` holds the client and its first page. Next, in this order: the company screener, the company page (overview charts and the filing browser), forecasts, and reports. The API already serves all of them: company search and screening, live snapshots, streamed analysis, report freshness and manual refresh, archive replay and DCF recalculation.
+**Web UI.** `web/` holds the client: the company screener and a status page. Next, in this order: the company page (overview charts and the filing browser), numeric filters on the 16 screening metrics, forecasts, and reports. The API already serves all of them: company search and screening, live snapshots, streamed analysis, report freshness and manual refresh, archive replay and DCF recalculation.
 
 **Deferred collaboration and hosting work.** FinLens runs locally for a single user. Neither of the following areas is implemented.
 
@@ -409,6 +409,10 @@ npm run dev                     # the client, on http://localhost:5173
 ```
 
 `npm run build` writes `web/dist`. `finlens serve` then serves the client itself at `http://127.0.0.1:8000`, and the dev server is not needed.
+
+The client has two pages: the company screener at `/` and the state of the API and of the company index at `/status`. The screener searches by ticker or name, filters by coverage, sector and industry, and sorts on eight of the screening metrics. Searching, filtering and sorting run in the API; the address holds every choice, so a view survives a reload and can be bookmarked. While the company index is missing, the page says so and offers to build it.
+
+Every finance term on a page carries a note that opens while the pointer rests on its label or the label has keyboard focus; at rest the page shows nothing extra. Labels are English and the notes are Chinese. The notes live in `web/src/glossary/terms.ts`, one entry per term, and an entry's `calc` line must follow the formula in `src/finlens/domain`.
 
 The client's request and response types are generated, never written by hand. After changing a route or a response model, run `npm run gen:api` in `web/`: it writes the API contract to `src/api/openapi.json` and the types to `src/api/schema.d.ts`. A unit test fails while the committed contract differs from the API, and CI fails while the types differ from the contract. TypeScript stays on 5.x because `openapi-typescript` needs its compiler API.
 
