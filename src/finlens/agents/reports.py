@@ -39,7 +39,7 @@ class ReportStatus(BaseModel):
 class ReportJob:
     spec: ReportRequest
     status: ReportStatus
-    key: str | None
+    keys: set[str]
     task: asyncio.Task[None] | None = None
     changed: asyncio.Event = field(default_factory=asyncio.Event)
     traces: list[dict[str, Any]] = field(default_factory=list)
@@ -80,19 +80,26 @@ class ReportJobs:
         refresh_id: str | None,
         key: str | None,
     ) -> ReportJob:
-        for prior in self.recent.values():
-            same_target = (prior.status.run_id if prior.status.refresh else None) == refresh_id
-            if key and prior.key == key:
-                if not same_target or prior.spec != spec:
+        # Check all retained keys before coalescing with any active request.
+        if key:
+            for prior in self.recent.values():
+                if key not in prior.keys:
+                    continue
+                target = prior.status.run_id if prior.status.refresh else None
+                if target != refresh_id or prior.spec != spec:
                     raise ReportConflictError("Idempotency-Key used for a different report.")
                 return prior
+        for prior in self.recent.values():
+            same_target = (prior.status.run_id if prior.status.refresh else None) == refresh_id
             if prior.active and same_target and prior.spec == spec:
+                if key:
+                    prior.keys.add(key)
                 return prior
         run_id = refresh_id or str(uuid.uuid4())
         if run_id in self.recent and self.recent[run_id].active:
             raise ReportConflictError("Report already running.")
         info = ReportStatus(run_id=run_id, tickers=spec.tickers, refresh=bool(refresh_id))
-        job = ReportJob(spec, info, key)
+        job = ReportJob(spec, info, {key} if key else set())
         self.recent[run_id] = job
         self.recent.move_to_end(run_id)
         job.task = asyncio.create_task(self._run(job, execute))
