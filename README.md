@@ -250,21 +250,21 @@ More detail: [`docs/architecture.md`](docs/architecture.md) and [`docs/adr/001-d
 
 ## Benchmark
 
-The verified workflow matched **213 of 213 requested values (100%)**. Of 100 reports, 75 passed on the first attempt, 23 passed after revisions and 2 still had findings after two revisions. The score covers requested numbers. Verification also checks the other figures and citations in each report.
+The verified workflow matched **213 of 213 requested values (100%)**. Of 100 reports, 72 passed on the first attempt, 26 passed after revisions and 2 still had findings after two revisions. The score covers requested numbers. Verification also checks the other figures and citations in each report.
 
 On 2026-12-18, `deepseek-flash` answered 100 questions in each of three modes using the same 2026-12-15 snapshot of SEC, `yfinance` and FRED data. It covers 15 S&P 500 companies (`NVDA`, `AMD`, `AAPL`, `MSFT`, `GOOGL`, `META`, `AMZN`, `AVGO`, `COST`, `WMT`, `LLY`, `JNJ`, `V`, `MA`, `CRM`). Retrieval runs in memory with the same hybrid ranking as the database. Peer comparisons require visible answers attributed to the correct tickers.
 
 | Mode | Numerical accuracy | Numeric hallucination | Citation ID validity | Filing keyword recall | Run success | P95 latency | Verifier repairs |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| `baseline` with retrieval only | **9.39%** | 10.81% | 100.00% | 60.00% | 100.00% | 5,286 ms | 0 |
-| `tools_parallel` with XBRL and risk tools | **100.00%** | 0.33% | 100.00% | 86.67% | 100.00% | 38,066 ms | 0 |
-| `full_verified` with verification and revisions | **100.00%** | 0.00% | 100.00% | 88.89% | 100.00% | 68,896 ms | **23** (98 verified, 2 flagged) |
+| `baseline` with retrieval only | **8.45%** | 11.85% | 100.00% | 57.78% | 100.00% | 4,725 ms | 0 |
+| `tools_parallel` with XBRL and risk tools | **99.06%** | 0.00% | 99.84% | 91.11% | 100.00% | 37,844 ms | 0 |
+| `full_verified` with verification and revisions | **100.00%** | 0.00% | 100.00% | 88.89% | 100.00% | 62,532 ms | **26** (98 verified, 2 flagged) |
 
 - **By category.** The verified workflow matched 85/85 fundamentals and TTM targets, 50/50 risk targets and 78/78 peer targets. The remaining 15 questions measure filing keyword recall. [Results for every mode](evals/results/latest_ablation.md#accuracy-breakdown-by-question-category) include the category breakdown.
-- **Scoring limitation.** The scorer expects a beta as a plain ratio. A report that writes it as `0.95x` shows the right number and still scores a miss, because the suffix reads as a multiple. No target was lost that way in this run.
-- **Report review.** Both flagged reports still state a figure of their own making after two revisions. Q025 restates MSFT's free-cash-flow-to-net-income ratio of 0.5008 as “50.08%”, which the prose check does not match to a ratio. Q056 left a drafting note in a table cell (“47.5% below peak? No — see below”). Of the 35 drafts that did not pass, 29 had unbacked prose figures, 3 a structured claim that contradicted the computed figure and 3 a citation problem. Four of the prose findings were the verifier misreading a peer comparison, as in Q078 (“AMZN delivers roughly double WMT's gross margin — 50.29% versus 24.93%”, where it read 50.29% for WMT). The revisions resolved them, and all 20 peer comparisons passed.
+- **Scoring limitation.** The scorer expects a beta as a plain ratio. A report that writes it as `0.95x` shows the right number and still scores a miss, because the suffix reads as a multiple. Both misses of `tools_parallel` are of this kind: Q071 gives the betas of `GOOGL` and `META` as `1.26x` and `1.34x`. The verified workflow lost no target that way.
+- **Report review.** Neither flagged report states a wrong figure. Q043 quotes growth rates of `LLY` from a filing table whose “Percent Change” column prints them without the percent sign (46, 16, 51), which the prose check cannot match. Q075 compares `V` and `MA` correctly, and the verifier misread two of its sentences in successive drafts: “…VaR of 1.88% (CVaR 2.94%) compares with 2.12% (CVaR 3.14%) for MA”, where it read 3.14% for `V`, and “each stock's 22.63% (V) and 23.20% (MA)”. Of the 35 drafts that did not pass, 29 had unbacked prose figures, 5 a structured-claim problem and 5 a citation problem; four had more than one kind. The prose figures are the report's own (thresholds such as “above 1.1x net income”, multiples of two figures such as “roughly 1.5x the VaR”, drafting notes left in the text) or percentages from such filing tables. The structured-claim problems are nine omitted minus signs of a loss metric, one wrong EV/EBITDA and one omitted claim list. Four prose findings in three drafts came from reading a peer comparison, in Q070 and Q075; 19 of the 20 peer comparisons passed.
 - **Interpretation.** Verification matches figures and citations, not the reasoning built on them: a report that calls the lower of two correct ratios the stronger one passes. The reports of this run were not read for such errors.
-- **Citation ID validity** counts structured citations. All 696 structured IDs in the verified workflow matched retrieved excerpts, and no final report carried an inline citation outside its retrieval results.
+- **Citation ID validity** counts structured citations. All 697 structured IDs in the verified workflow matched retrieved excerpts, and no final report carried an inline citation outside its retrieval results. In `tools_parallel`, 644 of 645 matched.
 - **Filing keyword recall** counts how many of each filing question's three theme keywords the report mentions. It shows whether a report covers the themes of the filing, not how well retrieval works: the benchmark retrieves from a frozen sample of 30 chunks per company, and four of those picked at random already carry 47% of the keywords. All three modes see whole retrieved chunks.
 - **Adversarial verifier suite**: the verifier catches 40 of 40 injected errors with no LLM calls, in under 0.1 ms per case: 10 numeric drifts of 1% to 15%, 8 unit or scale errors, 6 sign flips, 8 figures that appear only in prose, 6 fabricated citations, and 2 empty-claim evasions. It runs offline from `src/finlens/evals/adversarial_verifier.py`.
 - **Scope**: the 85 numeric questions ask for 213 values: annual revenue, net income, margins, free cash flow, ROE and debt-to-equity; revenue growth year over year and quarter over quarter; TTM revenue and gross margin; P/E, P/S and P/FCF; volatility, beta, VaR, drawdown, annualized return and the Sharpe ratio. No question asks for a DCF value, an EV multiple or the Sortino ratio. Accuracy is scored on the values FinLens can compute from the frozen data: one question also asks for the annual gross margin of `V` and `MA`, which file no cost of revenue, and those two values are not among the 213.
@@ -272,18 +272,18 @@ On 2026-12-18, `deepseek-flash` answered 100 questions in each of three modes us
 
   | Mode | Claims | Equal the computed figure | Printed in the retrieved filings | Contradict the computed figure | In neither source |
   | :--- | :---: | :---: | :---: | :---: | :---: |
-  | `baseline` | 370 | 22 | 308 | 17 | 23 |
-  | `tools_parallel` | 3,994 | 3,981 | 0 | 13 | 0 |
-  | `full_verified` | 4,185 | 4,185 | 0 | 0 | 0 |
+  | `baseline` | 363 | 25 | 295 | 21 | 22 |
+  | `tools_parallel` | 3,837 | 3,837 | 0 | 0 | 0 |
+  | `full_verified` | 3,938 | 3,938 | 0 | 0 | 0 |
 
-  Twelve of the 13 contradictions in `tools_parallel` omit the minus sign of a negative metric in the structured claims: a drawdown, a VaR, the distance from the 52-week high or a negative spread (Q008, Q031, Q050, Q065). The other, in Q082, files MSFT's gross margin under the key of its annualized return. `full_verified` has none. The filing check only establishes that the amount appears in the retrieved text. Verifying the metric and period requires additional evidence.
+  A structured claim that copies a dollar figure from the computed figures and labels it millions or billions is given the right unit before any check, in both graph modes. The filing check only establishes that the amount appears in the retrieved text. Verifying the metric and period requires additional evidence.
 - **Source check**: expected answers are computed from the same snapshot the system reads, so accuracy says nothing about the snapshot itself. `finlens check-sources` compares it with the 10-K and 10-Q pages, where it finds lines by their printed label instead of their XBRL tag, and with Nasdaq's closing prices and the Treasury's 10-year yield. On 2026-12-15, 916 of 920 statement figures, 4,015 of 4,016 closing prices and the yield agreed ([`evals/results/source_check.md`](evals/results/source_check.md)). What differs:
   - Total debt of `GOOGL` and `AMZN` in two years each: the balance sheet folds the part due within a year into accrued liabilities, and the snapshot includes it.
   - One `SPY` close, by 0.2%. Nasdaq's figure is the odd one: the fund's own net asset value that day was $708.53, against $708.72 in the snapshot and $710.14 at Nasdaq.
   - The share count behind Yahoo's market cap: `LLY` is 50 million shares (5%) below the count on its 10-Q cover, probably the shares in its employee benefit trust, and `V` is 4% above the plain sum of its share classes, which convert at different rates.
   - Not covered: the filing excerpts, and the dividend adjustment of prices other than `SPY`. The four dividends implied by the `SPY` prices add up to the $7.58 per unit in its annual report.
 - **Run success** means a report was produced and no data tool failed.
-- **Time and cost.** At concurrency 8, all 300 runs took 13 minutes 27 seconds. The project estimates $0.88 in model usage ($0.06, $0.34 and $0.48 respectively) from token counts and its configured pricing table.
+- **Time and cost.** At concurrency 8, all 300 runs took 12 minutes 49 seconds. The project estimates $0.87 in model usage ($0.06, $0.34 and $0.47 respectively) from token counts and its configured pricing table.
 - Full report, including every failed graph run and each verifier finding behind a flag: [`evals/results/latest_ablation.md`](evals/results/latest_ablation.md).
 
 ## SEC data coverage
