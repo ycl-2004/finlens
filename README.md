@@ -21,7 +21,7 @@
   <a href="docs/architecture.md">Architecture</a>
 </p>
 
-FinLens is a multi-agent system that answers questions about US-listed companies: fundamentals, valuation, risk, peer comparison, and what the filings say. Language models plan the work and write the report, but they never do the arithmetic. Ratios, a 5-year DCF, and risk statistics come from deterministic Python over SEC EDGAR XBRL data, and a rule-based verifier checks every figure and citation in the report against those results before it is returned.
+FinLens is a multi-agent system that answers questions about US-listed companies: fundamentals, valuation, risk, peer comparison, and what the filings say. Language models plan the work and write the report, but they never do the arithmetic. Ratios, a 5-year DCF, and risk statistics come from deterministic Python over SEC EDGAR XBRL data, and a rule-based verifier checks structured claims, recognizable figures in the text and citation IDs before returning the report.
 
 It is built for developers and analysts who want LLM-written analysis they can audit: each figure carries its source, identifier, date, and formula, and anything the verifier cannot confirm is flagged rather than passed through.
 
@@ -77,9 +77,11 @@ Embeddings run locally with `BAAI/bge-small-en-v1.5` (384 dimensions), so no emb
 
 **Company discovery.** Search by ticker or company name and filter by SEC coverage, sector, industry, TTM availability and 16 financial metrics. [Screening queries](#company-search-and-screening) run against a local snapshot.
 
-**Fundamentals from SEC XBRL.** Five fiscal years of 10-K data, eight standalone quarters of 12 to 16 weeks from 10-Q filings (six- and nine-month cash flows are de-accumulated, Q4 is derived from the annual figure), and trailing twelve months. Quarterly data that stops before the latest fiscal year-end is left out with a note.
+**Fundamentals from SEC XBRL.** Five fiscal years of 10-K data, eight standalone quarters of 12 to 16 weeks from 10-Q filings (six- and nine-month cash flows are de-accumulated, Q4 is derived from the annual figure), and trailing twelve months. Historical rows retain their dates. If the most recent quarter predates the latest year-end, the system omits current quarterly and TTM metrics and explains the gap.
 
-**Valuation.** A 5-year DCF with WACC built from the FRED 10-year rate and market beta, plus a 5 × 5 WACC × terminal-growth sensitivity grid. `snapshot`, reports and the API derive its inputs with one function, so they show the same value. `POST /api/valuation/dcf` recalculates the grid without an LLM call, for interactive use.
+**Valuation.** Reports and snapshots share a five-year DCF. The [forecasting API](#forecasting) also supports staged growth, terminal growth or exit multiples, three scenarios and a reverse DCF. All calculations run locally without an LLM.
+
+**Company research.** Browse year and quarter trends, compare adjusted returns with SPY, search indexed filing text and inspect analyst targets and EPS estimates [without generating a report](#company-research-without-a-report).
 
 **Risk.** Annualized volatility, 95% historical and parametric VaR, maximum drawdown, beta against `SPY` over the days both traded, and the Sharpe and Sortino ratios.
 
@@ -111,9 +113,14 @@ Embeddings run locally with `BAAI/bge-small-en-v1.5` (384 dimensions), so no emb
 | `GET /api/companies/refresh/status` | Published snapshot, last check, active stage, last attempt and next scheduled check |
 | `POST /api/companies/refresh` | Start or join a market update in the background |
 | `POST /api/companies/{ticker}/snapshot` | Fetch financial history, prices, metrics and DCF inputs for one ticker without a model call |
+| `GET /api/companies/{ticker}/prices` | Adjusted daily closes, drawdown, SMA50 and performance relative to SPY |
+| `GET /api/companies/{ticker}/filings` | Page through stored filing chunks, filter or search in PostgreSQL |
+| `GET /api/companies/{ticker}/consensus` | Fetch current analyst price targets and EPS estimates on demand |
 | `POST /api/analyze`, `POST /api/analyze/stream` | Single-ticker analysis; the stream variant sends Server-Sent Events: `started`, one `trace` per agent step, then `result` (the whole run) and `done`, or `error` |
 | `POST /api/compare`, `POST /api/compare/stream` | Peer comparison, 2 to 4 tickers |
 | `POST /api/valuation/dcf` | Recompute the DCF and sensitivity grid from given inputs |
+| `POST /api/valuation/dcf/scenarios` | Compare bear, base and bull forecasts against a shared balance sheet |
+| `POST /api/valuation/dcf/reverse` | Solve for constant annual FCF growth implied by a supplied price |
 | `GET /api/runs`, `GET /api/runs/{run_id}`, `GET /api/runs/{run_id}/stream` | List, open, and replay archived runs; a replay sends the saved `trace` events, then `report`, `result` and `done` |
 | `GET /api/runs/active`, `GET /api/runs/{run_id}/status` | Recover running jobs and inspect progress, completion or failure |
 | `GET /api/runs/{run_id}/freshness` | Compare each company's latest annual period in the report with the local screener |
@@ -146,6 +153,59 @@ GET /api/runs?ticker=AMD&mode=peer_compare&verification_status=verified&offset=0
 - The list returns `items`, `total`, `limit` (1–100, default 25), `offset` and `as_of_date`. Default relevance ranks exact ticker, ticker prefix, then case-insensitive name substring. Ties use coverage and ticker. For explicit sorting, set `sort_by` to `ticker`, `company_name` or a metric and `order` to `asc` or `desc`.
 - `GET /api/runs` returns an array, newest first. Filters include an exact `ticker` anywhere in a comparison, `mode` (single_stock, peer_compare, filing_diff) and `verification_status` (verified, flagged, skipped, needs_revision, unknown). `offset` defaults to 0 and `limit` to 50 (max 500). `X-Total-Count` gives the count before pagination. `X-Run-Source` is `postgres` or `memory`. The in-process fallback only includes recent local runs.
 
+### Company research without a report
+
+These requests do not call an LLM or save a report. Inspect `worker_notes`, `errors` and provider `warnings` before drawing a chart.
+
+```http
+POST /api/companies/NVDA/snapshot
+GET /api/companies/NVDA/prices?period=5y
+GET /api/companies/NVDA/filings?filing_type=10-K&section=Item1A&q=supply%20chain&limit=10
+GET /api/companies/NVDA/consensus
+```
+
+- **Statements.** Snapshots and new reports include `annual_history[ticker]` (up to five years) and `quarterly_history[ticker]` (up to eight quarters), oldest first. Each row gives the period end, filing date, fiscal labels, SEC source tags and available statement amounts. Use `cash_and_equivalents` (includes short-term investments where identified), `total_assets`, `total_liabilities`, `total_debt`, `shareholders_equity`, `operating_cash_flow`, `capex`, `free_cash_flow`, `rd_expense`, `share_based_compensation` and `depreciation_and_amortization` directly in USD. EPS is per share, diluted shares are counts, `_b` denotes rounded USD billions and `_pct` denotes percentage points. Missing fields are null. `is_derived_q4` identifies a reconstructed quarter. Check individual `source_tags` for derived flows even when Q4 revenue is reported directly. Existing archives retain the fields available at publication.
+- **Prices.** The snapshot and report keep a one-year `price_series[ticker]`. The separate chart accepts `1mo`, `3mo`, `6mo`, `ytd`, `1y` (default), `2y`, `5y`, `10y` or `max`. Each point includes adjusted `close`, `sma50`, `drawdown_pct`, `stock_index`, `spy_index` and `excess_return_pp`. Both indices start at 100 on the first common trading day. The difference in cumulative returns is in percentage points. Unmatched benchmark dates stay null. Changing the chart window leaves risk and valuation inputs unchanged.
+- **Filing text.** The endpoint reads only indexed text. Supply `filing_type` (10-K, 10-Q, 8-K), `section`, `chunk_id`, PostgreSQL English web-search query `q`, `limit` (1–100, default 20) and `offset` as needed. The result includes `items`, `total`, `offset` and `limit`. A blank page can mean no matching local filings. Use `finlens ingest TICKER` to populate the index.
+- **Consensus.** The [Yahoo adapter](https://ranaroussi.github.io/yfinance/reference/yfinance.analysis.html) exposes low, mean, median and high targets alongside the current quote. EPS rows cover the current and next quarter (`0q`, `+1q`) and fiscal year (`0y`, `+1y`), including analyst count, currency and methodology when supplied. `fetched_at` is collection time. Check for missing estimates and currency differences before comparison. These figures stay outside the verified ledger. The endpoint provides no historical consensus series.
+
+### Forecasting
+
+Use `dcf_results[ticker].inputs` from the snapshot as a complete body for `POST /api/valuation/dcf`. The automatic model uses positive TTM free cash flow. If TTM FCF is unavailable, a positive fiscal-year substitute is disclosed. Zero or negative TTM FCF stops the automatic model. Cash and debt are mandatory, including explicit zeros. Rates are decimals, cash flows and balances are USD, shares are counts and prices are USD per share.
+
+For a comparison, send the following illustrative JSON to `POST /api/valuation/dcf/scenarios`. Each override inherits the base financials and replaces only the supplied assumptions. The response returns the full inputs, projected cash flows, price and sensitivity table under each of `bear`, `base` and `bull`.
+
+```json
+{
+  "base": {
+    "ticker": "ACME", "as_of_date": "2026-12-15", "current_price": 140,
+    "base_fcf": 100000000, "cash_and_equivalents": 50000000,
+    "total_debt": 20000000, "diluted_shares": 10000000,
+    "projection_years": 5, "fcf_growth_rate": 0.08,
+    "wacc": 0.10, "terminal_growth_rate": 0.025
+  },
+  "bear": {"wacc": 0.12, "exit_metric": "ev_fcf", "exit_multiple": 8},
+  "bull": {
+    "growth_stages": [{"years": 2, "growth_rate": 0.18}, {"years": 3, "growth_rate": 0.10}],
+    "exit_metric": "ev_ebitda", "exit_multiple": 12, "terminal_ebitda": 230000000
+  }
+}
+```
+
+With these example inputs, the implied prices are $114.59 (bear), $175.02 (base) and $231.13 (bull). Each sensitivity table contains 25 cells. A perpetual-growth table can have fewer cells when a combination would imply negative growth or growth at least as high as WACC.
+
+Choose a constant `fcf_growth_rate` or a chronological list of `growth_stages` covering exactly `projection_years` (3–10). Each year compounds on the previous FCF. The terminal value is discounted once from the final year. Exit multiples introduce a relative valuation assumption ([terminal value methods](https://pages.stern.nyu.edu/~adamodar/New_Home_Page/valquestions/termvalapproaches.htm)).
+
+| Terminal method | Input | Terminal value |
+| :--- | :--- | :--- |
+| Perpetual growth | `terminal_growth_rate` below WACC | Final FCF × (1 + growth) / (WACC − growth) |
+| EV/FCF | `exit_metric: "ev_fcf"` and `exit_multiple` | Final projected FCF × multiple |
+| EV/EBITDA | `exit_metric: "ev_ebitda"`, `exit_multiple` and `terminal_ebitda` | Supplied final-year EBITDA × multiple |
+
+The growth model returns `sensitivity_grid`. Exit methods return `exit_sensitivity_grid` with WACC against 80%, 90%, 100%, 110% and 120% of the supplied multiple. Changing exit metrics requires a fresh multiple.
+
+For `POST /api/valuation/dcf/reverse`, use the base object with a positive `current_price`. Omit stages. The solver replaces any supplied constant growth rate and holds the terminal assumptions fixed, including terminal EBITDA for EV/EBITDA. It returns `implied_growth_rate` and `matched_price`. If no solution fits the open interval from −50% to +100% annual growth, both values are null with a warning. Invalid assumptions return HTTP 422.
+
 ### Refresh and retention
 
 **Market data.** While `finlens serve` is running, the scheduler checks the market every day at 10:00 UTC (18:00 in Taipei). Set `MARKET_REFRESH_HOUR_UTC` to an integer from 0 through 23 to change the hour. The next startup catches up once if a check was missed. A failed scheduled update is retried after about 30 minutes. The schedule covers the company directory, classifications, market caps and screening metrics. It never generates a report.
@@ -158,11 +218,11 @@ Use `POST /api/companies/refresh` or `uv run finlens refresh-companies` for an i
 
 1. Start a new analysis with `POST /api/analyze?background=true` or `POST /api/compare?background=true`. Both default to waiting for a result. A background request returns HTTP 202, a `run_id` and a status URL in `Location`.
 2. Subscribe to `GET /api/runs/{run_id}/stream` or poll the status URL. Streaming a running job delivers its traces from the beginning. Closing the stream leaves the job running. After a page reload, `GET /api/runs/active` returns jobs in progress. A saved report can be reopened, replayed and exported without model calls.
-3. Use `GET /api/runs/{run_id}/freshness` to check `newer_annual_available` per company. A null value means one or both fiscal periods are unavailable. The comparison covers annual period ends only. The report's last trading day and the screener collection date are shown separately. Quarterly filings, amendments and price changes require a separate data check.
-4. On an explicit user request, call `POST /api/runs/{run_id}/refresh`. This runs in the background by default. Add `?background=false` to wait. It preserves ticker order, question, analysis mode and verifier setting. The prior report stays readable until publication succeeds. Cancellation, worker errors, failed verification, lost evidence or a regression in annual or price dates preserve the previous result. Provider calls already submitted may still be billed.
+3. Use `GET /api/runs/{run_id}/freshness` to check `newer_annual_available` per company. A null value means one or both fiscal periods are unavailable. The comparison covers annual period ends only. The report’s latest quarter end (`reported_quarter_end`), last trading day and the screener collection date are shown separately. Quarterly filings, amendments and price changes require a separate data check.
+4. On an explicit user request, call `POST /api/runs/{run_id}/refresh`. This runs in the background by default. Add `?background=false` to wait. It preserves ticker order, question, analysis mode and verifier setting. The prior report stays readable until publication succeeds. Cancellation, worker errors, failed verification, loss of all retrieved excerpts for any previously covered issuer or a regression in annual, quarterly or price dates preserve the previous result. Provider calls already submitted may still be billed.
 5. A successful refresh replaces the report and its trace together under the same `run_id`. `created_at` is the latest successful publication, `first_created_at` records the original date and `refresh_count` counts replacements. `revision_count` counts verifier revisions within a single analysis. Starting a separate analysis creates a separate report, even for the same ticker. LLM usage records remain available for cost accounting.
 
-For network retries, reuse the same `Idempotency-Key` header on analysis, comparison or report refresh. The API joins identical active requests and returns HTTP 409 if a retained key is reused for conflicting inputs. Job progress and keys are local to one API process, with the latest attempt per report and a target of 50 recent entries. A restart clears in-progress jobs and keys. Completed reports with `archived=true` survive in PostgreSQL. A new report with `archived=false` is only available from the bounded in-memory cache. Manual refresh checks the archive first and restores a memory-only report if the database has recovered.
+For network retries, reuse the same `Idempotency-Key` header on analysis, comparison or report refresh. The API retains every retry key attached to an identical active request and returns HTTP 409 if a retained key is reused for conflicting inputs. Job progress and keys are local to one API process, with the latest attempt per report and a target of 50 recent entries. A restart clears in-progress jobs and keys. Completed reports with `archived=true` survive in PostgreSQL. A new report with `archived=false` is only available from the bounded in-memory cache. Manual refresh checks the archive first and restores a memory-only report if the database has recovered.
 
 ## How it works
 
@@ -184,7 +244,7 @@ flowchart LR
 2. The synthesizer writes the report from the workers' results and must cite filing chunks by ID.
 3. The verifier checks two layers. Structured claims must match the computed value within 0.5% (0.05 percentage points for percentages), with unit normalization such as USD vs USD billions. Figures in the prose must match either the verified results or the retrieved filing text, read at its table's declared scale. A figure stated as a fall is not backed by a positive change. Citations must point to chunks that were actually retrieved.
 4. On a mismatch, the report goes back to the synthesizer, up to two times. Whatever still fails is marked as unverified in the final report.
-5. When a data tool fails, the synthesizer is told which one, and a company with no computed figures at all makes the report flagged without a revision round: a rewrite cannot supply missing data.
+5. When a data tool fails, the synthesizer is told which one, and a company with no issuer-specific metrics (even if a Treasury rate is available) makes the report flagged without a revision round: a rewrite cannot supply missing data.
 
 More detail: [`docs/architecture.md`](docs/architecture.md) and [`docs/adr/001-deterministic-domain.md`](docs/adr/001-deterministic-domain.md).
 
@@ -246,7 +306,7 @@ FinLens has no accounts and stores everything locally. These are the outside ser
 | SEC EDGAR | Scheduled or manual market updates, single-company snapshots, filing indexing, analysis, report refresh, dataset rebuild and source check | Ticker lookups and filing downloads, with your `SEC_USER_AGENT`; rate-limited to 8 requests per second by default |
 | Nasdaq | Scheduled or manual market updates; source check | One bulk stock screener request for sectors, industries and market caps; daily closing prices of the 15 benchmark companies and `SPY` |
 | US Treasury | Source check | One request for the year's daily yields |
-| Yahoo Finance via `yfinance` | Market data | Ticker symbols |
+| Yahoo Finance via `yfinance` | Market data, price charts and on-demand analyst estimates | Ticker symbols |
 | FRED | When `FRED_API_KEY` is set | A request for the 10-year Treasury series |
 | LLM provider (DeepSeek by default) | Analysis, comparison, manual report refresh and evaluations | Prompts containing the question, computed figures, and retrieved filing text |
 | Hugging Face | First use of the local embedding model (`EMBEDDING_PROVIDER=local`, the default) | A one-time download of `BAAI/bge-small-en-v1.5` by `fastembed`; embedding then runs on your machine |
@@ -258,7 +318,7 @@ FinLens has no accounts and stores everything locally. These are the outside ser
 
 ## Status
 
-As of 2026-12-15:
+As of 2026-12-18:
 
 | Area | State | Evidence |
 | :--- | :--- | :--- |
@@ -269,6 +329,7 @@ As of 2026-12-15:
 | SEC coverage census | Run 2026-12-15 | [SEC data coverage](#sec-data-coverage) |
 | Company discovery and screening | Implemented | Local bulk import and PostgreSQL API integration tests |
 | Market and report updates | Implemented | Live market import and single-company snapshot, simulated scheduled checks and PostgreSQL report refresh with replayed model responses |
+| Company charts, filing browser and forecasts | Backend API implemented | NVDA live snapshot, prices and consensus, PostgreSQL filing search, offline valuation and verification tests |
 | Web UI | Not started | Next item on the roadmap |
 | Packaged release | None | Run from source |
 
@@ -276,19 +337,23 @@ As of 2026-12-15:
 
 **Web UI.** The front end can use company search and screening, live snapshots, streamed analysis, report freshness and manual refresh, archive replay and interactive DCF sliders.
 
+**Deferred collaboration and hosting work.** FinLens runs locally for a single user. Neither of the following areas is implemented.
+
+- **Accounts and collaboration.** Define identity, roles, permissions and workspace boundaries before adding shared watchlists, report comments, investment theses and versioned valuation assumptions. A user should only see and edit research allowed by their workspace membership.
+- **Shared job execution and cost controls.** Persist task status and retry keys across restarts and processes, coordinate cancellation and recovery, and enforce user and workspace budgets, rate limits and concurrency limits before submitting paid calls. Current jobs and keys remain in one process.
+
 **Later: more data sources.** A live probe of the 15 benchmark companies on 2026-12-10 checked what each candidate source actually returns:
 
 | Source | Today | What the probe found | Assessment |
 | :--- | :--- | :--- | :--- |
 | Earnings press releases (8-K exhibits) | Partial: only the main document of the latest 8-K is indexed | For 10 of 15 companies the latest 8-K was not an earnings release; all 15 earnings 8-Ks carry the press release as an exhibit, and `NVDA` also attaches CFO commentary | First to add: free, official, same SEC pipeline |
-| Analyst consensus | Not used | `yfinance` returned target price, rating distribution, and current-quarter EPS estimate for all 15 | Easy to add; unofficial endpoint, current values only, no history |
 | Earnings call transcripts | Not available | SEC does not publish transcripts; free sources are scarce | Requires a data vendor, most of them paid |
 | News | Not used | 10 headlines per company, no article text | Low value; 8-K filings already serve as official company news |
 | Intraday prices | Daily bars only | 1-minute bars for the last 5 trading days, 390 per day | Real-time latency not verified: the probe ran after the close |
 | Foreign issuers on 20-F / 40-F | Not supported (1,169 companies) | SEC has IFRS data for `TSM`, but only through FY2024 and with no quarterly data | Needs 20-F parsing and IFRS tag mapping |
 | Listings outside the US (Taiwan, Hong Kong) | Not supported | Yahoo has daily prices; SEC has nothing | Close to a separate project; not planned |
 
-**Parser gaps found in the same probe**: companies without an `OperatingIncomeLoss` line (banks, `LLY`, `JNJ`) get no operating income; total liabilities is blank when the `Liabilities` tag is absent (`AMD`, `AMZN`, `WMT`, `LLY`); quarterly depreciation and amortization is not fetched.
+**Parser gaps found in the same probe**: companies without an `OperatingIncomeLoss` line (banks, `LLY`, `JNJ`) get no operating income; total liabilities is blank when the `Liabilities` tag is absent (`AMD`, `AMZN`, `WMT`, `LLY`).
 
 ## Development
 
@@ -307,7 +372,7 @@ uv run pytest tests/unit -v
 Benchmark inputs are committed under `evals/dataset/`: a frozen data snapshot of the 15 companies (`eval_snapshot_15.json`) and the 100 golden questions (`sp500_golden_100.jsonl`).
 
 ```bash
-# All three modes, 100 questions: needs LLM_API_KEY, about 20 minutes and $0.90
+# All three modes over 100 questions require LLM_API_KEY. Allow about 20 minutes and $1.10.
 uv run finlens eval --modes baseline,tools_parallel,full_verified --limit 100
 ```
 
@@ -364,7 +429,7 @@ src/finlens/
 - **The verifier checks numbers and citations, not judgment.** A fully verified report can still draw a weak conclusion from correct figures.
 - **The prose check reads dollar amounts, percentages (`%` or the word percent) and multiples (`x` or `×`).** A bare ratio in a sentence, such as a beta, is checked only when the report also lists it as a structured claim. A dollar figure must be within 1% of the verified value, so `$3.0 trillion` for $3.03 trillion is reported as unbacked. A 95% or 99% figure is exempt only as a confidence level, in a sentence or table row about tail risk (“95% one-day historical VaR”, “1-day CVaR, 95%”), and so is “the worst 5% of days”. What a report rounds or derives itself is reported as unbacked: a ratio rounded to one significant digit (`0.09x` for a debt-to-equity of 0.091), a ratio restated as a percentage (“73.49% of net income” for 0.7349), a threshold (“margins above 20%”) and a multiple of two figures (“earnings grew roughly 2.7x faster”). So is a percentage quoted from a filing table whose column prints it without the percent sign.
 - **A peer comparison is checked company by company, by ticker.** Each figure is checked against the company that its clause, heading or table label names. A company name without its ticker (“Visa” for `V`) is not recognized, and a figure assigned to no company must hold for every company compared. Where a sentence can be read two ways, a figure may be backed by either company: after a contrast that names none (“71.07% versus 49.52%”, which can also set two figures of one company side by side), in the clauses right after a named contrast or a verb such as “exceeds”, and in a list closed by “respectively”. The reading follows the structure of a sentence, not its meaning: a company named in passing (“for GOOGL, the deficit to META is …”) becomes the subject of what follows, and such a report is sent back for revision. The check establishes the company, not the metric or the period: a figure passes when it equals any verified figure of that company, so a swapped pair goes unnoticed when each number happens to equal another metric of the wrong company.
-- **Total debt is read from the latest balance sheet only.** FinLens adds up the lines that the latest 10-K prints as debt, under standard or own tags: long-term debt plus everything due within a year, commercial paper, short-term borrowings and floor plans included. Leases count only where the company's own debt line includes them. Repurchase agreements and federal funds do not count, unless the company files them under a debt tag (`CB`) or prints them inside its total of borrowings (`FRME`).
+- **Only the latest annual debt is reconciled with the printed balance sheet.** Earlier years and interim quarters use available standard tags. Q4 uses the fiscal year-end balance. FinLens adds up the lines that the latest 10-K prints as debt, under standard or own tags: long-term debt plus everything due within a year, commercial paper, short-term borrowings and floor plans included. Leases count only where the company's own debt line includes them. Repurchase agreements and federal funds do not count, unless the company files them under a debt tag (`CB`) or prints them inside its total of borrowings (`FRME`).
   - Of 150 companies picked at random and compared with their balance sheet by eye on 2026-12-15, 148 matched. `FRME` was higher for the reason above, and `LAC` came out 31% low because of a wording that the rules now cover. The roughly 150 larger companies whose printed total is more than 3% away from the tagged one were read as well, because a rare error does not show up in a random sample.
   - Debt inside another line is invisible unless a standard tag gives its amount. Where such a tag exists and the sheet prints no debt, the total stays blank (`GEV`, `EXPD`); 23 of the 4,835 current filers are blank.
   - A standard debt tag always counts, whatever the line is called: `UWMC` includes loans it may have to buy back from Ginnie Mae, and `KMPR` includes policyholder obligations.
