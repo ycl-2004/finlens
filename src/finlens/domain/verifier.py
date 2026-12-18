@@ -6,6 +6,7 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import Literal, NamedTuple
 
+from finlens.domain.attribution import issuer_passages
 from finlens.domain.schemas import (
     CitationClaim,
     FilingChunk,
@@ -39,8 +40,20 @@ _PROSE_FIN_NUM_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Standard domain constants in prose that are NOT company metrics (e.g. 95% VaR, 100%, 50%, 0%)
-_BENIGN_PCT_CONSTANTS = {0.0, 5.0, 50.0, 95.0, 99.0, 100.0}
+# 95% and 99% are confidence levels, not figures, in a sentence or table row about tail risk:
+# "95% one-day historical VaR", "1-day CVaR, 95%", "the 95% expected shortfall". So is the rest
+# of one: "the worst 5% of days". A percentage is never exempt just for being a round number.
+_TAIL_RISK_RE = re.compile(
+    r"\b(?:c?var|value[ -]at[ -]risk|expected shortfall|confidence|tail|parametric"
+    r"|(?:\d+|one|ten|single)[- ]day)\b",
+    re.IGNORECASE,
+)
+_WORST_BEFORE_RE = re.compile(r"\bworst\s+$", re.IGNORECASE)
+# The other half of a sentence is not about tail risk for sharing the sentence:
+# "Gross margin was 95% while VaR was 3.20%"
+_TAIL_RISK_SCOPE_RE = re.compile(
+    r"(?:(?<!\bvs)\.|[;!?])(?=\s)|\n|\b(?:while|whereas|but)\b", re.IGNORECASE
+)
 
 _SCALE_BY_SUFFIX = {
     "k": "thousand",
@@ -69,6 +82,9 @@ _STATED_SCALE_RE = re.compile(
 _FILING_NUMBER_RE = re.compile(r"(?<![\w.,])(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?!\d|[.,]\d)")
 # A statement table's unit declaration: "(In millions, except per share data)"
 _TABLE_SCALE_RE = re.compile(r"\bin (thousand|million|billion)s\b", re.IGNORECASE)
+# What follows "except" in a declaration is the unit of the exceptions, not of the table:
+# "(In millions, except number of shares, which are reflected in thousands)"
+_SCALE_EXCEPTION_RE = re.compile(r"\bexcept\b[^()]{0,120}$", re.IGNORECASE)
 
 
 class ProseFigure(NamedTuple):
@@ -86,15 +102,19 @@ class ProseFigure(NamedTuple):
 # Direction words that let prose state a negative metric as a magnitude ("52.22% below")
 _DECLINE_CUES = (
     r"below|beneath|under|lower|down|downside|drawdowns?|declines?|declined|decreases?|decreased"
-    r"|loss|losses|lose|loses|losing|lost|fell|drops?|dropped|negative|shortfall|c?var|net cash"
-    r"|outflows?"
+    r"|loss|losses|lose|loses|losing|lost|fell|drops?|dropped|negative|shortfall|c?var|net[- ]cash"
+    r"|value[- ]at[- ]risk"
+    r"|outflows?|discounts?|gap"
 )
 _RISE_CUES = r"above|higher|up|upside|gains?|rose|rises?|increases?|increased"
 _DIRECTION_CUE_RE = re.compile(
     rf"\b(?:(?P<decline>{_DECLINE_CUES})|(?P<rise>{_RISE_CUES}))\b", re.IGNORECASE
 )
-# A direction word only describes figures in its own sentence
-_SENTENCE_END_RE = re.compile(r"[.;!?](?=\s)|\n")
+# Metrics that are a loss by definition and never positive. Prose gives their size, with or
+# without a word for the direction: "the parametric estimate of 3.52%".
+_LOSS_METRIC_RE = re.compile(r"^(?:c?var_|max_drawdown|dist_from_52w_high)")
+# A direction word only describes figures in its own sentence. "vs." does not end one.
+_SENTENCE_END_RE = re.compile(r"(?:(?<!\bvs)\.|[;!?])(?=\s)|\n", re.IGNORECASE)
 # A fall stated on the figure itself: "fell 17.79%", "a decline of 17.79%", "17.79% downside"
 _FALL_BEFORE_RE = re.compile(
     r"\b(?:fell|dropped|declined|decreased|shrank|contracted|down|lost"
@@ -158,6 +178,22 @@ def normalize_and_compare_metric(
     return ok, rel_diff, abs_diff, common_unit
 
 
+def _is_confidence_level(text: str, value: float, start: int, end: int) -> bool:
+    if value not in (95.0, 99.0) and not (
+        value in (5.0, 1.0) and _WORST_BEFORE_RE.search(text, max(0, start - 12), start)
+    ):
+        return False
+    before = list(_TAIL_RISK_SCOPE_RE.finditer(text, max(0, start - 400), start))
+    after = _TAIL_RISK_SCOPE_RE.search(text, end, end + 400)
+    return bool(
+        _TAIL_RISK_RE.search(
+            text,
+            before[-1].end() if before else max(0, start - 400),
+            after.start() if after else end + 400,
+        )
+    )
+
+
 def _extract_prose_financial_figures(text: str) -> list[ProseFigure]:
     found: list[ProseFigure] = []
     for m in _PROSE_FIN_NUM_RE.finditer(text):
@@ -173,7 +209,7 @@ def _extract_prose_financial_figures(text: str) -> list[ProseFigure]:
             val = float(m.group("pnum").replace(",", ""))
             if m.group("psign"):
                 val = -val
-            if abs(val) in _BENIGN_PCT_CONSTANTS:
+            if _is_confidence_level(text, val, m.start(), m.end()):
                 continue
             found.append(ProseFigure(snippet, val, "pct", m.group("pnum"), None, *m.span()))
         elif m.group("xnum"):
@@ -221,12 +257,21 @@ def _fall_stated_on_figure(text: str, fig: ProseFigure) -> bool:
     )
 
 
+def _declared_scales(text: str, end: int) -> list[str]:
+    """Table units declared in `text` before `end`, in order."""
+    return [
+        m.group(1).lower()
+        for m in _TABLE_SCALE_RE.finditer(text, 0, end)
+        if not _SCALE_EXCEPTION_RE.search(text, max(0, m.start() - 130), m.start())
+    ]
+
+
 def _table_scale(chunk: FilingChunk, pos: int, chunks: Sequence[FilingChunk]) -> str | None:
     """Unit declared for the table holding a figure: in its own chunk before it, or else in the
     nearest earlier retrieved chunk of the same filing section (tables split across chunks)."""
-    before = list(_TABLE_SCALE_RE.finditer(chunk.content, 0, pos))
+    before = _declared_scales(chunk.content, pos)
     if before:
-        return before[-1].group(1).lower()
+        return before[-1]
     earlier = sorted(
         (
             c
@@ -239,9 +284,9 @@ def _table_scale(chunk: FilingChunk, pos: int, chunks: Sequence[FilingChunk]) ->
         reverse=True,
     )
     for c in earlier:
-        found = list(_TABLE_SCALE_RE.finditer(c.content))
+        found = _declared_scales(c.content, len(c.content))
         if found:
-            return found[-1].group(1).lower()
+            return found[-1]
     return None
 
 
@@ -335,12 +380,14 @@ def _figure_matches_ledger_or_chunks(
         fig.value, fig, ledger_values, rel_tolerance, pct_abs_tolerance, stated_fall=stated_fall
     ):
         return True
-    if (
-        fig.value > 0
-        and _states_decline(text, fig)
-        and _value_in_ledger(-fig.value, fig, ledger_values, rel_tolerance, pct_abs_tolerance)
-    ):
-        return True
+    if fig.value > 0:
+        losses = (
+            ledger_values
+            if _states_decline(text, fig)
+            else [mv for mv in ledger_values if _LOSS_METRIC_RE.match(mv.name)]
+        )
+        if _value_in_ledger(-fig.value, fig, losses, rel_tolerance, pct_abs_tolerance):
+            return True
 
     # 2. The same number at the same scale in the retrieved SEC filing text
     return _figure_in_filings(fig, chunks)
@@ -504,7 +551,12 @@ def verify_report_claims(
         else:
             unverified_numeric.append(finding)
 
-    if require_claims_when_evidence_present and ground_truth_metrics and not unique_claims:
+    covered_tickers = {
+        key.partition(":")[0]
+        for key, mv in ground_truth_metrics.items()
+        if mv.name != "risk_free_rate_pct"
+    }
+    if require_claims_when_evidence_present and covered_tickers and not unique_claims:
         unverified_numeric.append(
             "Report omitted structured `numeric_claims` despite non-empty verified metrics ledger."
         )
@@ -513,24 +565,61 @@ def verify_report_claims(
     unverified_prose_numeric: list[str] = []
     full_prose = f"{executive_summary}\n{report_markdown}".strip()
     # An empty ledger backs nothing: every prose figure must then come from the retrieved filings
-    if full_prose:
-        ledger_vals = list(ground_truth_metrics.values())
-        seen_prose: set[str] = set()
-        for fig in _extract_prose_financial_figures(full_prose):
-            if fig.snippet in seen_prose:
-                continue
-            seen_prose.add(fig.snippet)
-            if not _figure_matches_ledger_or_chunks(
-                fig=fig,
-                text=full_prose,
-                ledger_values=ledger_vals,
-                chunks=retrieved_chunks,
-                rel_tolerance=rel_tolerance,
-                pct_abs_tolerance=pct_abs_tolerance,
-            ):
-                unverified_prose_numeric.append(
-                    f"Unbacked prose figure '{fig.snippet}' not matched to verified ledger or retrieved SEC filings."
+    tickers = list(required_tickers) or sorted(
+        {key.split(":")[0] for key in ground_truth_metrics if "_vs_" not in key.split(":")[0]}
+    )
+    peer = len(tickers) > 1
+    # In a comparison a figure is checked against its own company's evidence. A spread between
+    # two companies ("NVDA_vs_AMD:...") backs a figure stated about either.
+    evidence: dict[str | None, tuple[list[MetricValue], list[FilingChunk]]] = {
+        ticker: (
+            [
+                mv
+                for key, mv in ground_truth_metrics.items()
+                if ticker in key.partition(":")[0].split("_vs_")
+            ],
+            [c for c in retrieved_chunks if c.ticker == ticker],
+        )
+        for ticker in (tickers if peer else ())
+    }
+    everything = (list(ground_truth_metrics.values()), list(retrieved_chunks))
+    misattributed = False
+    for passage in issuer_passages(full_prose, tickers):
+        figures = [
+            fig
+            for fig in _extract_prose_financial_figures(passage.context)
+            if passage.start <= fig.start < passage.end
+        ]
+        for fig in figures:
+
+            def backed(
+                ticker: str | None, fig: ProseFigure = fig, text: str = passage.context
+            ) -> bool:
+                ledger_vals, chunks = evidence.get(ticker, everything)
+                return _figure_matches_ledger_or_chunks(
+                    fig=fig,
+                    text=text,
+                    ledger_values=ledger_vals,
+                    chunks=chunks,
+                    rel_tolerance=rel_tolerance,
+                    pct_abs_tolerance=pct_abs_tolerance,
                 )
+
+            # A figure stated about no company in particular has to hold for each of them
+            owners = [passage.owner] if passage.owner or not peer else tickers
+            if all(backed(owner) for owner in owners):
+                continue
+            if passage.alternative and backed(passage.alternative):
+                continue
+            finding = f"Unbacked prose figure '{fig.snippet}'"
+            if peer:
+                finding += f" for {passage.owner or 'an unnamed issuer'}"
+            finding += " not matched to verified ledger or retrieved SEC filings."
+            holders = [ticker for ticker in tickers if backed(ticker)] if peer else []
+            if holders:
+                misattributed = True
+                finding += f" It is backed for {' and '.join(holders)}."
+            unverified_prose_numeric.append(finding)
 
     # Layer 2: Structured + inline prose citation audit
     valid_chunk_ids = {c.chunk_id for c in retrieved_chunks}
@@ -563,7 +652,7 @@ def verify_report_claims(
         f"No verified metrics for {ticker}: the data tools returned nothing, so no figure about "
         "it can be checked."
         for ticker in required_tickers
-        if not any(key.startswith(f"{ticker}:") for key in ground_truth_metrics)
+        if ticker not in covered_tickers
     ]
 
     total_numeric_checks = len(unique_claims) + len(unverified_prose_numeric) + len(evidence_gaps)
@@ -610,6 +699,12 @@ def verify_report_claims(
             "For each [PROSE_NUMERIC] figure: delete it, with its sentence if nothing is left to "
             "say, or put the ledger figure in its place. Do not write another computed or example "
             "figure instead."
+        )
+    if misattributed:
+        feedback_lines.append(
+            "A figure that is backed for another company is right but reads as a statement about "
+            "the wrong one: keep it, and put that company's ticker in the same clause, before "
+            "the figure."
         )
     for err in unverified_citations:
         feedback_lines.append(f"- [CITATION] {err}")

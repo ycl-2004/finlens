@@ -8,6 +8,7 @@ from collections.abc import Sequence
 
 import numpy as np
 
+from finlens.domain.attribution import issuer_passages
 from finlens.domain.schemas import CitationClaim, FilingChunk, MetricUnit, NumericClaim
 from finlens.evals.schemas import (
     AblationReport,
@@ -100,23 +101,28 @@ def score_expected_metrics(
 ) -> tuple[int, int]:
     """Score how many ground-truth ExpectedMetricTargets were accurately reported.
 
-    Checks structured `numeric_claims` first, and falls back to prose numeric extraction
-    (so baseline outputs that don't always emit perfect source_metric_ids are still judged fairly).
+    A comparison must state the answer under the right ticker in the visible text.
+    A correct sidecar cannot rescue a report that attributes figures to the wrong company.
     """
     if not expected_targets:
         return 0, 0
 
-    prose_candidates = extract_prose_candidates(report_markdown)
+    tickers = sorted({t.metric_key.partition(":")[0] for t in expected_targets})
+    by_issuer: dict[str, list[tuple[float, str]]] = {tk: [] for tk in tickers}
+    for passage in issuer_passages(report_markdown, tickers):
+        candidates = extract_prose_candidates(passage.text)
+        for issuer in {passage.owner, passage.alternative}:
+            if issuer:
+                by_issuer[issuer].extend(candidates)
     matched = 0
 
     for target in expected_targets:
         found = False
         # 1. Check structured numeric claims
-        for claim in numeric_claims:
+        for claim in numeric_claims if len(tickers) == 1 else ():
             key_matches = (
                 claim.source_metric_id == target.metric_key
                 or claim.source_metric_id == target.provenance_id
-                or claim.metric_name == target.metric_key.split(":")[-1]
             )
             if key_matches and values_match_within_tolerance(
                 reported=claim.reported_value,
@@ -131,7 +137,7 @@ def score_expected_metrics(
 
         # 2. Fair fallback against parsed report prose numbers
         if not found:
-            for val, kind in prose_candidates:
+            for val, kind in by_issuer[target.metric_key.partition(":")[0]]:
                 candidate_unit: MetricUnit | None = None
                 if kind == "pct" and target.unit == "pct":
                     candidate_unit = "pct"
