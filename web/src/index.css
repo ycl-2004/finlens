@@ -5,6 +5,8 @@
   --color-page: #f6f8fa;
   --color-surface: #ffffff;
   --color-line: #e3e8ee;
+  --color-hairline: #eef1f4;
+  --color-axis: #d5dbe1;
   --color-ink: #1a1f36;
   --color-muted: #5b6478;
   --color-faint: #8792a2;
@@ -13,6 +15,10 @@
   --color-caution: #7a5a00;
   --color-caution-surface: #fff8e6;
   --color-caution-line: #f1d48a;
+  --color-series-1: #257de0;
+  --color-series-2: #f47230;
+  --color-series-3: #00b894;
+  --color-series-4: #f2a600;
   --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", sans-serif;
 }
 
