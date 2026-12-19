@@ -75,6 +75,11 @@ def derive_dcf_inputs(
     )
     growth_formula = f"clamp(0.5 * historical_revenue_cagr, {growth_low:.0%}, {growth_high:.0%})"
     notes: list[str] = []
+    if market.sector is None:
+        notes.append(
+            "The company's sector is unavailable, so a bank or insurer, which a DCF does not suit, "
+            "would not be recognized."
+        )
 
     def skipped(skip: DCFSkip, reason: str) -> DCFPlan:
         return DCFPlan(None, wacc_formula, growth_formula, [reason], skip)
@@ -277,7 +282,10 @@ def reverse_dcf(inputs: ReverseDCFInputs) -> ReverseDCFResult:
         else:
             warning = "The implied rate could not reproduce the supplied price."
     else:
-        warning = f"No implied growth rate within ({GROWTH_MIN:.0%}, {GROWTH_MAX:.0%}) for these assumptions."
+        warning = (
+            f"No FCF growth between {GROWTH_MIN:.0%} and {GROWTH_MAX:.0%} a year explains this price "
+            "under these assumptions."
+        )
     return ReverseDCFResult(
         inputs=inputs,
         implied_growth_rate=rate,
