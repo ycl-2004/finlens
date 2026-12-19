@@ -27,7 +27,9 @@ ANNUAL_FORMS = frozenset({"10-K", "10-K/A"})
 
 _SCALES = {"Thousands": 1e3, "Millions": 1e6, "Billions": 1e9}
 _ENTITY_AXIS = "dei_LegalEntityAxis"
-_HEADER_DATE = re.compile(r"([A-Z][a-z]{2})\.? (\d{1,2}), (\d{4})")
+_HEADER_DATE = re.compile(
+    r"(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.? (\d{1,2}), (\d{4})"
+)
 BALANCE_SHEET_TITLE = re.compile(
     r"balance sheet|financial (condition|position)|statements? of condition|assets and liabilities",
     re.IGNORECASE,
@@ -118,7 +120,13 @@ class StatementPage(HTMLParser):
             if kind == "text" or not re.search(r"\d", digits):
                 self._values.append(None)
             else:
-                self._values.append(float(digits) * self.scale * (-1 if "(" in text else 1))
+                try:
+                    amount = float(digits)
+                except ValueError:
+                    self._values.append(None)
+                else:
+                    neg = "(" in text or text.lstrip().startswith(("-", "\u2212"))
+                    self._values.append(amount * self.scale * (-1 if neg else 1))
 
     def _end_row(self) -> None:
         if self._is_member_row:

@@ -89,7 +89,10 @@ def derive_dcf_inputs(
             "DCF skipped because TTM free cash flow is non-positive. "
             "An older annual figure cannot establish a positive starting cash flow."
         )
-    base_fcf = ttm_fcf if ttm_fcf is not None else latest.free_cash_flow
+    fy_fcf = latest.free_cash_flow
+    if fy_fcf is None and latest.operating_cash_flow is not None and latest.capex is not None:
+        fy_fcf = latest.operating_cash_flow - abs(latest.capex)
+    base_fcf = ttm_fcf if ttm_fcf is not None else fy_fcf
     if ttm_fcf is None and base_fcf is not None:
         notes.append(
             f"DCF uses FY{latest.fiscal_year} free cash flow because TTM FCF is unavailable."
@@ -285,8 +288,10 @@ def compute_dcf_valuation(
     for dw in wacc_deltas:
         w = inputs.wacc if dw == 0 else round(inputs.wacc + dw, 6)
         if inputs.exit_multiple is not None:
+            if w <= 0.0:
+                continue
             for factor in (0.8, 0.9, 1.0, 1.1, 1.2):
-                multiple = terminal * factor
+                multiple = round(terminal * factor, 4)
                 price = _project(inputs, rates, w, multiple).price
                 exit_grid.append(
                     ExitSensitivityCell(
@@ -411,12 +416,16 @@ def compute_valuation_multiples(
     metrics: dict[str, MetricValue] = {}
     period = f"FY{statement.fiscal_year}"
 
-    market_cap = market.market_cap
+    market_cap = (
+        market.market_cap if market.market_cap is not None and market.market_cap > 0.0 else None
+    )
     market_cap_formula: str | None = None
     if (
         market_cap is None
         and market.current_price is not None
+        and market.current_price > 0.0
         and statement.diluted_shares is not None
+        and statement.diluted_shares > 0.0
     ):
         market_cap = market.current_price * statement.diluted_shares
         market_cap_formula = "current_price * diluted_shares"

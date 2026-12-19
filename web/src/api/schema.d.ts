@@ -1027,6 +1027,19 @@ export interface components {
             items: components["schemas"]["FilingChunk"][];
             /** Total */
             total: number;
+            /**
+             * Indexed Total
+             * @default 0
+             */
+            indexed_total: number;
+            /** Available Filing Types */
+            available_filing_types?: ("10-K" | "10-Q" | "8-K")[];
+            /** Available Sections */
+            available_sections?: string[];
+            /** Filing Dates */
+            filing_dates?: {
+                [key: string]: string;
+            };
             /** Offset */
             offset: number;
             /** Limit */

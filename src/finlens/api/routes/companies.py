@@ -122,7 +122,7 @@ async def live_snapshot(ticker: Ticker, request: Request) -> LiveSnapshot:
         state = await runtime.live_snapshot(ticker)
     except KeyError as exc:
         raise HTTPException(404, "Unknown SEC ticker.") from exc
-    except (httpx.HTTPError, TimeoutError) as exc:
+    except (httpx.HTTPError, TimeoutError, ValueError) as exc:
         raise HTTPException(503, "Cannot resolve the ticker with SEC.") from exc
     if not state["annual_history"] and not state["quarterly_history"] and not state["price_series"]:
         raise HTTPException(503, "No usable company financials or prices returned.")

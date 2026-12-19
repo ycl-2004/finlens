@@ -1412,7 +1412,8 @@
                 {
                   "type": "string",
                   "minLength": 1,
-                  "maxLength": 80
+                  "maxLength": 80,
+                  "pattern": "^[^\\x00]+$"
                 },
                 {
                   "type": "null"
@@ -1430,7 +1431,8 @@
                 {
                   "type": "string",
                   "minLength": 1,
-                  "maxLength": 200
+                  "maxLength": 200,
+                  "pattern": "^[^\\x00]+$"
                 },
                 {
                   "type": "null"
@@ -1448,7 +1450,8 @@
                 {
                   "type": "string",
                   "minLength": 1,
-                  "maxLength": 256
+                  "maxLength": 256,
+                  "pattern": "^[^\\x00]+$"
                 },
                 {
                   "type": "null"
@@ -3223,14 +3226,57 @@
           },
           "total": {
             "type": "integer",
+            "minimum": 0.0,
             "title": "Total"
+          },
+          "indexed_total": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Indexed Total",
+            "default": 0
+          },
+          "available_filing_types": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "10-K",
+                "10-Q",
+                "8-K"
+              ]
+            },
+            "type": "array",
+            "title": "Available Filing Types"
+          },
+          "available_sections": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Available Sections"
+          },
+          "filing_dates": {
+            "additionalProperties": {
+              "type": "string",
+              "format": "date"
+            },
+            "propertyNames": {
+              "enum": [
+                "10-K",
+                "10-Q",
+                "8-K"
+              ]
+            },
+            "type": "object",
+            "title": "Filing Dates"
           },
           "offset": {
             "type": "integer",
+            "minimum": 0.0,
             "title": "Offset"
           },
           "limit": {
             "type": "integer",
+            "minimum": 1.0,
             "title": "Limit"
           }
         },

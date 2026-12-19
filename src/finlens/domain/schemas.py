@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import date, datetime
 from typing import Annotated, Literal, Self
 
@@ -10,9 +11,20 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from finlens.domain.tickers import Ticker
 
 AnalysisMode = Literal["single_stock", "peer_compare", "filing_diff"]
+FilingType = Literal["10-K", "10-Q", "8-K"]
 VerificationStatus = Literal["verified", "needs_revision", "flagged", "skipped"]
 ProvenanceSource = Literal["sec_xbrl", "sec_filing", "yfinance", "nasdaq", "fred", "computed"]
 MetricUnit = Literal["USD", "USD_M", "USD_B", "ratio", "pct", "shares", "multiple", "days"]
+
+_ITEM_SORT_RE = re.compile(r"^Item(\d+)([A-Z]?)$", re.IGNORECASE)
+
+
+def section_sort_key(section: str) -> tuple[int, int, str]:
+    """Order SEC sections naturally: Item1, Item1A, Item1B, Item2, ..., Item15, then others."""
+    match = _ITEM_SORT_RE.match(section)
+    if match:
+        return (0, int(match.group(1)), match.group(2).upper())
+    return (1, 0, section.lower())
 
 
 class Provenance(BaseModel):
@@ -29,7 +41,7 @@ class Provenance(BaseModel):
 class MetricValue(BaseModel):
     """Single numeric metric with explicit unit, period, and provenance."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     name: str = Field(min_length=1)
     value: float
@@ -51,7 +63,7 @@ class CompanyIdentity(BaseModel):
 class FinancialStatement(BaseModel):
     """Normalized SEC statement. Monetary amounts are USD, except per-share EPS."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     ticker: str
     cik: str = Field(pattern=r"^\d{10}$")
@@ -122,7 +134,7 @@ class PriceBar(BaseModel):
 class MarketSnapshot(BaseModel):
     """Current market valuation context and historical price series."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     ticker: str
     as_of_date: date
@@ -305,7 +317,7 @@ class DCFSensitivityCell(BaseModel):
 class DCFResult(BaseModel):
     """Deterministic DCF valuation output with full sensitivity matrix."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     ticker: str
     as_of_date: date
@@ -326,7 +338,7 @@ class DCFResult(BaseModel):
 class RiskMetrics(BaseModel):
     """Deterministic quantitative risk profile over historical returns."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     ticker: str
     benchmark: str = "SPY"
@@ -362,7 +374,7 @@ class FilingChunk(BaseModel):
 class NumericClaim(BaseModel):
     """Explicit numeric statement emitted by Synthesizer for deterministic verification."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     claim_text: str
     metric_name: str
@@ -486,10 +498,10 @@ class EquityResearchReport(BaseModel):
 
 class FilingSearch(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
-    filing_type: Literal["10-K", "10-Q", "8-K"] | None = None
-    section: str | None = Field(default=None, min_length=1, max_length=80)
-    chunk_id: str | None = Field(default=None, min_length=1, max_length=200)
-    q: str | None = Field(default=None, min_length=1, max_length=256)
+    filing_type: FilingType | None = None
+    section: str | None = Field(default=None, min_length=1, max_length=80, pattern=r"^[^\x00]+$")
+    chunk_id: str | None = Field(default=None, min_length=1, max_length=200, pattern=r"^[^\x00]+$")
+    q: str | None = Field(default=None, min_length=1, max_length=256, pattern=r"^[^\x00]+$")
     offset: int = Field(default=0, ge=0, le=2_147_483_647)
     limit: int = Field(default=20, ge=1, le=100)
 
@@ -498,6 +510,10 @@ class FilingPage(BaseModel):
     model_config = ConfigDict(extra="forbid")
     ticker: str
     items: list[FilingChunk]
-    total: int
-    offset: int
-    limit: int
+    total: int = Field(ge=0)
+    indexed_total: int = Field(default=0, ge=0)
+    available_filing_types: list[FilingType] = Field(default_factory=list)
+    available_sections: list[str] = Field(default_factory=list)
+    filing_dates: dict[FilingType, date] = Field(default_factory=dict)
+    offset: int = Field(ge=0)
+    limit: int = Field(ge=1)

@@ -32,10 +32,8 @@ def compute_risk_metrics(
             f"At least 3 price bars are required to compute risk metrics for {ticker}."
         )
 
-    ordered = sorted(
-        [b for b in bars if math.isfinite(b.adj_close) and b.adj_close > 0.0],
-        key=lambda b: b.trade_date,
-    )
+    deduped = {b.trade_date: b for b in bars if math.isfinite(b.adj_close) and b.adj_close > 0.0}
+    ordered = [deduped[d] for d in sorted(deduped)]
     if len(ordered) < 3:
         raise ValueError(f"Insufficient valid positive price bars for {ticker}.")
     as_of_date = ordered[-1].trade_date

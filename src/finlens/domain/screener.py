@@ -87,13 +87,13 @@ class CompanyDetail(CompanyMatch):
         warnings = []
         if self.sector is None or self.industry is None:
             warnings.append("Nasdaq classification incomplete for the primary ticker.")
-        if self.metrics["market_cap_usd"] is None:
+        if self.metrics.get("market_cap_usd") is None:
             warnings.append("No positive Nasdaq market cap for the primary ticker.")
         if self.coverage in ("none", "stale"):
             warnings.append("No current readable SEC 10-K. Financial metrics omitted.")
         else:
             for name in ("net_income_usd", "ttm_net_income_usd"):
-                income = self.metrics[name]
+                income = self.metrics.get(name)
                 if income is not None and income <= 0:
                     warnings.append(f"Non-positive {name}. Corresponding P/E omitted.")
             missing = [k for k, v in self.metrics.items() if v is None]
@@ -206,7 +206,8 @@ def screen_company(
     no_annual_reason: str = "us_gaap_no_10k_annual",
 ) -> CompanyDetail:
     """Compute the same ratios as analysis, excluding expired financials from screening."""
-    latest = annuals[-1] if annuals else None
+    ordered_annuals = sorted(annuals, key=lambda s: s.fiscal_year)
+    latest = ordered_annuals[-1] if ordered_annuals else None
     current = latest is not None and is_current(latest.period_end, market.as_of_date)
     ttm = (
         compute_ttm_and_quarterly_metrics(quarters, latest_annual_end=latest.period_end)
@@ -229,16 +230,16 @@ def screen_company(
         reasons.append("latest_10k_older_than_18m")
     else:
         reasons.extend(f"missing:{key}" for key in CORE_FIELDS if getattr(latest, key) is None)
-        if len(annuals) < 3:
+        if len(ordered_annuals) < 3:
             reasons.append("under_3_years")
         if not ttm_available:
             reasons.append("no_ttm")
         coverage = "partial" if reasons else "full"
-        details.update(compute_financial_ratios(annuals).metrics)
+        details.update(compute_financial_ratios(ordered_annuals).metrics)
         if ttm is not None:
             details.update(ttm.metrics)
         details.update(compute_valuation_multiples(latest, market, ttm=ttm, market_source="nasdaq"))
-    if not current and market.market_cap is not None:
+    if not current and market.market_cap is not None and market.market_cap > 0.0:
         details["market_cap_usd"] = market_cap_metric(market, market.market_cap, "nasdaq")
     return CompanyDetail(
         **identity.model_dump(),
