@@ -8,6 +8,7 @@ import math
 import re
 import threading
 import time
+from collections.abc import Sequence
 from datetime import date
 from typing import Any, Literal, NamedTuple
 from xml.etree import ElementTree
@@ -20,6 +21,12 @@ from finlens.domain.schemas import (
     AnnualFinancialStatement,
     CompanyIdentity,
     QuarterlyFinancialStatement,
+)
+from finlens.domain.splits import (
+    SplitEvent,
+    detect_stock_splits,
+    format_split_factor,
+    split_multiplier,
 )
 from finlens.domain.tickers import canonical_ticker
 from finlens.providers.sec_statements import (
@@ -105,8 +112,24 @@ _GAAP_TAG_SPECS: tuple[tuple[str, str, bool, tuple[str, ...]], ...] = (
             "AvailableForSaleSecuritiesDebtSecuritiesCurrent",
         ),
     ),
-    ("diluted_shares", "shares", True, ("WeightedAverageNumberOfDilutedSharesOutstanding",)),
-    ("eps_diluted", "USD/shares", True, ("EarningsPerShareDiluted",)),
+    (
+        "diluted_shares",
+        "shares",
+        True,
+        (
+            "WeightedAverageNumberOfDilutedSharesOutstanding",
+            "WeightedAverageNumberOfShareOutstandingBasicAndDiluted",
+        ),
+    ),
+    (
+        "eps_diluted",
+        "USD/shares",
+        True,
+        (
+            "EarningsPerShareDiluted",
+            "EarningsPerShareBasicAndDiluted",
+        ),
+    ),
     (
         "depreciation_and_amortization",
         "USD",
@@ -581,6 +604,36 @@ def _cash_with_investments(
     return cash
 
 
+def _apply_split_restatement(
+    values: dict[str, float | None],
+    source_tags: dict[str, str],
+    field_filed_dates: dict[str, date],
+    events: Sequence[SplitEvent],
+) -> None:
+    """Restate pre-split diluted shares and EPS onto the latest filing's share basis."""
+    if not events:
+        return
+    shares = values.get("diluted_shares")
+    shares_filed = field_filed_dates.get("diluted_shares")
+    if shares is not None and shares_filed is not None:
+        mult = split_multiplier(shares_filed, events)
+        if abs(mult - 1.0) > 1e-6:
+            adjusted = shares * mult
+            values["diluted_shares"] = (
+                float(round(adjusted)) if abs(adjusted) >= 1000.0 else round(adjusted, 4)
+            )
+            tag = source_tags.get("diluted_shares", "diluted_shares")
+            source_tags["diluted_shares"] = f"{tag}(split_adj:{format_split_factor(mult)})"
+    eps = values.get("eps_diluted")
+    eps_filed = field_filed_dates.get("eps_diluted")
+    if eps is not None and eps_filed is not None:
+        mult = split_multiplier(eps_filed, events)
+        if abs(mult - 1.0) > 1e-6:
+            values["eps_diluted"] = round(eps / mult, 4)
+            tag = source_tags.get("eps_diluted", "eps_diluted")
+            source_tags["eps_diluted"] = f"{tag}(split_adj:{format_split_factor(mult)})"
+
+
 def parse_companyfacts_to_annual_statements(
     *,
     ticker: str,
@@ -631,6 +684,7 @@ def parse_companyfacts_to_annual_statements(
                     year_bucket[field_name] = (filed_dt, end_dt, float(val), tag)
 
     debt_by_date = _total_debt_by_date(us_gaap)
+    split_events = detect_stock_splits(us_gaap)
     statements: list[AnnualFinancialStatement] = []
     for fy in sorted(by_year.keys()):
         bucket = by_year[fy]
@@ -653,6 +707,12 @@ def parse_companyfacts_to_annual_statements(
                 source_tags[field_name] = bucket[field_name][3]
             else:
                 values[field_name] = None
+        _apply_split_restatement(
+            values,
+            source_tags,
+            {name: entry[0] for name, entry in bucket.items()},
+            split_events,
+        )
 
         fcf: float | None = None
         ocf = values.get("operating_cash_flow")
@@ -765,6 +825,7 @@ def parse_companyfacts_to_quarterly_statements(
     ]
     balances.append("total_debt")
     debt_by_date = _total_debt_by_date(us_gaap, _PERIODIC_FORMS)
+    split_events = detect_stock_splits(us_gaap)
 
     # Standalone single-quarter buckets keyed by exact period_end date:
     # period_end -> field -> (filed_date, value, tag)
@@ -840,6 +901,12 @@ def parse_companyfacts_to_quarterly_statements(
         latest_filed = max(entry[0] for entry in bucket.values())
         tags = {name: entry[2] for name, entry in bucket.items()}
         values: dict[str, float | None] = {name: entry[1] for name, entry in bucket.items()}
+        _apply_split_restatement(
+            values,
+            tags,
+            {name: entry[0] for name, entry in bucket.items()},
+            split_events,
+        )
         values["gross_profit"] = _gross_profit(values, tags)
         values["cash_and_equivalents"] = _cash_with_investments(values, tags)
         values.pop("short_term_investments", None)
