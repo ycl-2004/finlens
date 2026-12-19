@@ -497,41 +497,79 @@ def test_eps_only_split_fallback_with_stable_net_income() -> None:
     assert [(e.effective_filed_date, e.factor) for e in events] == [(date(2023, 2, 3), 20.0)]
 
 
+def _restated_year(
+    shares: tuple[float, float],
+    eps: tuple[float, float],
+    net_income: tuple[float, float] = (80e6, 80e6),
+) -> dict[str, Any]:
+    """FY2023 as printed by the 10-K filed in 2024 and again by the one filed in 2025."""
+
+    def restated(unit: str, values: tuple[float, float]) -> dict[str, Any]:
+        return {
+            "units": {
+                unit: [
+                    _fact(val, start="2023-01-01", end="2023-12-31", filed=filed, fy=2023)
+                    for val, filed in zip(values, ("2024-03-01", "2025-03-01"), strict=True)
+                ]
+            }
+        }
+
+    return {
+        "NetIncomeLoss": restated("USD", net_income),
+        "WeightedAverageNumberOfDilutedSharesOutstanding": restated("shares", shares),
+        "EarningsPerShareDiluted": restated("USD/shares", eps),
+    }
+
+
 def test_recurring_stock_dividend_detected_cleanly() -> None:
     """TR-style recurring 3% stock dividend restates prior years by 1.03x each year."""
-    us_gaap = {
-        "NetIncomeLoss": {
-            "units": {
-                "USD": [
-                    _fact(80e6, start="2023-01-01", end="2023-12-31", filed="2024-03-01", fy=2023),
-                    _fact(80e6, start="2023-01-01", end="2023-12-31", filed="2025-03-01", fy=2023),
-                ]
-            }
-        },
-        "WeightedAverageNumberOfSharesOutstandingBasic": {
-            "units": {
-                "shares": [
-                    _fact(
-                        70_000_000,
-                        start="2023-01-01",
-                        end="2023-12-31",
-                        filed="2024-03-01",
-                        fy=2023,
-                    ),
-                    _fact(
-                        72_100_000,
-                        start="2023-01-01",
-                        end="2023-12-31",
-                        filed="2025-03-01",
-                        fy=2023,
-                    ),
-                ]
-            }
-        },
+    events = detect_stock_splits(_restated_year((70_000_000, 72_100_000), (1.14, 1.11)))
+    assert [e.factor for e in events] == [pytest.approx(1.03, rel=1e-4)]
+
+
+@pytest.mark.parametrize(
+    "shares",
+    [
+        (161_263, 161_263_000),  # WT: thousands tagged as shares, corrected a year later
+        (12_345_000, 12_345),  # BEEM: the reverse
+        (54_800_000, 58_400_000),  # TDG: shares recounted, EPS stands
+        (30_000_000, 60_000_000),  # even a plain 2x is no split while EPS stands
+    ],
+)
+def test_share_change_without_an_eps_change_is_not_a_split(shares: tuple[float, float]) -> None:
+    us_gaap = _restated_year(shares, (0.77, 0.77))
+    assert detect_stock_splits(us_gaap) == []
+    us_gaap["Revenues"] = {
+        "units": {
+            "USD": [_fact(9e8, start="2023-01-01", end="2023-12-31", filed="2024-03-01", fy=2023)]
+        }
     }
-    events = detect_stock_splits(us_gaap)
-    assert len(events) == 1
-    assert events[0].factor == pytest.approx(1.03, rel=1e-4)
+    (year,) = parse_companyfacts_to_annual_statements(
+        ticker="ACME", cik="0000000001", payload=_payload(us_gaap), years=5
+    )
+    assert year.eps_diluted == 0.77
+    assert year.diluted_shares == shares[1]
+
+
+def test_share_ratio_without_eps_counts_only_as_a_plain_split() -> None:
+    """No usable EPS: 1:20 is a split, a factor of 1,000 or an odd ratio is not."""
+
+    def factors(new: float) -> list[float]:
+        us_gaap = _restated_year((40_000_000, new), (-0.02, -0.4))
+        return [e.factor for e in detect_stock_splits(us_gaap)]
+
+    assert factors(2_000_000) == [0.05]
+    assert factors(40_000) == []
+    assert factors(27_800_000) == []
+    assert factors(43_000_000) == []
+
+
+def test_reorganization_that_restates_net_income_keeps_its_large_share_ratio() -> None:
+    """SIRI-style: the merger restates net income too, so EPS follows the shares only roughly."""
+    events = detect_stock_splits(
+        _restated_year((3_990e6, 368e6), (0.31, 2.96), net_income=(1_213e6, 908e6))
+    )
+    assert [e.factor for e in events] == [pytest.approx(368 / 3990, rel=1e-4)]
 
 
 def test_negative_revenue_omits_margins_and_ttm_margins() -> None:
