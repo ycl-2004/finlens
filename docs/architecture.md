@@ -19,7 +19,7 @@ A live single-company snapshot shares the financial and risk workers with report
 
 `domain/charts.py` formats statement history and rebases adjusted closes on the first date shared with SPY. Annual and quarterly series travel through the graph reducers, streaming state and archive JSON. `agents/market.py` handles selectable price windows independently of the one-year risk calculation. Consensus calls use the Yahoo adapter only when requested. Filing browsing and keyword search use one PostgreSQL snapshot and require no embeddings or ingestion.
 
-The forward, three-scenario and reverse endpoints all use `domain/valuation.py` and its unrounded projection function. Scenario overrides preserve the company, balance sheet, starting FCF, share count and horizon. `domain/attribution.py` assigns each clause and table cell of a comparison to a company, for the verifier and the benchmark scorer alike.
+The forward, three-scenario and reverse endpoints all use `domain/valuation.py` and its unrounded projection function. The fundamentals worker turns the same `DCFPlan` into the DCF of the report and into `forecasts[ticker]` of the snapshot: the default cases, or a code for why there are none. Reports leave that field out. Scenario overrides preserve the company, balance sheet, starting FCF, share count and horizon. `domain/attribution.py` assigns each clause and table cell of a comparison to a company, for the verifier and the benchmark scorer alike.
 
 ## Report lifecycle
 
