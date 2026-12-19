@@ -7,10 +7,18 @@ from collections.abc import Sequence
 from datetime import date
 from typing import Literal, cast
 
-from finlens.domain.schemas import FilingChunk, FilingPage, FilingSearch
+from finlens.domain.schemas import (
+    FilingChunk,
+    FilingPage,
+    FilingSearch,
+    FilingType,
+    section_sort_key,
+)
+from finlens.domain.tickers import canonical_ticker
 from finlens.storage.db import DatabaseManager
 
 _FTS_TERM_RE = re.compile(r"[a-zA-Z0-9]+")
+_FORM_ORDER: tuple[FilingType, ...] = ("10-K", "10-Q", "8-K")
 
 
 def _format_pgvector(vec: Sequence[float]) -> str:
@@ -54,7 +62,9 @@ class FilingRepository:
         with self._db.connection() as conn:
             with conn.cursor() as cur:
                 if replace_existing:
-                    for tk, form in sorted({(c.ticker.upper(), c.filing_type) for c in chunks}):
+                    for tk, form in sorted(
+                        {(canonical_ticker(c.ticker), c.filing_type) for c in chunks}
+                    ):
                         cur.execute(
                             "DELETE FROM filing_chunks WHERE ticker = %s AND filing_type = %s",
                             (tk, form),
@@ -65,7 +75,7 @@ class FilingRepository:
                         sql,
                         (
                             chunk.chunk_id,
-                            chunk.ticker.upper(),
+                            canonical_ticker(chunk.ticker),
                             chunk.cik,
                             chunk.filing_type,
                             chunk.filing_date,
@@ -85,7 +95,7 @@ class FilingRepository:
             cur.execute(
                 "SELECT filing_type, MAX(filing_date) AS latest FROM filing_chunks "
                 "WHERE ticker = %s GROUP BY filing_type",
-                (ticker.upper(),),
+                (canonical_ticker(ticker),),
             )
             return {
                 str(row["filing_type"]): row["latest"]
@@ -117,9 +127,10 @@ class FilingRepository:
         )
 
     def browse(self, ticker: str, query: FilingSearch) -> FilingPage:
-        """Read only stored text. Keep page and count on one SQL snapshot, even past the last row."""
+        """Read only stored text. Keep page, counts and facets on one repeatable-read snapshot."""
+        symbol = canonical_ticker(ticker)
         clauses = ["ticker = %s"]
-        params: list[object] = [ticker.upper()]
+        params: list[object] = [symbol]
         for column in ("filing_type", "section", "chunk_id"):
             value = getattr(query, column)
             if value is not None:
@@ -144,12 +155,64 @@ class FilingRepository:
             ORDER BY filing_date DESC, filing_type, section, chunk_index, chunk_id
         """
         with self._db.connection() as conn, conn.cursor() as cur:
+            cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            cur.execute(
+                "SELECT filing_type, count(*) AS chunks, MAX(filing_date) AS latest "
+                "FROM filing_chunks WHERE ticker = %s GROUP BY filing_type",
+                (symbol,),
+            )
+            form_rows = cur.fetchall()
+            indexed_total = sum(int(str(row["chunks"])) for row in form_rows)
+            dates_by_form: dict[FilingType, date] = {}
+            for row in form_rows:
+                raw_form = str(row["filing_type"])
+                raw_dt = row["latest"]
+                if isinstance(raw_dt, date):
+                    for form in _FORM_ORDER:
+                        if raw_form == form:
+                            dates_by_form[form] = raw_dt
+                            break
+            available_filing_types = [form for form in _FORM_ORDER if form in dates_by_form]
+
+            if indexed_total == 0:
+                return FilingPage(
+                    ticker=symbol,
+                    items=[],
+                    total=0,
+                    indexed_total=0,
+                    available_filing_types=[],
+                    available_sections=[],
+                    filing_dates={},
+                    limit=query.limit,
+                    offset=query.offset,
+                )
+
+            if query.filing_type is not None:
+                cur.execute(
+                    "SELECT DISTINCT section FROM filing_chunks "
+                    "WHERE ticker = %s AND filing_type = %s",
+                    (symbol, query.filing_type),
+                )
+            else:
+                cur.execute(
+                    "SELECT DISTINCT section FROM filing_chunks WHERE ticker = %s",
+                    (symbol,),
+                )
+            available_sections = sorted(
+                (str(row["section"]) for row in cur.fetchall()),
+                key=section_sort_key,
+            )
+
             cur.execute(sql, (*params, query.limit, query.offset))
             rows = cur.fetchall()
         return FilingPage(
-            ticker=ticker.upper(),
+            ticker=symbol,
             items=[self._row_to_chunk(row) for row in rows if row["chunk_id"]],
             total=int(str(rows[0]["n"])),
+            indexed_total=indexed_total,
+            available_filing_types=available_filing_types,
+            available_sections=available_sections,
+            filing_dates=dates_by_form,
             limit=query.limit,
             offset=query.offset,
         )
@@ -173,7 +236,7 @@ class FilingRepository:
         params: list[object] = []
         if ticker:
             clauses.append("ticker = %s")
-            params.append(ticker.upper())
+            params.append(canonical_ticker(ticker))
         if filing_types:
             clauses.append("filing_type = ANY(%s)")
             params.append(list(filing_types))
@@ -223,7 +286,7 @@ class FilingRepository:
         params: list[object] = [or_query]
         if ticker:
             clauses.append("ticker = %s")
-            params.append(ticker.upper())
+            params.append(canonical_ticker(ticker))
         if filing_types:
             clauses.append("filing_type = ANY(%s)")
             params.append(list(filing_types))

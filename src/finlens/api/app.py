@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Sequence
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import Any
 
@@ -93,8 +93,12 @@ def create_app(
             await services.jobs.close()
             if catalog:
                 catalog.scheduled = False
-                if catalog.task:
-                    await catalog.task
+                if catalog.task and not catalog.task.done():
+                    catalog.task.cancel()
+                    with suppress(TimeoutError):
+                        await asyncio.wait_for(
+                            asyncio.gather(catalog.task, return_exceptions=True), timeout=5.0
+                        )
 
     app = FastAPI(
         lifespan=lifespan,

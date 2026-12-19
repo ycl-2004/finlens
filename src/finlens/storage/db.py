@@ -38,6 +38,9 @@ CREATE TABLE IF NOT EXISTS filing_chunks (
 CREATE INDEX IF NOT EXISTS idx_filing_chunks_ticker_date
     ON filing_chunks (ticker, filing_date DESC);
 
+CREATE INDEX IF NOT EXISTS idx_filing_chunks_ticker_type_date
+    ON filing_chunks (ticker, filing_type, filing_date DESC);
+
 CREATE INDEX IF NOT EXISTS idx_filing_chunks_tsv
     ON filing_chunks USING GIN (content_tsv);
 

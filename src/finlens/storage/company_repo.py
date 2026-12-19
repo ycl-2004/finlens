@@ -181,13 +181,14 @@ class CompanyRepository:
 
     def annual_periods(self, tickers: list[str]) -> tuple[date, dict[str, date | None]]:
         """Read only the most recent annual periods for all requested share classes."""
+        symbols = [canonical_ticker(t) for t in tickers]
         with self._snapshot() as (cur, snapshot_date):
             cur.execute(
                 """
                 SELECT symbol, latest_fy_end FROM company_screen, unnest(tickers) AS symbol
                 WHERE tickers && %(symbols)s::text[] AND symbol = ANY(%(symbols)s::text[])
                 """,
-                {"symbols": tickers},
+                {"symbols": symbols},
             )
             periods = {str(row["symbol"]): cast(date | None, row["latest_fy_end"]) for row in cur}
         return snapshot_date, periods

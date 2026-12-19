@@ -176,41 +176,43 @@ def compute_financial_ratios(statements: list[AnnualFinancialStatement]) -> Rati
         f"Missing operating cash flow or CapEx for {period}; FCF omitted.",
     )
 
-    # Margins (in percentage points, e.g., 75.0 means 75.0%)
-    gross_margin = _safe_div(latest.gross_profit, latest.revenue)
+    # Margins (in percentage points, e.g., 75.0 means 75.0%); require positive revenue so a
+    # negative-revenue filer never reports an inverted positive margin on a net loss.
+    positive_rev = latest.revenue if latest.revenue is not None and latest.revenue > 0.0 else None
+    gross_margin = _safe_div(latest.gross_profit, positive_rev)
     record(
         "gross_margin_pct",
         None if gross_margin is None else gross_margin * 100.0,
         "pct",
         "(gross_profit / revenue) * 100",
-        f"Missing gross_profit or revenue for {period}; gross_margin_pct omitted.",
+        f"Missing gross_profit or non-positive revenue for {period}; gross_margin_pct omitted.",
     )
 
-    operating_margin = _safe_div(latest.operating_income, latest.revenue)
+    operating_margin = _safe_div(latest.operating_income, positive_rev)
     record(
         "operating_margin_pct",
         None if operating_margin is None else operating_margin * 100.0,
         "pct",
         "(operating_income / revenue) * 100",
-        f"Missing operating_income or revenue for {period}; operating_margin_pct omitted.",
+        f"Missing operating_income or non-positive revenue for {period}; operating_margin_pct omitted.",
     )
 
-    net_margin = _safe_div(latest.net_income, latest.revenue)
+    net_margin = _safe_div(latest.net_income, positive_rev)
     record(
         "net_margin_pct",
         None if net_margin is None else net_margin * 100.0,
         "pct",
         "(net_income / revenue) * 100",
-        f"Missing net_income or revenue for {period}; net_margin_pct omitted.",
+        f"Missing net_income or non-positive revenue for {period}; net_margin_pct omitted.",
     )
 
-    fcf_margin = _safe_div(fcf, latest.revenue)
+    fcf_margin = _safe_div(fcf, positive_rev)
     record(
         "fcf_margin_pct",
         None if fcf_margin is None else fcf_margin * 100.0,
         "pct",
         "(free_cash_flow / revenue) * 100",
-        f"Missing FCF or revenue for {period}; fcf_margin_pct omitted.",
+        f"Missing FCF or non-positive revenue for {period}; fcf_margin_pct omitted.",
     )
 
     # Return & Leverage Ratios (guard negative equity & use average balance sheet when available)
@@ -620,33 +622,34 @@ def compute_ttm_and_quarterly_metrics(
             "Missing FCF in one of the last 4 quarters; TTM FCF omitted.",
         )
 
-        ttm_gm = _safe_div(ttm_gp, ttm_rev)
+        positive_ttm_rev = ttm_rev if ttm_rev is not None and ttm_rev > 0.0 else None
+        ttm_gm = _safe_div(ttm_gp, positive_ttm_rev)
         add_metric(
             "ttm_gross_margin_pct",
             None if ttm_gm is None else ttm_gm * 100.0,
             "pct",
             ttm_period,
             "(ttm_gross_profit / ttm_revenue) * 100",
-            "Missing gross_profit or revenue in one of the last 4 quarters; TTM gross margin omitted.",
+            "Missing gross_profit or non-positive revenue in the last 4 quarters; TTM gross margin omitted.",
         )
-        ttm_om = _safe_div(ttm_opinc, ttm_rev)
+        ttm_om = _safe_div(ttm_opinc, positive_ttm_rev)
         add_metric(
             "ttm_operating_margin_pct",
             None if ttm_om is None else ttm_om * 100.0,
             "pct",
             ttm_period,
             "(ttm_operating_income / ttm_revenue) * 100",
-            "Missing operating_income or revenue in one of the last 4 quarters; "
+            "Missing operating_income or non-positive revenue in the last 4 quarters; "
             "TTM operating margin omitted.",
         )
-        ttm_nm = _safe_div(ttm_ni, ttm_rev)
+        ttm_nm = _safe_div(ttm_ni, positive_ttm_rev)
         add_metric(
             "ttm_net_margin_pct",
             None if ttm_nm is None else ttm_nm * 100.0,
             "pct",
             ttm_period,
             "(ttm_net_income / ttm_revenue) * 100",
-            "Missing net_income or revenue in one of the last 4 quarters; TTM net margin omitted.",
+            "Missing net_income or non-positive revenue in the last 4 quarters; TTM net margin omitted.",
         )
         ttm_fcfm = _safe_div(ttm_fcf, ttm_rev)
         add_metric(

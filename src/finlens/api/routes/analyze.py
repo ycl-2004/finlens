@@ -251,7 +251,7 @@ async def get_run_status(run_id: RunId, request: Request) -> ReportStatus:
             "started_at": payload.get("started_at"),
             "finished_at": payload.get("created_at"),
             "completed_steps": [event["node"] for event in payload.get("trace_events", [])],
-            "archived": runtime.run_repo is not None,
+            "archived": runtime.run_repo is not None and run_id not in runtime._unarchived,
         }
     )
 

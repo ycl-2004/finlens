@@ -71,7 +71,12 @@ def _dataframe_to_price_bars(df: pd.DataFrame) -> list[PriceBar]:
 
 def _optional_float(info: dict[str, Any], key: str) -> float | None:
     val = info.get(key)
-    if isinstance(val, int | float) and not isinstance(val, bool) and val > 0:
+    if (
+        isinstance(val, int | float)
+        and not isinstance(val, bool)
+        and math.isfinite(val)
+        and val > 0
+    ):
         return float(val)
     return None
 
@@ -218,26 +223,26 @@ class YFinanceMarketProvider:
         if cached is not None and (now - cached[0]) <= self._cache_ttl:
             return cached[1]
 
-        async with self._lock:
-            cached = self._bars_cache.get(key)
-            if cached is not None and (time.monotonic() - cached[0]) <= self._cache_ttl:
-                return cached[1]
-            bars: list[PriceBar] = []
-            for attempt in range(1, self._max_attempts + 1):
+        bars: list[PriceBar] = []
+        for attempt in range(1, self._max_attempts + 1):
+            async with self._lock:
+                cached = self._bars_cache.get(key)
+                if cached is not None and (time.monotonic() - cached[0]) <= self._cache_ttl:
+                    return cached[1]
                 bars = await self._fetch(self._fetch_bars_sync, ticker, period)
                 if bars:
                     self._remember(self._bars_cache, key, bars)
                     return bars
-                if attempt < self._max_attempts:
-                    await asyncio.sleep(self._retry_delay * attempt)
-            # Still empty: serve it once, never cache it
-            logger.warning(
-                "yfinance returned no %s price history for %s after %d attempts",
-                period,
-                ticker.upper(),
-                self._max_attempts,
-            )
-            return bars
+            if attempt < self._max_attempts:
+                await asyncio.sleep(self._retry_delay * attempt)
+        # Still empty: serve it once, never cache it
+        logger.warning(
+            "yfinance returned no %s price history for %s after %d attempts",
+            period,
+            ticker.upper(),
+            self._max_attempts,
+        )
+        return bars
 
     async def fetch_market_snapshot(self, ticker: str, *, period: str = "1y") -> MarketSnapshot:
         """Fetch current market metadata and historical OHLCV bars safely with caching."""
@@ -247,27 +252,30 @@ class YFinanceMarketProvider:
         if cached is not None and (now - cached[0]) <= self._cache_ttl:
             return cached[1]
 
-        async with self._lock:
-            cached = self._snapshot_cache.get(key)
-            if cached is not None and (time.monotonic() - cached[0]) <= self._cache_ttl:
-                return cached[1]
-            for attempt in range(1, self._max_attempts + 1):
-                snap, complete = await self._fetch(self._fetch_snapshot_sync, ticker, period)
+        snap: MarketSnapshot | None = None
+        for attempt in range(1, self._max_attempts + 1):
+            async with self._lock:
+                cached = self._snapshot_cache.get(key)
+                if cached is not None and (time.monotonic() - cached[0]) <= self._cache_ttl:
+                    return cached[1]
+                fetched, complete = await self._fetch(self._fetch_snapshot_sync, ticker, period)
+                snap = fetched
                 if complete:
-                    self._remember(self._snapshot_cache, key, snap)
-                    self._remember(self._bars_cache, key, snap.bars)
-                    return snap
-                if attempt < self._max_attempts:
-                    await asyncio.sleep(self._retry_delay * attempt)
-            # A degraded snapshot (no history or failed info) is served once, never cached
-            logger.warning(
-                "yfinance snapshot for %s still incomplete after %d attempts "
-                "(%d price bars; quote info may be missing)",
-                ticker.upper(),
-                self._max_attempts,
-                len(snap.bars),
-            )
-            return snap
+                    self._remember(self._snapshot_cache, key, fetched)
+                    self._remember(self._bars_cache, key, fetched.bars)
+                    return fetched
+            if attempt < self._max_attempts:
+                await asyncio.sleep(self._retry_delay * attempt)
+        assert snap is not None
+        # A degraded snapshot (no history or failed info) is served once, never cached
+        logger.warning(
+            "yfinance snapshot for %s still incomplete after %d attempts "
+            "(%d price bars; quote info may be missing)",
+            ticker.upper(),
+            self._max_attempts,
+            len(snap.bars),
+        )
+        return snap
 
     def _fetch_consensus_sync(self, ticker: str, period: str) -> AnalystConsensus:
         tk = yf.Ticker(ticker)
@@ -312,6 +320,5 @@ class YFinanceMarketProvider:
             if cached and time.monotonic() - cached[0] <= self._cache_ttl:
                 return cached[1]
             result = await self._fetch(self._fetch_consensus_sync, *key)
-            if not result.warnings:
-                self._remember(self._consensus_cache, key, result)
+            self._remember(self._consensus_cache, key, result)
             return result

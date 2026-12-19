@@ -6,7 +6,7 @@ from datetime import UTC, date, datetime, timedelta
 
 import pytest
 
-from finlens.domain.schemas import FilingChunk, LLMCallRecord
+from finlens.domain.schemas import FilingChunk, FilingSearch, LLMCallRecord
 from finlens.rag.embeddings import DeterministicHashEmbedder
 from finlens.rag.retriever import HybridFilingRetriever
 from finlens.storage.db import DatabaseManager
@@ -343,3 +343,51 @@ def test_analysis_run_repo_save_upsert_list_and_reconstruct_trace(
     assert reloaded["query"] == "Analyze NVDA updated"
     assert len(reloaded["trace_events"]) == 3
     assert reloaded["report"]["verification"]["status"] == "verified"
+
+
+@pytest.mark.integration
+def test_filing_browse_reports_indexed_total_forms_dates_and_ordered_sections(
+    pg_db: DatabaseManager,
+) -> None:
+    repo = FilingRepository(pg_db)
+    empty = repo.browse("NVDA", FilingSearch())
+    assert empty.indexed_total == 0
+    assert empty.total == 0
+    assert empty.available_filing_types == []
+    assert empty.available_sections == []
+    assert empty.filing_dates == {}
+
+    chunks = [
+        _make_chunk(
+            "NVDA:10-K:2026-02-25:Item10:000", section="Item10", filing_date=date(2026, 2, 25)
+        ),
+        _make_chunk(
+            "NVDA:10-K:2026-02-25:Item1A:000", section="Item1A", filing_date=date(2026, 2, 25)
+        ),
+        _make_chunk(
+            "NVDA:10-K:2026-02-25:Item1:000", section="Item1", filing_date=date(2026, 2, 25)
+        ),
+        _make_chunk(
+            "NVDA:10-Q:2026-11-20:Item2:000",
+            filing_type="10-Q",
+            section="Item2",
+            filing_date=date(2026, 11, 20),
+            content="Data Center revenue grew rapidly on Blackwell shipments.",
+        ),
+    ]
+    repo.upsert_chunks(chunks)
+
+    all_page = repo.browse("NVDA", FilingSearch())
+    assert all_page.indexed_total == 4
+    assert all_page.total == 4
+    assert all_page.available_filing_types == ["10-K", "10-Q"]
+    assert all_page.filing_dates == {"10-K": date(2026, 2, 25), "10-Q": date(2026, 11, 20)}
+    assert all_page.available_sections == ["Item1", "Item1A", "Item2", "Item10"]
+
+    # Scoped sections by filing_type while preserving all available_filing_types and indexed_total
+    ten_k = repo.browse("NVDA", FilingSearch(filing_type="10-K", q="nonexistent_term_xyz"))
+    assert ten_k.indexed_total == 4
+    assert ten_k.total == 0
+    assert ten_k.items == []
+    assert ten_k.available_filing_types == ["10-K", "10-Q"]
+    assert ten_k.available_sections == ["Item1", "Item1A", "Item10"]

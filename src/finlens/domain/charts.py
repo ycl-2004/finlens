@@ -91,7 +91,8 @@ def price_history(
 ) -> PriceHistory:
     """Adjusted prices, rebased to 100 on the first shared trading day. Never fill gaps."""
     spy = {b.trade_date: b.adj_close for b in spy_bars}
-    ordered = sorted(bars, key=lambda b: b.trade_date)
+    deduped = {b.trade_date: b for b in bars}
+    ordered = [deduped[d] for d in sorted(deduped)]
     base = next((b for b in ordered if b.trade_date in spy), None)
     points = []
     closes: list[float] = []
