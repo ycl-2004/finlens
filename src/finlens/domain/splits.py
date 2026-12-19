@@ -7,6 +7,11 @@ years or quarters that no longer appear in comparative tables retain their pre-s
 This module infers split boundaries purely from cross-filing restatements within SEC `us-gaap`
 companyfacts (no external market API needed) and adjusts each per-share/share-count fact using
 that fact's own `filed` date rather than the parent statement's aggregate `filed_date`.
+
+A share count also changes between filings when a company corrects its units (thousands tagged as
+shares) or recounts. Only a split moves EPS the opposite way while net income stands still, so EPS
+decides wherever both filings print it. Without EPS, a change counts only when it is a plain split
+ratio and not a factor of 1,000.
 """
 
 from __future__ import annotations
@@ -14,9 +19,9 @@ from __future__ import annotations
 import math
 import statistics
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from datetime import date
-from fractions import Fraction
+from itertools import combinations
 from typing import Any, NamedTuple
 
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat
@@ -36,13 +41,21 @@ _EPS_TAGS = (
     "EarningsPerShareBasic",
     "EarningsPerShareBasicAndDiluted",
 )
-_NET_INCOME_TAGS = ("NetIncomeLoss", "ProfitLoss")
+_NET_INCOME_TAGS = ("ProfitLoss", "NetIncomeLoss")  # the later tag wins on the same filing date
 _SPLIT_RATIO_TAG = "StockholdersEquityNoteStockSplitConversionRatio1"
 
 _SHARE_NO_SPLIT_TOL = 0.015
 _SMALL_RATIO_BAND = 0.25
 _HINT_SNAP_TOL = 0.015
 _CANONICAL_SNAP_TOL = 0.005
+_UNIT_SCALE = 1000.0
+_MIN_EPS = 0.10  # below this, rounding to the cent hides the ratio
+_LARGE_RATIO = 2.0
+_REORGANIZATION_TOL = 0.25
+_CONFIRMED_TOL = 0.05
+
+type _Period = tuple[date | None, date]
+type _ByPeriod = dict[_Period, dict[date, float]]
 
 
 class SplitEvent(BaseModel):
@@ -66,6 +79,7 @@ class RatioObservation(NamedTuple):
     ratio: float
     priority: int  # 0: duration shares, 1: instant shares, 2: EPS (with stable net income)
     tolerance: float
+    confirmed: bool  # a share ratio that EPS followed, or a large EPS ratio
 
 
 def _parse_iso_date(raw: object) -> date | None:
@@ -77,288 +91,168 @@ def _parse_iso_date(raw: object) -> date | None:
         return None
 
 
-def _net_income_by_period(us_gaap: dict[str, Any]) -> dict[tuple[date, date], dict[date, float]]:
-    """Map `(start, end)` -> `{filed_date: net_income}` for stability gating."""
-    result: dict[tuple[date, date], dict[date, float]] = defaultdict(dict)
-    for tag in _NET_INCOME_TAGS:
-        tag_obj = us_gaap.get(tag)
-        if not isinstance(tag_obj, dict):
+def _entries(us_gaap: dict[str, Any], tag: str, unit: str) -> Iterator[dict[str, Any]]:
+    tag_obj = us_gaap.get(tag)
+    entries = tag_obj.get("units", {}).get(unit) if isinstance(tag_obj, dict) else None
+    for item in entries if isinstance(entries, list) else ():
+        if not isinstance(item, dict):
             continue
-        entries = tag_obj.get("units", {}).get("USD", [])
-        if not isinstance(entries, list):
+        val = item.get("val")
+        if isinstance(val, int | float) and not isinstance(val, bool) and math.isfinite(val):
+            yield item
+
+
+def _by_period(us_gaap: dict[str, Any], tag: str, unit: str, *, instant: bool = False) -> _ByPeriod:
+    """Map `(start, end)` -> `{filed_date: value}` over periodic filings. Instants have no start."""
+    result: _ByPeriod = defaultdict(dict)
+    for item in _entries(us_gaap, tag, unit):
+        if str(item.get("form", "")) not in _PERIODIC_FORMS:
             continue
-        for item in entries:
-            if not isinstance(item, dict) or str(item.get("form", "")) not in _PERIODIC_FORMS:
-                continue
-            start_dt = _parse_iso_date(item.get("start"))
-            end_dt = _parse_iso_date(item.get("end"))
-            filed_dt = _parse_iso_date(item.get("filed"))
-            val = item.get("val")
-            if (
-                start_dt is None
-                or end_dt is None
-                or filed_dt is None
-                or isinstance(val, bool)
-                or not isinstance(val, int | float)
-                or not math.isfinite(val)
-            ):
-                continue
-            period_map = result[(start_dt, end_dt)]
-            # Prefer primary tag NetIncomeLoss if already recorded for this filing date
-            if filed_dt not in period_map or tag == _NET_INCOME_TAGS[0]:
-                period_map[filed_dt] = float(val)
+        start, end, filed = (_parse_iso_date(item.get(key)) for key in ("start", "end", "filed"))
+        if end is None or filed is None or (start is None and not instant):
+            continue
+        result[(None if instant else start, end)][filed] = float(item["val"])
     return result
 
 
-def _net_income_unchanged(
-    ni_map: dict[tuple[date, date], dict[date, float]],
-    period: tuple[date, date],
-    filed_old: date,
-    filed_new: date,
-    *,
-    require_present: bool,
-) -> bool:
-    """Return True when net income for `period` did not materially change between filings."""
-    by_filed = ni_map.get(period)
-    if not by_filed or filed_old not in by_filed or filed_new not in by_filed:
-        return not require_present
-    v_old = by_filed[filed_old]
-    v_new = by_filed[filed_new]
-    if v_old == 0.0 and v_new == 0.0:
-        return True
-    denom = max(abs(v_old), abs(v_new))
-    return denom > 0.0 and abs(v_new - v_old) / denom <= 0.01
+def _net_income_by_period(us_gaap: dict[str, Any]) -> _ByPeriod:
+    result: _ByPeriod = defaultdict(dict)
+    for tag in _NET_INCOME_TAGS:
+        for period, by_filed in _by_period(us_gaap, tag, "USD").items():
+            result[period].update(by_filed)
+    return result
+
+
+def _net_income_unchanged(by_filed: dict[date, float], old: date, new: date) -> bool:
+    """True when both filings print net income for the period and it did not materially change."""
+    if old not in by_filed or new not in by_filed:
+        return False
+    v_old, v_new = by_filed[old], by_filed[new]
+    return abs(v_new - v_old) <= 0.01 * max(abs(v_old), abs(v_new))
 
 
 def _extract_declared_hints(us_gaap: dict[str, Any]) -> list[float]:
     """Read declared split conversion ratios solely as snapping hints (never for counting)."""
-    tag_obj = us_gaap.get(_SPLIT_RATIO_TAG)
-    if not isinstance(tag_obj, dict):
-        return []
-    entries = tag_obj.get("units", {}).get("pure", [])
-    if not isinstance(entries, list):
-        return []
-    hints: set[float] = set()
-    for item in entries:
-        if not isinstance(item, dict):
-            continue
-        val = item.get("val")
-        if (
-            isinstance(val, int | float)
-            and not isinstance(val, bool)
-            and math.isfinite(val)
-            and val > 0.0
-            and abs(val - 1.0) > 1e-6
-        ):
-            hints.add(float(val))
-    return sorted(hints)
+    values = {float(item["val"]) for item in _entries(us_gaap, _SPLIT_RATIO_TAG, "pure")}
+    return sorted(v for v in values if v > 0.0 and abs(v - 1.0) > 1e-6)
 
 
-def extract_split_observations(
-    us_gaap: dict[str, Any],
-) -> tuple[list[RatioObservation], list[float]]:
-    """Extract cross-filing share/EPS ratio observations and declared split ratio hints."""
-    observations: list[RatioObservation] = []
-    ni_map = _net_income_by_period(us_gaap)
+class _EpsRatio(NamedTuple):
+    """Old over new EPS for one period in two filings: the share ratio if net income stood still."""
 
-    # Priority 0: duration weighted-average share counts
-    for tag in _DURATION_SHARE_TAGS:
-        tag_obj = us_gaap.get(tag)
-        if not isinstance(tag_obj, dict):
-            continue
-        entries = tag_obj.get("units", {}).get("shares", [])
-        if not isinstance(entries, list):
-            continue
-        by_period: dict[tuple[date, date], dict[date, float]] = defaultdict(dict)
-        for item in entries:
-            if not isinstance(item, dict) or str(item.get("form", "")) not in _PERIODIC_FORMS:
-                continue
-            start_dt = _parse_iso_date(item.get("start"))
-            end_dt = _parse_iso_date(item.get("end"))
-            filed_dt = _parse_iso_date(item.get("filed"))
-            val = item.get("val")
-            if (
-                start_dt is None
-                or end_dt is None
-                or filed_dt is None
-                or isinstance(val, bool)
-                or not isinstance(val, int | float)
-                or not math.isfinite(val)
-                or val <= 0.0
-            ):
-                continue
-            by_period[(start_dt, end_dt)][filed_dt] = float(val)
+    period: _Period
+    filed_old: date
+    filed_new: date
+    ratio: float
+    tolerance: float
+    stable: bool  # net income for the period is the same in both filings
 
-        for period, by_filed in by_period.items():
-            ordered = sorted(by_filed.items())
-            for i in range(len(ordered)):
-                f_old, v_old = ordered[i]
-                for j in range(i + 1, len(ordered)):
-                    f_new, v_new = ordered[j]
-                    ratio = v_new / v_old
-                    if (
-                        abs(ratio - 1.0) > _SHARE_NO_SPLIT_TOL
-                        and abs(ratio - 1.0) < _SMALL_RATIO_BAND
-                        and not _net_income_unchanged(
-                            ni_map, period, f_old, f_new, require_present=False
-                        )
-                    ):
-                        continue
-                    observations.append(
-                        RatioObservation(
-                            filed_old=f_old,
-                            filed_new=f_new,
-                            ratio=ratio,
-                            priority=0,
-                            tolerance=_SHARE_NO_SPLIT_TOL,
-                        )
-                    )
 
-    # Priority 1: instant balance-sheet share counts (bridges 10-K to post-split 10-Q)
-    for tag in _INSTANT_SHARE_TAGS:
-        tag_obj = us_gaap.get(tag)
-        if not isinstance(tag_obj, dict):
-            continue
-        entries = tag_obj.get("units", {}).get("shares", [])
-        if not isinstance(entries, list):
-            continue
-        by_end: dict[date, dict[date, float]] = defaultdict(dict)
-        for item in entries:
-            if not isinstance(item, dict) or str(item.get("form", "")) not in _PERIODIC_FORMS:
-                continue
-            end_dt = _parse_iso_date(item.get("end"))
-            filed_dt = _parse_iso_date(item.get("filed"))
-            val = item.get("val")
-            if (
-                end_dt is None
-                or filed_dt is None
-                or isinstance(val, bool)
-                or not isinstance(val, int | float)
-                or not math.isfinite(val)
-                or val <= 0.0
-            ):
-                continue
-            by_end[end_dt][filed_dt] = float(val)
-
-        for by_filed in by_end.values():
-            ordered = sorted(by_filed.items())
-            for i in range(len(ordered)):
-                f_old, v_old = ordered[i]
-                for j in range(i + 1, len(ordered)):
-                    f_new, v_new = ordered[j]
-                    observations.append(
-                        RatioObservation(
-                            filed_old=f_old,
-                            filed_new=f_new,
-                            ratio=v_new / v_old,
-                            priority=1,
-                            tolerance=_SHARE_NO_SPLIT_TOL,
-                        )
-                    )
-
-    # Priority 2: EPS fallback (strictly gated on same sign, >= $0.10 magnitude, stable net income)
+def _eps_ratios(us_gaap: dict[str, Any]) -> Iterator[_EpsRatio]:
+    net_income = _net_income_by_period(us_gaap)
     for tag in _EPS_TAGS:
-        tag_obj = us_gaap.get(tag)
-        if not isinstance(tag_obj, dict):
-            continue
-        entries = tag_obj.get("units", {}).get("USD/shares", [])
-        if not isinstance(entries, list):
-            continue
-        by_period = defaultdict(dict)
-        for item in entries:
-            if not isinstance(item, dict) or str(item.get("form", "")) not in _PERIODIC_FORMS:
-                continue
-            start_dt = _parse_iso_date(item.get("start"))
-            end_dt = _parse_iso_date(item.get("end"))
-            filed_dt = _parse_iso_date(item.get("filed"))
-            val = item.get("val")
-            if (
-                start_dt is None
-                or end_dt is None
-                or filed_dt is None
-                or isinstance(val, bool)
-                or not isinstance(val, int | float)
-                or not math.isfinite(val)
-            ):
-                continue
-            by_period[(start_dt, end_dt)][filed_dt] = float(val)
+        for period, by_filed in _by_period(us_gaap, tag, "USD/shares").items():
+            for (old, v_old), (new, v_new) in combinations(sorted(by_filed.items()), 2):
+                smaller = min(abs(v_old), abs(v_new))
+                if v_old * v_new > 0.0 and smaller >= _MIN_EPS:
+                    stable = _net_income_unchanged(net_income.get(period, {}), old, new)
+                    tolerance = max(0.02, 0.015 / smaller)
+                    yield _EpsRatio(period, old, new, v_old / v_new, tolerance, stable)
 
-        for period, by_filed in by_period.items():
-            ordered = sorted(by_filed.items())
-            for i in range(len(ordered)):
-                f_old, v_old = ordered[i]
-                for j in range(i + 1, len(ordered)):
-                    f_new, v_new = ordered[j]
-                    if v_old * v_new <= 0.0:
+
+def _is_large(ratio: float) -> bool:
+    return not 1.0 / _LARGE_RATIO < ratio < _LARGE_RATIO
+
+
+def _is_unit_correction(ratio: float) -> bool:
+    """A change by 1,000 or 1,000,000: shares tagged in thousands or millions in one filing."""
+    power = round(math.log(ratio, _UNIT_SCALE))
+    return power != 0 and abs(ratio / _UNIT_SCALE**power - 1.0) <= _SHARE_NO_SPLIT_TOL
+
+
+def _confirmed_by_eps(ratio: float, evidence: Sequence[_EpsRatio]) -> bool | None:
+    """True when EPS for the same period moved with the shares, False when it did not, else None."""
+    stable = [e for e in evidence if e.stable]
+    agreeing = [e for e in stable if abs(ratio / e.ratio - 1.0) <= e.tolerance]
+    if stable and not agreeing:
+        return False
+    if any(abs(e.ratio - 1.0) > e.tolerance for e in agreeing):
+        return True
+    # A reorganization restates net income along with the shares, so EPS follows only roughly.
+    if not stable and _is_large(ratio):
+        return any(abs(ratio / e.ratio - 1.0) <= _REORGANIZATION_TOL for e in evidence) or None
+    return None
+
+
+def extract_split_observations(us_gaap: dict[str, Any]) -> list[RatioObservation]:
+    """Cross-filing share ratios that EPS does not contradict, and the EPS ratios themselves."""
+    evidence: dict[tuple[_Period, date, date], list[_EpsRatio]] = defaultdict(list)
+    observations: list[RatioObservation] = []
+    for eps in _eps_ratios(us_gaap):
+        evidence[(eps.period, eps.filed_old, eps.filed_new)].append(eps)
+        if eps.stable:
+            observations.append(
+                RatioObservation(
+                    eps.filed_old,
+                    eps.filed_new,
+                    eps.ratio,
+                    2,
+                    eps.tolerance,
+                    confirmed=_is_large(eps.ratio),
+                )
+            )
+    for priority, tags in enumerate((_DURATION_SHARE_TAGS, _INSTANT_SHARE_TAGS)):
+        for tag in tags:
+            periods = _by_period(us_gaap, tag, "shares", instant=priority == 1)
+            for period, by_filed in periods.items():
+                positive = sorted((filed, v) for filed, v in by_filed.items() if v > 0.0)
+                for (old, v_old), (new, v_new) in combinations(positive, 2):
+                    ratio = v_new / v_old
+                    confirmed = _confirmed_by_eps(ratio, evidence.get((period, old, new), []))
+                    if confirmed is False or (confirmed is None and _is_unit_correction(ratio)):
                         continue
-                    min_abs = min(abs(v_old), abs(v_new))
-                    if min_abs < 0.10:
-                        continue
-                    if not _net_income_unchanged(
-                        ni_map, period, f_old, f_new, require_present=True
-                    ):
-                        continue
-                    ratio = v_old / v_new
-                    tol = max(0.02, 0.015 / min_abs)
                     observations.append(
                         RatioObservation(
-                            filed_old=f_old,
-                            filed_new=f_new,
-                            ratio=ratio,
-                            priority=2,
-                            tolerance=tol,
+                            old,
+                            new,
+                            ratio,
+                            priority,
+                            _SHARE_NO_SPLIT_TOL,
+                            confirmed=bool(confirmed),
                         )
                     )
+    return observations
 
-    return observations, _extract_declared_hints(us_gaap)
+
+def _split_ratio(raw: float, declared_hints: Sequence[float]) -> float | None:
+    """Snap an empirical ratio to a declared hint or a plain split ratio, None when neither is close."""
+    plain = [c for n in range(2, 101) for c in (float(n), 1.0 / n)]
+    rational = [
+        c for p, q in ((3, 2), (5, 2), (4, 3), (5, 3), (5, 4), (6, 5)) for c in (p / q, q / p)
+    ]
+    for candidates, tolerance in (
+        ([c for hint in declared_hints for c in (hint, 1.0 / hint)], _HINT_SNAP_TOL),
+        (plain, _CANONICAL_SNAP_TOL),
+        (rational, _CANONICAL_SNAP_TOL),
+    ):
+        nearest = min(candidates, key=lambda c: abs(raw - c) / c, default=None)
+        if nearest is not None and abs(raw - nearest) / nearest <= tolerance:
+            return round(nearest, 6)
+    return None
 
 
-def _snap_split_factor(raw: float, declared_hints: Sequence[float]) -> float:
-    """Snap an empirical split ratio to a declared hint or clean rational split when close."""
-    hint_candidates: list[float] = []
-    for hint in declared_hints:
-        if hint > 0.0:
-            hint_candidates.append(hint)
-            hint_candidates.append(1.0 / hint)
-
-    best_hint: float | None = None
-    best_hint_err = _HINT_SNAP_TOL
-    for cand in hint_candidates:
-        err = abs(raw - cand) / cand
-        if err <= best_hint_err:
-            best_hint_err = err
-            best_hint = cand
-    if best_hint is not None:
-        return round(best_hint, 6)
-
-    # Canonical forward integer splits (2:1 .. 100:1) and reverse splits (1:2 .. 1:100)
-    best_int: float | None = None
-    best_int_err = _CANONICAL_SNAP_TOL
-    for n in range(2, 101):
-        for cand in (float(n), 1.0 / n):
-            err = abs(raw - cand) / cand
-            if err <= best_int_err:
-                best_int_err = err
-                best_int = cand
-    if best_int is not None:
-        return round(best_int, 6)
-
-    # Small rational splits (e.g., 3:2 = 1.5, 4:3, 5:4, 5:2)
-    best_frac: float | None = None
-    best_frac_err = _CANONICAL_SNAP_TOL
-    for p in range(2, 11):
-        for q in range(2, 11):
-            if math.gcd(p, q) != 1:
-                continue
-            cand = float(Fraction(p, q))
-            err = abs(raw - cand) / cand
-            if err <= best_frac_err:
-                best_frac_err = err
-                best_frac = cand
-    if best_frac is not None:
-        return round(best_frac, 6)
-
-    return round(raw, 6)
+def _event_factor(entries: Sequence[RatioObservation], hints: Sequence[float]) -> float:
+    """The split factor behind ratios over one unresolved span, 1.0 when they do not show a split."""
+    best = min(obs.priority for obs in entries)
+    top = [obs for obs in entries if obs.priority == best]
+    ratio = statistics.median(obs.ratio for obs in top)
+    if abs(ratio - 1.0) <= max(obs.tolerance for obs in top):
+        return 1.0
+    snapped = _split_ratio(ratio, hints)
+    if any(obs.confirmed and abs(obs.ratio / ratio - 1.0) <= _CONFIRMED_TOL for obs in top):
+        return snapped if snapped is not None else round(ratio, 6)
+    small = 1.0 / (1.0 + _SMALL_RATIO_BAND) < ratio < 1.0 + _SMALL_RATIO_BAND
+    return 1.0 if snapped is None or small else snapped
 
 
 def solve_stock_splits(
@@ -366,105 +260,44 @@ def solve_stock_splits(
     declared_hints: Sequence[float] = (),
 ) -> list[SplitEvent]:
     """Solve chronological filing-boundary split factors from cross-filing ratio edges."""
-    if not observations:
-        return []
-
-    dates = sorted(
-        {obs.filed_old for obs in observations} | {obs.filed_new for obs in observations}
-    )
-    if len(dates) < 2:
-        return []
+    dates = sorted({d for obs in observations for d in (obs.filed_old, obs.filed_new)})
     index_of = {d: idx for idx, d in enumerate(dates)}
-
-    edges: list[tuple[int, int, float, int, float]] = []
-    for obs in observations:
-        if obs.filed_old < obs.filed_new and obs.ratio > 0.0 and math.isfinite(obs.ratio):
-            edges.append(
-                (
-                    index_of[obs.filed_old],
-                    index_of[obs.filed_new],
-                    obs.ratio,
-                    obs.priority,
-                    obs.tolerance,
-                )
-            )
-    if not edges:
-        return []
-
+    edges = [(range(index_of[o.filed_old], index_of[o.filed_new]), o) for o in observations]
     known: dict[int, float] = {}
 
-    # Guard adjacent steps that a direct span-1 share observation already flags as non-1.
-    disputed_single_steps = {
-        i for i, j, ratio, prio, tol in edges if prio <= 1 and j == i + 1 and abs(ratio - 1.0) > tol
-    }
-    share_disputed_steps = {
-        s
-        for i, j, ratio, prio, tol in edges
-        if prio <= 1 and abs(ratio - 1.0) > tol
-        for s in range(i, j)
-    }
+    # Steps that a share ratio flags as changed: directly when the span is one step
+    changed = [steps for steps, o in edges if o.priority <= 1 and abs(o.ratio - 1.0) > o.tolerance]
+    disputed_single = {steps[0] for steps in changed if len(steps) == 1}
+    disputed = {s for steps in changed for s in steps}
 
     # Pass 1: anchor stable (no-split) steps from priority-0, then priority-1, then priority-2.
-    for i, j, ratio, prio, tol in edges:
-        if prio == 0 and abs(ratio - 1.0) <= tol:
-            for s in range(i, j):
-                if s not in disputed_single_steps:
-                    known[s] = 1.0
-
-    for i, j, ratio, prio, tol in edges:
-        if prio == 1 and abs(ratio - 1.0) <= tol:
-            for s in range(i, j):
-                if s not in disputed_single_steps and s not in share_disputed_steps:
-                    known.setdefault(s, 1.0)
-
-    for i, j, ratio, prio, tol in edges:
-        if prio == 2 and abs(ratio - 1.0) <= tol:
-            for s in range(i, j):
-                if s not in share_disputed_steps:
-                    known.setdefault(s, 1.0)
+    for priority, excluded in (
+        (0, disputed_single),
+        (1, disputed),
+        (2, disputed),
+    ):
+        for steps, obs in edges:
+            if obs.priority == priority and abs(obs.ratio - 1.0) <= obs.tolerance:
+                for s in steps:
+                    if s not in excluded:
+                        known[s] = 1.0
 
     # Pass 2: iterative peeling over remaining unresolved step spans.
-    total_steps = len(dates) - 1
-    for _ in range(total_steps):
-        groups: dict[tuple[int, ...], list[tuple[int, float, float]]] = defaultdict(list)
-        for i, j, ratio, prio, tol in edges:
-            open_steps = tuple(s for s in range(i, j) if s not in known)
-            if not open_steps:
-                continue
-            known_prod = math.prod(known[s] for s in range(i, j) if s in known)
-            if known_prod <= 0.0:
-                continue
-            groups[open_steps].append((prio, ratio / known_prod, tol))
-
+    while True:
+        groups: dict[tuple[int, ...], list[RatioObservation]] = defaultdict(list)
+        for steps, obs in edges:
+            open_steps = tuple(s for s in steps if s not in known)
+            if open_steps:
+                resolved = math.prod(known[s] for s in steps if s in known)
+                groups[open_steps].append(obs._replace(ratio=obs.ratio / resolved))
         if not groups:
             break
-
-        # Choose smallest unresolved span, preferring higher-priority data, then earliest step.
-        best_span = min(
-            groups.keys(),
-            key=lambda span: (
-                len(span),
-                min(item[0] for item in groups[span]),
-                span[0],
-            ),
-        )
-        entries = groups[best_span]
-        best_prio = min(item[0] for item in entries)
-        top_entries = [item for item in entries if item[0] == best_prio]
-        med = statistics.median(item[1] for item in top_entries)
-        eff_tol = max(item[2] for item in top_entries)
-
-        if abs(med - 1.0) <= eff_tol:
-            for s in best_span:
-                known[s] = 1.0
-        else:
-            factor = _snap_split_factor(med, declared_hints)
-            # When >1 step has no distinguishing interior overlap, the transition right after
-            # the last pre-split filing is best_span[0] (post-split filings share the new basis).
-            split_step = best_span[0]
-            known[split_step] = factor
-            for s in best_span[1:]:
-                known[s] = 1.0
+        # Smallest unresolved span first, then higher-priority data, then the earliest step.
+        span = min(groups, key=lambda g: (len(g), min(obs.priority for obs in groups[g]), g[0]))
+        # When >1 step has no distinguishing interior overlap, the transition right after
+        # the last pre-split filing is span[0] (post-split filings share the new basis).
+        known.update(dict.fromkeys(span, 1.0))
+        known[span[0]] = _event_factor(groups[span], declared_hints)
 
     return [
         SplitEvent(effective_filed_date=dates[s + 1], factor=factor)
@@ -477,8 +310,7 @@ def detect_stock_splits(us_gaap: dict[str, Any]) -> list[SplitEvent]:
     """Detect stock split boundaries from SEC `companyfacts["facts"]["us-gaap"]`."""
     if not isinstance(us_gaap, dict):
         return []
-    observations, hints = extract_split_observations(us_gaap)
-    return solve_stock_splits(observations, hints)
+    return solve_stock_splits(extract_split_observations(us_gaap), _extract_declared_hints(us_gaap))
 
 
 def split_multiplier(fact_filed_date: date, events: Sequence[SplitEvent]) -> float:
