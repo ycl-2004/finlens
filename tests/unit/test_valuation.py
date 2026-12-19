@@ -386,3 +386,6 @@ def test_forecast_seed_names_the_reason_when_the_model_does_not_apply(
     assert seed.skip == skip
     assert (seed.scenarios is None) == (skip is not None)
     assert seed.notes
+    if skip is None:
+        # Without a sector the check for banks and insurers cannot work, and the page has to say so
+        assert any("sector is unavailable" in note for note in seed.notes)
