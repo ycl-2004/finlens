@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render } from "@testing-library/react";
 import type { ReactElement } from "react";
-import { MemoryRouter, useLocation } from "react-router";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { vi } from "vitest";
 
 import { TermNotes } from "../glossary/Term";
@@ -18,9 +18,9 @@ function Address() {
 
 /**
  * Render a page as the app does, at `route`, against a stand-in API.
- * Returns every request it received and the address the page is now at.
+ * Pass `path` (e.g. `"/companies/:ticker"`) when testing a parameterized route.
  */
-export function showPage(page: ReactElement, api: Api, route = "/") {
+export function showPage(page: ReactElement, api: Api, route = "/", path = "*") {
   const requests: URL[] = [];
   vi.stubGlobal(
     "fetch",
@@ -37,7 +37,10 @@ export function showPage(page: ReactElement, api: Api, route = "/") {
       <TermNotes>
         <MemoryRouter initialEntries={[route]}>
           <Address />
-          {page}
+          <Routes>
+            <Route path={path} element={page} />
+            <Route path="*" element={null} />
+          </Routes>
         </MemoryRouter>
       </TermNotes>
     </QueryClientProvider>,

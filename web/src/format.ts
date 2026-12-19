@@ -7,18 +7,25 @@ export type Unit = components["schemas"]["MetricValue"]["unit"];
 /** A figure the API does not have. Never shown as 0. */
 export const DASH = "—";
 
+/** Drop negative zero after rounding at `digits` so −0.001 never displays as "−0.00". */
+function cleanZero(value: number, digits: number): number {
+  const factor = 10 ** digits;
+  const rounded = Math.round(value * factor) / factor;
+  return rounded === 0 ? 0 : value;
+}
+
 const plain = (value: number, digits: number) =>
-  value
+  cleanZero(value, digits)
     .toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits })
     .replace("-", "−");
 
 function usd(value: number): string {
   const size = Math.abs(value);
-  const sign = value < 0 ? "−" : "";
-  if (size >= 1e12) return `${sign}$${plain(size / 1e12, 2)}T`;
-  if (size >= 1e9) return `${sign}$${plain(size / 1e9, 2)}B`;
-  if (size >= 1e6) return `${sign}$${plain(size / 1e6, 1)}M`;
-  return `${sign}$${plain(size, 2)}`;
+  if (size >= 999.995e9) return `${value < 0 ? "−" : ""}$${plain(size / 1e12, 2)}T`;
+  if (size >= 999.95e6) return `${value < 0 ? "−" : ""}$${plain(size / 1e9, 2)}B`;
+  if (size >= 1e6) return `${value < 0 ? "−" : ""}$${plain(size / 1e6, 1)}M`;
+  const cleaned = cleanZero(value, 2);
+  return `${cleaned < 0 ? "−" : ""}$${plain(Math.abs(cleaned), 2)}`;
 }
 
 const BY_UNIT: Record<Unit, (value: number) => string> = {
@@ -32,11 +39,77 @@ const BY_UNIT: Record<Unit, (value: number) => string> = {
   days: (value) => plain(value, 0),
 };
 
-/** A figure in the unit the API names for it; a dash while either is missing. */
+/** A figure in the unit the API names for it; a dash while either is missing or non-finite. */
 export const figure = (value: number | null | undefined, unit: Unit | undefined) =>
-  value == null || unit === undefined ? DASH : BY_UNIT[unit](value);
+  value == null || !Number.isFinite(value) || unit === undefined ? DASH : BY_UNIT[unit](value);
+
+/** Plain formatted number with unicode minus; a dash when missing or non-finite. */
+export const num = (value: number | null | undefined, digits = 2) =>
+  value == null || !Number.isFinite(value) ? DASH : plain(value, digits);
+
+export const pct = (value: number | null | undefined) => figure(value, "pct");
+
+/** Percentage-point difference (e.g. excess return vs SPY), optionally signed. */
+export function pp(value: number | null | undefined, signed = false): string {
+  if (value == null || !Number.isFinite(value)) return DASH;
+  const cleaned = cleanZero(value, 2);
+  const prefix = signed && cleaned > 0 ? "+" : "";
+  return `${prefix}${plain(cleaned, 2)} pp`;
+}
+
+/** Compact display scaling for share counts on charts (e.g. 24.51B, 794.0M). */
+export function compactShares(value: number | null | undefined): string {
+  if (value == null || !Number.isFinite(value)) return DASH;
+  const size = Math.abs(value);
+  const sign = value < 0 ? "−" : "";
+  if (size >= 999.95e6) return `${sign}${plain(size / 1e9, 2)}B`;
+  if (size >= 1e6) return `${sign}${plain(size / 1e6, 1)}M`;
+  if (size >= 1e3) return `${sign}${plain(size / 1e3, 1)}K`;
+  return `${sign}${plain(size, 0)}`;
+}
+
+export type DollarScale = { divisor: number; suffix: string; label: string };
+
+/** Pick one uniform display scale ($B / $M / $K / $) for a money chart from its raw USD values. */
+export function dollarScale(values: readonly (number | null | undefined)[]): DollarScale {
+  let peak = 0;
+  for (const v of values) {
+    if (v != null && Number.isFinite(v)) peak = Math.max(peak, Math.abs(v));
+  }
+  if (peak >= 1e9) return { divisor: 1e9, suffix: "B", label: "billions" };
+  if (peak >= 1e6) return { divisor: 1e6, suffix: "M", label: "millions" };
+  if (peak >= 1e3) return { divisor: 1e3, suffix: "K", label: "thousands" };
+  return { divisor: 1, suffix: "", label: "USD" };
+}
+
+export const scaledUsd = (value: number | null | undefined, scale: DollarScale): string =>
+  value == null || !Number.isFinite(value)
+    ? DASH
+    : `${cleanZero(value, 2) < 0 ? "−" : ""}$${plain(Math.abs(cleanZero(value, 2)), scale.suffix === "M" ? 1 : 2)}${scale.suffix}`;
 
 export const count = (value: number) => value.toLocaleString("en-US");
 
-export const when = (value: string | null | undefined) =>
-  value ? new Date(value).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" }) : DASH;
+export function when(value: string | null | undefined): string {
+  if (!value) return DASH;
+  const dt = new Date(value);
+  if (Number.isNaN(dt.getTime())) return DASH;
+  return dt.toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" });
+}
+
+const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const;
+
+/** Format a YYYY-MM-DD trading date with its UTC weekday (e.g. "Fri 2026-11-06"). */
+export function weekdayDate(iso: string): string {
+  const dt = new Date(`${iso}T00:00:00Z`);
+  if (Number.isNaN(dt.getTime())) return iso;
+  return `${WEEKDAYS[dt.getUTCDay()]} ${iso}`;
+}
+
+/** Calendar-day gap between two ISO dates (for explaining weekend/holiday breaks on trading charts). */
+export function calendarDayGap(prevIso: string | undefined, currIso: string): number {
+  if (!prevIso) return 1;
+  const a = Date.parse(`${prevIso}T00:00:00Z`);
+  const b = Date.parse(`${currIso}T00:00:00Z`);
+  if (Number.isNaN(a) || Number.isNaN(b)) return 1;
+  return Math.max(0, Math.round((b - a) / 86_400_000));
+}

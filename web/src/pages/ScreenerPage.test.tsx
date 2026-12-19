@@ -7,19 +7,28 @@ import { ScreenerPage } from "./ScreenerPage";
 
 const UNITS = {
   market_cap_usd: "USD",
+  pe_ratio: "multiple",
   ttm_pe_ratio: "multiple",
-  ttm_revenue_usd: "USD",
-  revenue_yoy_pct: "pct",
+  ps_ratio: "multiple",
+  revenue_usd: "USD",
+  net_income_usd: "USD",
+  free_cash_flow_usd: "USD",
   gross_margin_pct: "pct",
+  operating_margin_pct: "pct",
   net_margin_pct: "pct",
+  revenue_yoy_pct: "pct",
   roe_pct: "pct",
   debt_to_equity: "ratio",
+  ttm_revenue_usd: "USD",
+  ttm_net_income_usd: "USD",
+  ttm_gross_margin_pct: "pct",
 };
 const NO_FIGURES = Object.fromEntries(Object.keys(UNITS).map((key) => [key, null]));
 
+let nextCik = 1;
 const company = (ticker: string, name: string, rest: object) => ({
   ticker,
-  cik: String(ticker.length).padStart(10, "0"),
+  cik: String(nextCik++).padStart(10, "0"),
   company_name: name,
   tickers: [ticker],
   sector: "Technology",
@@ -35,11 +44,13 @@ const company = (ticker: string, name: string, rest: object) => ({
 const COMPANIES = [
   company("NVDA", "NVIDIA CORP", {
     metrics: {
+      ...NO_FIGURES,
       market_cap_usd: 3_389_279_961_088,
       ttm_pe_ratio: 14.98,
       ttm_revenue_usd: 361_807_000_000,
       revenue_yoy_pct: 65.47,
       gross_margin_pct: 71.07,
+      operating_margin_pct: 60.38,
       net_margin_pct: 55.6,
       roe_pct: 101.485,
       debt_to_equity: 0.0482,
@@ -50,7 +61,11 @@ const COMPANIES = [
     reasons: ["us_gaap_20f_40f"],
     metrics: { ...NO_FIGURES, market_cap_usd: 1_100_000_000_000 },
   }),
-  company("ACME", "ACME HOLDINGS INC", { tickers: ["ACME", "ACMEW"], coverage: "partial", reasons: ["missing:capex", "no_ttm"] }),
+  company("ACME", "ACME HOLDINGS INC", {
+    tickers: ["ACME", "ACMEW"],
+    coverage: "partial",
+    reasons: ["missing:capex", "no_ttm"],
+  }),
 ];
 const COUNTS = {
   total: 7944,
@@ -60,14 +75,20 @@ const COUNTS = {
   sectors: { Finance: 1326, Technology: 712 },
   industries: { "Major Banks": 300, Semiconductors: 120 },
   metric_units: UNITS,
-  metric_counts: {},
+  metric_counts: { market_cap_usd: 5200, ttm_pe_ratio: 2400, operating_margin_pct: 3800 },
 };
 const MISSING = "Run finlens refresh-companies to build the company index.";
 
 const index: Api = (url) => {
   if (url.pathname === "/api/companies/categories") return COUNTS;
   if (url.pathname === "/api/companies") {
-    return { items: COMPANIES, total: 7944, offset: Number(url.searchParams.get("offset") ?? 0), limit: 50, as_of_date: "2026-12-15" };
+    return {
+      items: COMPANIES,
+      total: 7944,
+      offset: Number(url.searchParams.get("offset") ?? 0),
+      limit: 50,
+      as_of_date: "2026-12-15",
+    };
   }
   throw new Error(`no stand-in for ${url.pathname}`);
 };
@@ -86,11 +107,12 @@ const cells = (ticker: string) =>
     .getAllByRole("cell")
     .map((cell) => cell.textContent);
 
-test("lists the companies with their figures, the largest first", async () => {
+test("lists the companies with their figures, largest first, and links rows to company pages", async () => {
   const { requests } = showPage(<ScreenerPage />, index);
 
   expect(await screen.findByText("NVIDIA CORP")).toBeTruthy();
-  await waitFor(() => expect(cells("NVDA").slice(4)).toEqual(["$3.39T", "14.98x", "$361.81B", "65.47%", "71.07%", "55.60%", "101.49%", "0.05"]));
+  expect(cells("NVDA").slice(4)).toEqual(["$3.39T", "14.98x", "$361.81B", "65.47%", "71.07%", "55.60%", "101.49%", "0.05"]);
+  expect(screen.getByRole("link", { name: "NVDA" }).getAttribute("href")).toBe("/companies/NVDA");
   // A figure the index does not have is a dash; other share classes are counted, not listed
   expect(cells("TSM").slice(3)).toEqual(["None", "$1.10T", "—", "—", "—", "—", "—", "—", "—"]);
   expect(cells("ACME")[0]).toBe("ACME+1");
@@ -109,36 +131,70 @@ test("typing searches once the typing stops, ranks by match, and the address kee
   await user.type(screen.getByRole("searchbox", { name: "Search companies" }), "nvid");
   await waitFor(() => expect(searches(requests).at(-1)?.searchParams.get("q")).toBe("nvid"));
   expect(searches(requests).at(-1)?.searchParams.get("sort_by")).toBe("relevance");
-  expect(searches(requests).filter((url) => url.searchParams.has("q")).length).toBe(1); // not one per keystroke
+  expect(searches(requests).filter((url) => url.searchParams.has("q")).length).toBe(1);
   expect(address()).toBe("/?q=nvid");
 });
 
-test("a search that matched another share class shows which one", async () => {
-  showPage(<ScreenerPage />, (url, request) =>
-    url.pathname === "/api/companies"
-      ? { items: [{ ...COMPANIES[2], matched_ticker: "ACMEW" }], total: 1, offset: 0, limit: 50, as_of_date: "2026-12-15" }
-      : index(url, request),
+test("a search that matched another share class shows which one and links to it", async () => {
+  showPage(
+    <ScreenerPage />,
+    (url, request) =>
+      url.pathname === "/api/companies"
+        ? { items: [{ ...COMPANIES[2], matched_ticker: "ACMEW" }], total: 1, offset: 0, limit: 50, as_of_date: "2026-12-15" }
+        : index(url, request),
     "/?q=acmew",
   );
   await screen.findByText("ACME HOLDINGS INC");
   expect(cells("ACME")[0]).toBe("ACMEACMEW");
+  expect(screen.getByRole("link", { name: "ACME" }).getAttribute("href")).toBe("/companies/ACMEW");
 });
 
-test("a column heading sorts by its figure, and the other way on the second click", async () => {
+test("a column heading sorts by its figure, reverses on second click, and offers outlier exclusion on ratios", async () => {
   const user = userEvent.setup();
   const { requests, address } = showPage(<ScreenerPage />, index);
   await screen.findByText("NVIDIA CORP");
-  const sorted = () => screen.getAllByRole("columnheader").filter((th) => th.getAttribute("aria-sort")).map((th) => `${th.textContent} ${th.getAttribute("aria-sort")}`);
+  const sorted = () =>
+    screen
+      .getAllByRole("columnheader")
+      .filter((th) => th.getAttribute("aria-sort"))
+      .map((th) => `${th.textContent} ${th.getAttribute("aria-sort")}`);
   expect(sorted()).toEqual(["Market cap▼ descending"]);
 
   await user.click(screen.getByRole("button", { name: "ROE" }));
   await waitFor(() => expect(searches(requests).at(-1)?.search).toContain("sort_by=roe_pct&order=desc"));
   expect(sorted()).toEqual(["ROE▼ descending"]);
 
+  // Ratio sort shows transparent one-click thin-base outlier exclusion
+  await user.click(screen.getByRole("button", { name: "Exclude thin-base outliers" }));
+  await waitFor(() => expect(searches(requests).at(-1)?.searchParams.getAll("filter")).toContain("roe_pct:lte:200"));
+  expect(screen.getByText("ROE ≤ 200.00%")).toBeTruthy();
+
   await user.click(screen.getByRole("button", { name: "ROE" }));
   await waitFor(() => expect(searches(requests).at(-1)?.search).toContain("sort_by=roe_pct&order=asc"));
   expect(sorted()).toEqual(["ROE▲ ascending"]);
-  expect(address()).toBe("/?sort=roe_pct&order=asc");
+  expect(address()).toContain("sort=roe_pct&order=asc");
+});
+
+test("numeric filters, TTM toggle and dynamic extra columns update URL and API queries", async () => {
+  const user = userEvent.setup();
+  const { requests, address } = showPage(<ScreenerPage />, index);
+  await screen.findByText("NVIDIA CORP");
+
+  await user.click(screen.getByRole("button", { name: "TTM only" }));
+  await waitFor(() => expect(searches(requests).at(-1)?.searchParams.get("ttm_available")).toBe("true"));
+
+  await user.click(screen.getByRole("button", { name: "Metrics" }));
+  await user.type(screen.getByRole("textbox", { name: "Operating margin minimum" }), "30");
+  await user.click(screen.getByRole("button", { name: "Apply filters" }));
+
+  await waitFor(() => expect(searches(requests).at(-1)?.searchParams.getAll("filter")).toEqual(["operating_margin_pct:gte:30"]));
+  // Extra filtered metric is appended dynamically as a table column so values are immediately visible
+  expect(screen.getByRole("columnheader", { name: "Operating margin" })).toBeTruthy();
+  expect(cells("NVDA").at(-1)).toBe("60.38%");
+  expect(address()).toBe("/?ttm=true&filter=operating_margin_pct%3Agte%3A30");
+
+  await user.click(screen.getByRole("button", { name: "Remove Operating margin ≥ 30.00%" }));
+  await waitFor(() => expect(address()).toBe("/?ttm=true"));
 });
 
 test("coverage, sector and industry narrow the list, and each control counts without its own choice", async () => {
@@ -151,30 +207,42 @@ test("coverage, sector and industry narrow the list, and each control counts wit
   await waitFor(() => expect(searches(requests).at(-1)?.searchParams.getAll("coverage")).toEqual(["partial"]));
   expect(screen.getByRole("button", { name: "Partial 2,586" }).getAttribute("aria-pressed")).toBe("true");
 
-  // Choosing a sector drops the industry, which belonged to the sector before
   await user.selectOptions(screen.getByRole("combobox", { name: "Sector" }), "Technology (712)");
   await waitFor(() => expect(searches(requests).at(-1)?.searchParams.get("sector")).toBe("Technology"));
   expect(searches(requests).at(-1)?.searchParams.has("industry")).toBe(false);
   expect(address()).toBe("/?coverage=partial&sector=Technology");
 
   const asked = counts(requests).map((url) => url.search);
-  expect(asked).toContain("?sector=Technology"); // coverage levels: counted without the coverage choice
-  expect(asked).toContain("?coverage=partial"); // sectors: counted without the sector choice
-  expect(asked).toContain("?coverage=partial&sector=Technology"); // industries: those of the chosen sector
+  expect(asked).toContain("?sector=Technology");
+  expect(asked).toContain("?coverage=partial");
+  expect(asked).toContain("?coverage=partial&sector=Technology");
 
   await user.click(screen.getByRole("button", { name: "Clear" }));
   await waitFor(() => expect(address()).toBe("/"));
 });
 
-test("the next page asks for the next fifty", async () => {
+test("the next page asks for the next fifty, and out-of-range page offers jump back to page 1", async () => {
   const user = userEvent.setup();
-  const { requests, address } = showPage(<ScreenerPage />, index);
+  const { requests, address, unmount } = showPage(<ScreenerPage />, index);
   await screen.findByText("NVIDIA CORP");
   expect(screen.getByRole("button", { name: "Previous" }).hasAttribute("disabled")).toBe(true);
 
   await user.click(screen.getByRole("button", { name: "Next" }));
   await waitFor(() => expect(searches(requests).at(-1)?.searchParams.get("offset")).toBe("50"));
   expect(address()).toBe("/?page=2");
+  unmount();
+
+  const pastEnd = showPage(
+    <ScreenerPage />,
+    (url, request) =>
+      url.pathname === "/api/companies"
+        ? { items: [], total: 7944, offset: 49900, limit: 50, as_of_date: "2026-12-15" }
+        : index(url, request),
+    "/?page=999",
+  );
+  expect(await screen.findByText("No companies on this page.")).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: "Back to page 1" }));
+  await waitFor(() => expect(pastEnd.address()).toBe("/"));
 });
 
 test("a heading explains its term, and a coverage level says why this company has it", async () => {
@@ -188,26 +256,37 @@ test("a heading explains its term, and a coverage level says why this company ha
   await user.unhover(screen.getByRole("button", { name: "Market cap" }));
 
   await user.hover(within(screen.getByText("ACME").closest("tr") as HTMLElement).getByText("Partial"));
-  await waitFor(() => expect(screen.getByRole("tooltip").textContent).toContain("ACME年报里缺资本开支；凑不齐最近四个季度的数。"));
+  await waitFor(() =>
+    expect(screen.getByRole("tooltip").textContent).toContain("ACME年报里缺资本开支；凑不齐最近四个季度的数。"),
+  );
 });
 
-test("without an index the page says so, offers to build it, and follows the build", async () => {
+test("without an index the page says so, offers to build it, follows the build, and allows direct ticker jump", async () => {
   const user = userEvent.setup();
   const posted: string[] = [];
-  showPage(<ScreenerPage />, (url, request) => {
+  const { address } = showPage(<ScreenerPage />, (url, request) => {
     if (url.pathname === "/api/companies/refresh/status") return market(0);
     if (url.pathname === "/api/companies/refresh") {
       posted.push(request.method);
-      return Response.json(market(0, { state: "running", stage: "downloading", started_at: "2026-12-19T07:00:00Z" }).refresh, { status: 202 });
+      return Response.json(
+        market(0, { state: "running", stage: "downloading", started_at: "2026-12-19T07:00:00Z" }).refresh,
+        { status: 202 },
+      );
     }
     return refused(503, MISSING);
   });
 
   expect(await screen.findByText(MISSING)).toBeTruthy();
   await user.click(await screen.findByRole("button", { name: "Build the company index" }));
-  expect((await screen.findByRole("status")).textContent).toContain("Building the index: downloading the SEC and Nasdaq files (about 1.7 GB).");
+  expect((await screen.findByRole("status")).textContent).toContain(
+    "Building the index: downloading the SEC and Nasdaq files (about 1.7 GB).",
+  );
   expect(posted).toEqual(["POST"]);
   expect(screen.queryByRole("button", { name: "Build the company index" })).toBeNull();
+
+  await user.type(screen.getByLabelText("Or open a company directly"), "nvda");
+  await user.click(screen.getByRole("button", { name: "Open" }));
+  await waitFor(() => expect(address()).toBe("/companies/NVDA"));
 });
 
 test("once the index is there the companies load without a reload", async () => {
@@ -234,7 +313,7 @@ test("a failed build shows its error and can be tried again; a stopped database 
 
   showPage(<ScreenerPage />, () => refused(503, "Company database unavailable."));
   expect(await screen.findByText(/docker compose up -d --wait/)).toBeTruthy();
-  expect(screen.queryByRole("button")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Build the company index" })).toBeNull();
 });
 
 test("says how to start the API when it does not answer", async () => {

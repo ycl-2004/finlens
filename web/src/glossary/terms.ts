@@ -4,20 +4,12 @@
  * `calc` says how the API computes the figure and must follow the formula in `src/finlens/domain`.
  */
 
-export type Entry = {
-  en: string;
-  zh: string;
-  /** What it is. */
-  what: string;
-  /** How to read a high or a low value. */
-  read?: string;
-  /** How the figure is computed here. */
-  calc?: string;
-  /** Other entries this one is made of, listed under it. */
-  parts?: readonly string[];
-};
+import type { components } from "../api/schema";
+import { COMPANY_TERMS, type GlossaryEntry } from "./companyTerms";
 
-export const TERMS = {
+export type Entry = GlossaryEntry;
+
+const CORE_TERMS = {
   ticker: {
     en: "Ticker",
     zh: "股票代码",
@@ -59,14 +51,14 @@ export const TERMS = {
     zh: "市值",
     what: "按现在的股价把整家公司的股票全买下来要花的钱，等于股价 × 总股数。",
     read: "用来看公司有多大。B 是十亿美元，T 是万亿美元。",
-    calc: "取自行情数据：筛选器用 Nasdaq 的，公司页用 Yahoo Finance 的。",
+    calc: "取自行情数据：筛选器用 Nasdaq 的，公司页用 Yahoo Finance 的；Yahoo 没给时用股价 × 稀释股数。",
   },
   ttm_pe_ratio: {
     en: "P/E (TTM)",
     zh: "市盈率",
     what: "市值 ÷ 近十二个月净利润。可以理解成：公司每赚 1 块钱，市场愿意付多少块；或者按现在的利润，多少年能赚回买下它的钱。",
     read: "越高说明市场预期它增长越快，也可能只是贵。没有绝对标准，要和同行、和它自己的过去比。亏损的公司没有 P/E。",
-    calc: "市值 ÷ 最近 4 个季度净利润之和。",
+    calc: "市值 ÷ 最近 4 个季度净利润之和。净利润不是正数时不算。",
   },
   ttm_revenue_usd: {
     en: "Revenue (TTM)",
@@ -87,14 +79,14 @@ export const TERMS = {
     zh: "毛利率",
     what: "每卖 100 块，只扣掉生产成本后还剩多少。",
     read: "越高说明产品越能卖出价钱。不同行业差别很大，同行之间比才有意义。",
-    calc: "上一财年毛利润 ÷ 营收。",
+    calc: "上一财年毛利润 ÷ 营收。营收不是正数时不算。",
   },
   net_margin_pct: {
     en: "Net margin",
     zh: "净利率",
     what: "每卖 100 块，扣掉所有成本、利息和税之后，最后归股东的有多少。",
     read: "越高越赚钱，负数表示亏损。",
-    calc: "上一财年净利润 ÷ 营收。",
+    calc: "上一财年净利润 ÷ 营收。营收不是正数时不算。",
   },
   roe_pct: {
     en: "ROE",
@@ -111,6 +103,8 @@ export const TERMS = {
     calc: "上一财年末的总债务 ÷ 股东权益。股东权益不是正数时不算。",
   },
 } as const satisfies Record<string, Entry>;
+
+export const TERMS = { ...COMPANY_TERMS, ...CORE_TERMS } as const satisfies Record<string, Entry>;
 
 export type TermKey = keyof typeof TERMS;
 
@@ -143,4 +137,42 @@ const REASONS: Record<string, string> = {
 export function reasonText(code: string): string {
   const field = code.startsWith("missing:") ? code.slice("missing:".length) : null;
   return field === null ? (REASONS[code] ?? code) : `年报里缺${FIELDS[field] ?? field}`;
+}
+
+type AnnualRow = components["schemas"]["AnnualPoint"];
+type QuarterlyRow = components["schemas"]["QuarterlyPoint"];
+type MetricValue = components["schemas"]["MetricValue"];
+
+/** Display label for a metric's period (SPOT shows its as-of date). */
+export const metricPeriodLabel = (mv: MetricValue) =>
+  mv.period === "SPOT" ? mv.provenance.as_of_date : mv.period.replace(/_/g, " ");
+
+/** Plain-Chinese explanation of the period a metric covers, shown under `calc` in tooltips. */
+export function periodNote(
+  period: string,
+  annual: readonly AnnualRow[] = [],
+  quarterly: readonly QuarterlyRow[] = [],
+): string {
+  const fyEnd = Object.fromEntries(annual.map((r) => [String(r.fiscal_year), r.period_end]));
+  const qEnd = Object.fromEntries(quarterly.map((r) => [`${r.fiscal_year}${r.fiscal_quarter}`, r.period_end]));
+
+  const ttmMatch = /^TTM_FY(\d{4})(Q\d)$/.exec(period);
+  if (ttmMatch) {
+    const [, yr, q] = ttmMatch;
+    const end = qEnd[`${yr}${q}`];
+    return `最近四个季度，截至 ${yr} 财年 ${q}${end ? `（${end}）` : ""}。`;
+  }
+  if (period === "TTM") return "最近四个季度（Trailing Twelve Months）。";
+  const fyMatch = /^FY(\d{4})$/.exec(period);
+  if (fyMatch && fyMatch[1]) {
+    const end = fyEnd[fyMatch[1]];
+    return `${fyMatch[1]} 财年${end ? `，截至 ${end}` : ""}。财年是公司自己的会计年度，不一定和日历年一致。`;
+  }
+  if (period === "SPOT") return "最近一个交易日。";
+  if (period === "1D") return "一天之内的涨跌，按历史交易日收益率分布估计。";
+  const daysMatch = /^(\d+)D$/.exec(period);
+  if (daysMatch) return `过去 ${daysMatch[1]} 个交易日${Number(daysMatch[1]) >= 245 && Number(daysMatch[1]) <= 255 ? "，约一年" : ""}。`;
+  const dcfMatch = /^DCF_(\d+)Y$/.exec(period);
+  if (dcfMatch) return `预测期为 ${dcfMatch[1]} 年的现金流折现模型。`;
+  return "";
 }
