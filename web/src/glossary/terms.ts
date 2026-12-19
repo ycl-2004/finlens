@@ -6,6 +6,7 @@
 
 import type { components } from "../api/schema";
 import { COMPANY_TERMS, type GlossaryEntry } from "./companyTerms";
+import { FORECAST_TERMS } from "./forecastTerms";
 
 export type Entry = GlossaryEntry;
 
@@ -104,7 +105,7 @@ const CORE_TERMS = {
   },
 } as const satisfies Record<string, Entry>;
 
-export const TERMS = { ...COMPANY_TERMS, ...CORE_TERMS } as const satisfies Record<string, Entry>;
+export const TERMS = { ...COMPANY_TERMS, ...FORECAST_TERMS, ...CORE_TERMS } as const satisfies Record<string, Entry>;
 
 export type TermKey = keyof typeof TERMS;
 
