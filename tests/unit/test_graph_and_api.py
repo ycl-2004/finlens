@@ -523,7 +523,7 @@ async def test_fundamentals_wacc_discloses_default_beta_when_spy_missing() -> No
     market = _LongHistoryMarketProvider()
     spy = await market.fetch_price_bars("SPY")
 
-    with_spy, _, _, notes_with_spy = await _analyze_one_ticker_fundamentals(
+    with_spy, _, seed_with_spy, _, notes_with_spy = await _analyze_one_ticker_fundamentals(
         "NVDA",
         sec_provider=_FakeSecProvider(),
         market_provider=market,
@@ -534,8 +534,9 @@ async def test_fundamentals_wacc_discloses_default_beta_when_spy_missing() -> No
         "rf + blume_beta * 0.05 (clamped 7%-14.5%)"
     )
     assert "default beta" not in notes_with_spy
+    assert "default beta" not in str(seed_with_spy.notes)
 
-    without_spy, _, _, notes_without_spy = await _analyze_one_ticker_fundamentals(
+    without_spy, _, seed_without_spy, _, notes_without_spy = await _analyze_one_ticker_fundamentals(
         "NVDA",
         sec_provider=_FakeSecProvider(),
         market_provider=market,
@@ -547,6 +548,7 @@ async def test_fundamentals_wacc_discloses_default_beta_when_spy_missing() -> No
     assert wacc.provenance.formula is not None
     assert "default beta" in wacc.provenance.formula
     assert "default beta of 1.1" in notes_without_spy
+    assert "default beta of 1.1" in str(seed_without_spy.notes)
 
 
 class _FakeRunRepo:
@@ -1254,6 +1256,11 @@ def test_quote_timeout_keeps_sec_data_and_limits_followup_fetches() -> None:
             assert "NVDA:revenue_usd" in data["ground_truth_metrics"]
             assert "NVDA:current_price_usd" not in data["ground_truth_metrics"]
             assert not data["dcf_results"] and not data["price_series"]
+            assert data["forecasts"]["NVDA"] == {
+                "scenarios": None,
+                "skip": "no_quote",
+                "notes": [],
+            }
     assert market.calls == 1 and not llm.call_records
 
 

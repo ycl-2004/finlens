@@ -12,9 +12,12 @@ from finlens.domain.schemas import (
     DCFInputs,
     DCFParameters,
     DCFResult,
+    DCFScenarioResults,
     DCFScenarios,
     DCFSensitivityCell,
+    DCFSkip,
     ExitSensitivityCell,
+    ForecastSeed,
     MarketSnapshot,
     MetricValue,
     Provenance,
@@ -22,6 +25,7 @@ from finlens.domain.schemas import (
     RatioSummary,
     ReverseDCFInputs,
     ReverseDCFResult,
+    ScenarioOverrides,
     TTMSummary,
 )
 
@@ -31,6 +35,9 @@ DCF_WACC_BOUNDS = (0.07, 0.145)
 DCF_GROWTH_BOUNDS = (0.04, 0.18)
 DEFAULT_DCF_GROWTH = 0.10
 DCF_TERMINAL_GROWTH = 0.025
+# How far the default bear and bull cases move from base. WACC moves as far as the sensitivity grid
+SCENARIO_GROWTH_STEP = 0.03
+SCENARIO_WACC_STEP = 0.01
 _FINANCIAL_SECTORS = {"financial services", "financials"}
 
 
@@ -41,6 +48,7 @@ class DCFPlan(NamedTuple):
     wacc_formula: str
     growth_formula: str
     notes: list[str]  # skipped model or defaulted input, for the report ledger
+    skip: DCFSkip | None = None  # set exactly when there are no inputs
 
 
 def derive_dcf_inputs(
@@ -68,15 +76,19 @@ def derive_dcf_inputs(
     growth_formula = f"clamp(0.5 * historical_revenue_cagr, {growth_low:.0%}, {growth_high:.0%})"
     notes: list[str] = []
 
-    def skipped(reason: str) -> DCFPlan:
-        return DCFPlan(None, wacc_formula, growth_formula, [reason])
+    def skipped(skip: DCFSkip, reason: str) -> DCFPlan:
+        return DCFPlan(None, wacc_formula, growth_formula, [reason], skip)
 
     if (market.sector or "").lower() in _FINANCIAL_SECTORS:
-        return skipped("FCFF DCF skipped for Financial Services issuer (use P/E, P/B, ROE).")
+        return skipped(
+            "financial_sector",
+            "FCFF DCF skipped for Financial Services issuer (use P/E, P/B, ROE).",
+        )
     if latest.total_debt is None or latest.cash_and_equivalents is None:
         # Unknown debt or cash is never coerced to 0: it would silently overstate the implied price
         return skipped(
-            "FCFF DCF skipped because total debt or cash is missing from the latest 10-K XBRL."
+            "missing_debt_or_cash",
+            "FCFF DCF skipped because total debt or cash is missing from the latest 10-K XBRL.",
         )
 
     ttm_fcf = (
@@ -86,8 +98,9 @@ def derive_dcf_inputs(
     )
     if ttm_fcf is not None and ttm_fcf <= 0:
         return skipped(
+            "ttm_fcf_not_positive",
             "DCF skipped because TTM free cash flow is non-positive. "
-            "An older annual figure cannot establish a positive starting cash flow."
+            "An older annual figure cannot establish a positive starting cash flow.",
         )
     fy_fcf = latest.free_cash_flow
     if fy_fcf is None and latest.operating_cash_flow is not None and latest.capex is not None:
@@ -115,7 +128,8 @@ def derive_dcf_inputs(
 
     if base_fcf is None or base_fcf <= 0.0 or shares is None or shares <= 0.0:
         return skipped(
-            "FCFF DCF skipped because base FCF or diluted shares is non-positive/missing."
+            "no_fcf_or_shares",
+            "FCFF DCF skipped because base FCF or diluted shares is non-positive/missing.",
         )
 
     if beta is None:
@@ -165,6 +179,33 @@ def derive_dcf_inputs(
         current_price=market.current_price,
     )
     return DCFPlan(inputs, wacc_formula, growth_formula, notes)
+
+
+def default_scenarios(base: DCFInputs) -> DCFScenarios:
+    """Bear and bull around a constant-growth base: slower growth at a higher discount, and reverse."""
+    if base.fcf_growth_rate is None:
+        raise ValueError("Default scenarios need a constant fcf_growth_rate.")
+    growth, wacc = base.fcf_growth_rate, base.wacc
+    return DCFScenarios(
+        base=base,
+        bear=ScenarioOverrides(
+            fcf_growth_rate=round(growth - SCENARIO_GROWTH_STEP, 4),
+            wacc=round(wacc + SCENARIO_WACC_STEP, 4),
+        ),
+        bull=ScenarioOverrides(
+            fcf_growth_rate=round(growth + SCENARIO_GROWTH_STEP, 4),
+            wacc=round(wacc - SCENARIO_WACC_STEP, 4),
+        ),
+    )
+
+
+def forecast_seed(plan: DCFPlan) -> ForecastSeed:
+    """What a forecast page needs from a plan, in place of reading it out of the worker notes."""
+    return ForecastSeed(
+        scenarios=None if plan.inputs is None else default_scenarios(plan.inputs),
+        skip=plan.skip,
+        notes=plan.notes,
+    )
 
 
 class _Projection(NamedTuple):
@@ -251,12 +292,12 @@ def reverse_dcf(inputs: ReverseDCFInputs) -> ReverseDCFResult:
     )
 
 
-def compute_scenarios(request: DCFScenarios) -> dict[str, DCFResult]:
-    return {
-        "bear": compute_dcf_valuation(request.bear.apply(request.base)),
-        "base": compute_dcf_valuation(request.base),
-        "bull": compute_dcf_valuation(request.bull.apply(request.base)),
-    }
+def compute_scenarios(request: DCFScenarios) -> DCFScenarioResults:
+    return DCFScenarioResults(
+        bear=compute_dcf_valuation(request.bear.apply(request.base)),
+        base=compute_dcf_valuation(request.base),
+        bull=compute_dcf_valuation(request.bull.apply(request.base)),
+    )
 
 
 def compute_dcf_valuation(

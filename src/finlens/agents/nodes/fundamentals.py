@@ -15,6 +15,7 @@ from finlens.domain.risk import compute_risk_metrics
 from finlens.domain.safe_expr import evaluate_safe_expression
 from finlens.domain.schemas import (
     DCFResult,
+    ForecastSeed,
     MarketSnapshot,
     MetricValue,
     NodeTraceEvent,
@@ -25,6 +26,7 @@ from finlens.domain.valuation import (
     compute_dcf_valuation,
     compute_valuation_multiples,
     derive_dcf_inputs,
+    forecast_seed,
 )
 from finlens.providers.protocols import FinancialDataProvider, MacroProvider, MarketDataProvider
 
@@ -41,7 +43,7 @@ async def _analyze_one_ticker_fundamentals(
     market_provider: MarketDataProvider,
     macro_provider: MacroProvider,
     spy_bars: list[PriceBar],
-) -> tuple[dict[str, MetricValue], DCFResult | None, _History, str]:
+) -> tuple[dict[str, MetricValue], DCFResult | None, ForecastSeed, _History, str]:
     async def fetch_quote() -> MarketSnapshot | None:
         # A quote outage must not discard a successful SEC download.
         try:
@@ -99,6 +101,7 @@ async def _analyze_one_ticker_fundamentals(
         notes.extend(ratios.warnings)
 
     dcf_res: DCFResult | None = None
+    forecast = ForecastSeed(skip="no_quote" if annuals else "no_annual_statement")
     if annuals and snapshot is not None:
         latest = annuals[-1]
         # Beta vs SPY from live bars feeds the CAPM discount rate; without it the plan states a default
@@ -124,6 +127,7 @@ async def _analyze_one_ticker_fundamentals(
             ttm=ttm_summary,
         )
         notes.extend(plan.notes)
+        forecast = forecast_seed(plan)
         if plan.inputs is not None:
             assert (
                 plan.inputs.fcf_growth_rate is not None
@@ -162,6 +166,7 @@ async def _analyze_one_ticker_fundamentals(
     return (
         metrics,
         dcf_res,
+        forecast,
         _History(statement_rows(annuals), statement_rows(quarters)),
         " | ".join(notes),
     )
@@ -216,6 +221,7 @@ async def run_fundamentals_node(
     plan = state["plan"]
     all_metrics: dict[str, MetricValue] = {}
     dcf_map: dict[str, DCFResult] = {}
+    forecast_map: dict[str, ForecastSeed] = {}
     history_map: dict[str, list[dict[str, object]]] = {}
     quarter_map: dict[str, list[dict[str, object]]] = {}
     notes: list[str] = []
@@ -241,8 +247,9 @@ async def run_fundamentals_node(
         if isinstance(res, BaseException):
             errors.append(f"fundamentals({tk}): {res}")
             continue
-        m_dict, dcf_res, history, note = res
+        m_dict, dcf_res, forecast, history, note = res
         all_metrics.update(m_dict)
+        forecast_map[tk.upper()] = forecast
         if dcf_res is not None:
             dcf_map[tk.upper()] = dcf_res
         if history.annual:
@@ -258,6 +265,7 @@ async def run_fundamentals_node(
     return {
         "ground_truth_metrics": all_metrics,
         "dcf_results": dcf_map,
+        "forecasts": forecast_map,
         "annual_history": history_map,
         "quarterly_history": quarter_map,
         "worker_notes": notes,

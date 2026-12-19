@@ -23,6 +23,7 @@ from finlens.domain.history import (
 from finlens.domain.schemas import (
     DCFInputs,
     DCFResult,
+    DCFScenarioResults,
     DCFScenarios,
     ReverseDCFInputs,
     ReverseDCFResult,
@@ -194,7 +195,7 @@ async def recompute_dcf(inputs: DCFInputs) -> DCFResult:
 
 
 @router.post("/valuation/dcf/scenarios")
-async def dcf_scenarios(body: DCFScenarios) -> dict[str, DCFResult]:
+async def dcf_scenarios(body: DCFScenarios) -> DCFScenarioResults:
     """Compare three assumption sets with identical starting financials."""
     try:
         return compute_scenarios(body)

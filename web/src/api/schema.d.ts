@@ -942,6 +942,12 @@ export interface components {
                 [key: string]: components["schemas"]["MetricValue"];
             };
         };
+        /** DCFScenarioResults */
+        DCFScenarioResults: {
+            bear: components["schemas"]["DCFResult"];
+            base: components["schemas"]["DCFResult"];
+            bull: components["schemas"]["DCFResult"];
+        };
         /** DCFScenarios */
         DCFScenarios: {
             base: components["schemas"]["DCFInputs"];
@@ -1045,6 +1051,17 @@ export interface components {
             /** Limit */
             limit: number;
         };
+        /**
+         * ForecastSeed
+         * @description Where a forecast starts: three editable cases, or the reason the model does not apply.
+         */
+        ForecastSeed: {
+            scenarios?: components["schemas"]["DCFScenarios"] | null;
+            /** Skip */
+            skip?: ("financial_sector" | "missing_debt_or_cash" | "ttm_fcf_not_positive" | "no_fcf_or_shares" | "no_quote" | "no_annual_statement") | null;
+            /** Notes */
+            notes?: string[];
+        };
         /** GrowthStage */
         GrowthStage: {
             /** Years */
@@ -1085,6 +1102,10 @@ export interface components {
             /** Dcf Results */
             dcf_results: {
                 [key: string]: components["schemas"]["DCFResult"];
+            };
+            /** Forecasts */
+            forecasts: {
+                [key: string]: components["schemas"]["ForecastSeed"];
             };
             /** Worker Notes */
             worker_notes: string[];
@@ -1657,9 +1678,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: components["schemas"]["DCFResult"];
-                    };
+                    "application/json": components["schemas"]["DCFScenarioResults"];
                 };
             };
             /** @description Validation Error */
