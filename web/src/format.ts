@@ -49,6 +49,14 @@ export const num = (value: number | null | undefined, digits = 2) =>
 
 export const pct = (value: number | null | undefined) => figure(value, "pct");
 
+/** A rate the API gives as a fraction (0.145), as percent text for an input field ("14.5"). */
+export const percentText = (rate: number | null | undefined) =>
+  rate == null ? "" : String(Number((rate * 100).toFixed(4)));
+
+/** A rate the API gives as a fraction, shown as percent (0.2902 is "29.0%"). */
+export const rateText = (rate: number | null | undefined, digits = 1) =>
+  rate == null || !Number.isFinite(rate) ? DASH : `${plain(rate * 100, digits)}%`;
+
 /** Percentage-point difference (e.g. excess return vs SPY), optionally signed. */
 export function pp(value: number | null | undefined, signed = false): string {
   if (value == null || !Number.isFinite(value)) return DASH;
