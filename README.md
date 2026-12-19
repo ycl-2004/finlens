@@ -26,7 +26,7 @@ FinLens is a multi-agent system that answers questions about US-listed companies
 It is built for developers and analysts who want LLM-written analysis they can audit: each figure carries its source, identifier, date, and formula, and anything the verifier cannot confirm is flagged rather than passed through.
 
 > [!NOTE]
-> FinLens is source only: there is no packaged release or hosted demo. It runs locally as a CLI, a REST/SSE API and a web client covering company screening (with 16-metric numeric filters), company overview charts and the local SEC filing browser. It is an engineering project, not investment advice.
+> FinLens is source only: there is no packaged release or hosted demo. It runs locally as a CLI, a REST/SSE API and a web client covering company screening (with 16-metric numeric filters), company overview charts, DCF forecasts and the local SEC filing browser. It is an engineering project, not investment advice.
 
 ## Quick start
 
@@ -79,7 +79,7 @@ Embeddings run locally with `BAAI/bge-small-en-v1.5` (384 dimensions), so no emb
 
 **Fundamentals from SEC XBRL.** Five fiscal years of 10-K data, eight standalone quarters of 12 to 16 weeks from 10-Q filings (six- and nine-month cash flows are de-accumulated, Q4 is derived from the annual figure), and trailing twelve months. Historical rows retain their dates. If the most recent quarter predates the latest year-end, the system omits current quarterly and TTM metrics and explains the gap.
 
-**Valuation.** Reports and snapshots share a five-year DCF. The [forecasting API](#forecasting) also supports staged growth, terminal growth or exit multiples, three scenarios and a reverse DCF. All calculations run locally without an LLM.
+**Valuation.** Reports and snapshots share a five-year DCF. The [forecasting API](#forecasting) also supports staged growth, terminal growth or exit multiples, three scenarios and a reverse DCF, and the company page recalculates them as you change an assumption. All calculations run locally without an LLM.
 
 **Company research.** Browse year and quarter trends, compare adjusted returns with SPY, search indexed filing text and inspect analyst targets and EPS estimates [without generating a report](#company-research-without-a-report).
 
@@ -113,7 +113,7 @@ Embeddings run locally with `BAAI/bge-small-en-v1.5` (384 dimensions), so no emb
 | `GET /api/companies/{ticker}` | Look up any share class and inspect periods, provenance and warnings |
 | `GET /api/companies/refresh/status` | Published snapshot, last check, active stage, last attempt and next scheduled check |
 | `POST /api/companies/refresh` | Start or join a market update in the background |
-| `POST /api/companies/{ticker}/snapshot` | Fetch financial history, prices, metrics and DCF inputs for one ticker without a model call |
+| `POST /api/companies/{ticker}/snapshot` | Fetch financial history, prices, metrics, the DCF and default bear, base and bull cases for one ticker without a model call |
 | `GET /api/companies/{ticker}/prices` | Adjusted daily closes, drawdown, SMA50 and performance relative to SPY |
 | `GET /api/companies/{ticker}/filings` | Page through stored filing chunks, filter or search in PostgreSQL |
 | `GET /api/companies/{ticker}/consensus` | Fetch current analyst price targets and EPS estimates on demand |
@@ -173,6 +173,8 @@ GET /api/companies/NVDA/consensus
 ### Forecasting
 
 Use `dcf_results[ticker].inputs` from the snapshot as a complete body for `POST /api/valuation/dcf`. The automatic model uses positive TTM free cash flow. If TTM FCF is unavailable, a positive fiscal-year substitute is disclosed. Zero or negative TTM FCF stops the automatic model. Cash and debt are mandatory, including explicit zeros. Rates are decimals, cash flows and balances are USD, shares are counts and prices are USD per share.
+
+`forecasts[ticker]` says where a forecast starts. `scenarios` is a complete body for `POST /api/valuation/dcf/scenarios`: base is the automatic model, bear has 3 percentage points less growth and 1 point more WACC, bull the opposite. When the model does not apply, `scenarios` is null and `skip` gives the reason: `financial_sector`, `missing_debt_or_cash`, `ttm_fcf_not_positive`, `no_fcf_or_shares`, `no_quote` or `no_annual_statement`. `notes` lists each default used in place of a missing input.
 
 For a comparison, send the following illustrative JSON to `POST /api/valuation/dcf/scenarios`. Each override inherits the base financials and replaces only the supplied assumptions. The response returns the full inputs, projected cash flows, price and sensitivity table under each of `bear`, `base` and `bull`.
 
@@ -336,13 +338,13 @@ As of 2026-12-19:
 | SEC coverage census | Run 2026-12-15 | [SEC data coverage](#sec-data-coverage) |
 | Company discovery and screening | Implemented | Local bulk import and PostgreSQL API integration tests |
 | Market and report updates | Implemented | Live market import and single-company snapshot, simulated scheduled checks and PostgreSQL report refresh with replayed model responses |
-| Company charts, filing browser and forecasts | Backend API implemented | NVDA live snapshot, prices and consensus, PostgreSQL filing search, offline valuation and verification tests |
-| Web UI | Company screener (with 16-metric numeric filters and thin-base outlier presets), company page (overview charts with daily zoom/keyboard inspection and the local filing browser) and status page; forecasts and reports are not built yet | 30 Vitest unit tests; unit test of the API serving a built client; driven in Chromium (`ego-browser`) against the local 7,938-company index, live NVDA snapshot/prices/consensus and 349 indexed NVDA filing excerpts on 2026-12-19 |
+| Company charts, filing browser and forecasts | Implemented | NVDA live snapshot, prices and consensus, PostgreSQL filing search, offline valuation and verification tests |
+| Web UI | Company screener (with 16-metric numeric filters and thin-base outlier presets), company page (overview charts with daily zoom/keyboard inspection, DCF forecasts and the local filing browser) and status page; reports are not built yet | 36 Vitest unit tests; unit test of the API serving a built client; driven in Chromium (`ego-browser`) against the local 7,938-company index, live NVDA snapshot/prices/consensus and 349 indexed NVDA filing excerpts on 2026-12-19; the forecasts of NVDA, KO, TSLA, JPM and AMZN driven in headless Chrome on live data, with every value per share equal to the API's, on 2026-12-19 |
 | Packaged release | None | Run from source |
 
 ## Roadmap
 
-**Web UI.** `web/` holds the client: the company screener (including 16-metric numeric filters, `TTM only` and one-click thin-base ratio outlier presets), the company page (overview charts with ECharts `dataZoom` and keyboard day-by-day stepping, split-adjusted diluted shares, analyst estimates and the local filing browser) and the status page. Next, in this order: forecasts (three-scenario DCF, 5×5 sensitivity and reverse DCF) and reports (streamed generation, archive replay and verification reader). The API already serves all of them: company search and screening, live snapshots, streamed analysis, report freshness and manual refresh, archive replay and DCF recalculation.
+**Web UI.** `web/` holds the client: the company screener (including 16-metric numeric filters, `TTM only` and one-click thin-base ratio outlier presets), the company page (overview charts with ECharts `dataZoom` and keyboard day-by-day stepping, split-adjusted diluted shares, analyst estimates, DCF forecasts and the local filing browser) and the status page. Next: reports (streamed generation, archive replay and verification reader). The API already serves them: streamed analysis, report freshness and manual refresh, and archive replay.
 
 **Verifier and scorer follow-ups.** Each changes what the benchmark measures, so it is published together with a new run (about $0.90 of model usage): accept `deficit` as a direction word; attribute a figure to the right company when a bracket stands between it and the name (“2.12% (CVaR 3.14%) for MA”) or holds the ticker (“22.63% (V) and 23.20% (MA)”); score a beta written with an `x` suffix.
 
@@ -412,7 +414,9 @@ npm run dev                     # the client, on http://localhost:5173
 
 `npm run build` writes `web/dist`. `finlens serve` then serves the client itself at `http://127.0.0.1:8000`, and the dev server is not needed.
 
-The client has three pages: the company screener at `/`, the company research page at `/companies/:ticker` (Overview and Filings tabs) and the state of the API and of the company index at `/status`. The screener searches by ticker or name, filters by coverage, sector, industry, TTM availability and all 16 numeric screening metrics (with an explicit one-click thin-base ratio outlier preset when sorting descending on ratios), and links every row to its company page. Searching, filtering and sorting run in the API; the address holds every choice, so a view survives a reload and can be bookmarked. While the company index is missing, the page says so, offers to build it, and allows jumping directly to any ticker via `/companies/:ticker`.
+The client has three pages: the company screener at `/`, the company research page at `/companies/:ticker` (Overview, Forecasts and Filings tabs) and the state of the API and of the company index at `/status`. The screener searches by ticker or name, filters by coverage, sector, industry, TTM availability and all 16 numeric screening metrics (with an explicit one-click thin-base ratio outlier preset when sorting descending on ratios), and links every row to its company page. Searching, filtering and sorting run in the API; the address holds every choice, so a view survives a reload and can be bookmarked. While the company index is missing, the page says so, offers to build it, and allows jumping directly to any ticker via `/companies/:ticker`.
+
+The Forecasts tab opens on the growth that the current price assumes (reverse DCF), then shows bear, base and bull side by side and the sensitivity of the base case. Growth, WACC, terminal growth and the number of years are fields: the API recalculates 300 ms after the last change, and nothing is sent while a field is outside the limits. Edits last until the page is left. A company the model does not suit gets the reason instead.
 
 Every finance term on a page carries a note that opens while the pointer rests on its label or the label has keyboard focus; at rest the page shows nothing extra. Labels are English and the notes are Chinese. The notes live in `web/src/glossary/terms.ts` (re-exporting `web/src/glossary/companyTerms.ts`), one entry per term, and an entry's `calc` line must follow the formula in `src/finlens/domain`.
 
