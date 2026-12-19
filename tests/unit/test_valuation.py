@@ -7,7 +7,12 @@ from datetime import date
 import pytest
 
 from finlens.domain.schemas import AnnualFinancialStatement, DCFInputs, MarketSnapshot
-from finlens.domain.valuation import compute_dcf_valuation, compute_valuation_multiples
+from finlens.domain.valuation import (
+    compute_dcf_valuation,
+    compute_valuation_multiples,
+    derive_dcf_inputs,
+    forecast_seed,
+)
 
 
 @pytest.mark.unit
@@ -337,3 +342,47 @@ def test_valuation_multiples_ttm_yields_spread_pb_and_loss_making_guards() -> No
     for omitted in ("pe_ratio", "p_fcf_ratio", "ev_ebitda", "ev_fcf", "pb_ratio", "fcf_yield_pct"):
         assert omitted not in loss_multiples
     assert loss_multiples["ps_ratio"].value == pytest.approx(10.0)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("statement", "market", "skip"),
+    [
+        ({}, {"sector": "Financial Services"}, "financial_sector"),
+        ({"total_debt": None}, {}, "missing_debt_or_cash"),
+        ({"free_cash_flow": -5e9}, {}, "no_fcf_or_shares"),
+        ({}, {}, None),
+    ],
+)
+def test_forecast_seed_names_the_reason_when_the_model_does_not_apply(
+    statement: dict[str, object], market: dict[str, object], skip: str | None
+) -> None:
+    latest = AnnualFinancialStatement.model_validate(
+        {
+            "ticker": "ACME",
+            "cik": "0000000001",
+            "fiscal_year": 2025,
+            "period_end": "2025-12-31",
+            "filed_date": "2026-02-15",
+            "free_cash_flow": 5e9,
+            "cash_and_equivalents": 2e9,
+            "total_debt": 1e9,
+            **statement,
+        }
+    )
+    quote = MarketSnapshot.model_validate(
+        {
+            "ticker": "ACME",
+            "as_of_date": "2026-12-18",
+            "current_price": 100.0,
+            "shares_outstanding": 1e9,
+            "bars": [],
+            **market,
+        }
+    )
+    seed = forecast_seed(
+        derive_dcf_inputs(ticker="ACME", latest=latest, market=quote, risk_free_rate=0.04, beta=1.0)
+    )
+    assert seed.skip == skip
+    assert (seed.scenarios is None) == (skip is not None)
+    assert seed.notes

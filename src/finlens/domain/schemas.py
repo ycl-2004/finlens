@@ -281,6 +281,25 @@ class DCFScenarios(BaseModel):
     bull: ScenarioOverrides
 
 
+DCFSkip = Literal[
+    "financial_sector",
+    "missing_debt_or_cash",
+    "ttm_fcf_not_positive",
+    "no_fcf_or_shares",
+    "no_quote",
+    "no_annual_statement",
+]
+
+
+class ForecastSeed(BaseModel):
+    """Where a forecast starts: three editable cases, or the reason the model does not apply."""
+
+    model_config = ConfigDict(extra="forbid")
+    scenarios: DCFScenarios | None = None  # a complete body for /valuation/dcf/scenarios
+    skip: DCFSkip | None = None
+    notes: list[str] = Field(default_factory=list)  # defaults used in place of a missing input
+
+
 class ReverseDCFInputs(DCFParameters):
     current_price: PositiveAmount
     # Accept an unmodified constant-growth snapshot. Its forward rate is replaced, never fitted as a second unknown.
@@ -333,6 +352,13 @@ class DCFResult(BaseModel):
     sensitivity_grid: list[DCFSensitivityCell] = Field(default_factory=list)
     exit_sensitivity_grid: list[ExitSensitivityCell] = Field(default_factory=list)
     metrics: dict[str, MetricValue] = Field(default_factory=dict)
+
+
+class DCFScenarioResults(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    bear: DCFResult
+    base: DCFResult
+    bull: DCFResult
 
 
 class RiskMetrics(BaseModel):

@@ -608,7 +608,21 @@ def test_frozen_company_snapshot_quarters_and_negative_ttm(runtime: AppRuntime) 
         assert data["ground_truth_metrics"]["AMZN:ttm_free_cash_flow_usd"]["value"] < 0
         assert data["annual_history"]["AMZN"][-1]["free_cash_flow"] > 0
         assert not data["dcf_results"] and "non-positive" in str(data["worker_notes"])
+        amzn = data["forecasts"]["AMZN"]
+        assert amzn["skip"] == "ttm_fcf_not_positive" and amzn["scenarios"] is None
         nvda = client.post("/api/companies/NVDA/snapshot").json()
+        seed = nvda["forecasts"]["NVDA"]
+        assert seed["skip"] is None
+        # The seed is a complete request: base repeats the snapshot's DCF, bear and bull surround it
+        cases = client.post("/api/valuation/dcf/scenarios", json=seed["scenarios"]).json()
+        assert cases["base"] == nvda["dcf_results"]["NVDA"]
+        base, bear, bull = (cases[name]["inputs"] for name in ("base", "bear", "bull"))
+        for case, step in ((bear, -1), (bull, 1)):
+            assert case["fcf_growth_rate"] == pytest.approx(base["fcf_growth_rate"] + step * 0.03)
+            assert case["wacc"] == pytest.approx(base["wacc"] - step * 0.01)
+            assert case["terminal_growth_rate"] == base["terminal_growth_rate"]
+        values = [cases[name]["implied_share_price"] for name in ("bear", "base", "bull")]
+        assert values == sorted(values) and len(set(values)) == 3
         assert len(nvda["annual_history"]["NVDA"]) == 5
         quarters = nvda["quarterly_history"]["NVDA"]
         assert len(quarters) == 8 and quarters[-1]["period_end"] > quarters[0]["period_end"]

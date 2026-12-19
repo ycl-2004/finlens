@@ -348,11 +348,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": {
-                    "$ref": "#/components/schemas/DCFResult"
-                  },
-                  "type": "object",
-                  "title": "Response Dcf Scenarios Api Valuation Dcf Scenarios Post"
+                  "$ref": "#/components/schemas/DCFScenarioResults"
                 }
               }
             }
@@ -2983,6 +2979,27 @@
         "title": "DCFResult",
         "description": "Deterministic DCF valuation output with full sensitivity matrix."
       },
+      "DCFScenarioResults": {
+        "properties": {
+          "bear": {
+            "$ref": "#/components/schemas/DCFResult"
+          },
+          "base": {
+            "$ref": "#/components/schemas/DCFResult"
+          },
+          "bull": {
+            "$ref": "#/components/schemas/DCFResult"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "bear",
+          "base",
+          "bull"
+        ],
+        "title": "DCFScenarioResults"
+      },
       "DCFScenarios": {
         "properties": {
           "base": {
@@ -3291,6 +3308,50 @@
         ],
         "title": "FilingPage"
       },
+      "ForecastSeed": {
+        "properties": {
+          "scenarios": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DCFScenarios"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "skip": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "financial_sector",
+                  "missing_debt_or_cash",
+                  "ttm_fcf_not_positive",
+                  "no_fcf_or_shares",
+                  "no_quote",
+                  "no_annual_statement"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Skip"
+          },
+          "notes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Notes"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ForecastSeed",
+        "description": "Where a forecast starts: three editable cases, or the reason the model does not apply."
+      },
       "GrowthStage": {
         "properties": {
           "years": {
@@ -3382,6 +3443,13 @@
             "type": "object",
             "title": "Dcf Results"
           },
+          "forecasts": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ForecastSeed"
+            },
+            "type": "object",
+            "title": "Forecasts"
+          },
           "worker_notes": {
             "items": {
               "type": "string"
@@ -3407,6 +3475,7 @@
           "price_series",
           "ground_truth_metrics",
           "dcf_results",
+          "forecasts",
           "worker_notes",
           "errors"
         ],

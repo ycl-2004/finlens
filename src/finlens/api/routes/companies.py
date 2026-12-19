@@ -22,7 +22,7 @@ from finlens.domain.charts import (
     PricePoint,
     QuarterlyPoint,
 )
-from finlens.domain.schemas import DCFResult, FilingPage, FilingSearch, MetricValue
+from finlens.domain.schemas import DCFResult, FilingPage, FilingSearch, ForecastSeed, MetricValue
 from finlens.domain.screener import (
     CatalogState,
     CompanyCategories,
@@ -110,6 +110,7 @@ class LiveSnapshot(BaseModel):
     price_series: dict[str, list[PricePoint]]
     ground_truth_metrics: dict[str, MetricValue]
     dcf_results: dict[str, DCFResult]
+    forecasts: dict[str, ForecastSeed]
     worker_notes: list[str]
     errors: list[str]
 
