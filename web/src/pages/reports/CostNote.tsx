@@ -19,7 +19,7 @@ export function CostNote({ again = false }: { again?: boolean }) {
           "Paid: calls the DeepSeek model"
         )}
       </Term>
-      .{again ? null : " The first report on a company also indexes its filings: about a minute more, several for a large bank."}
+      .{again ? null : " The first report on a company also indexes its filings: about half a minute more, a minute and a half for a large bank."}
     </p>
   );
 }
