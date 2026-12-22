@@ -93,6 +93,7 @@ export function Term({ k, children, asChild = false, side = "bottom", sideOffset
         <Tooltip.Content
           side={side}
           align="start"
+          lang="zh-CN"
           sideOffset={sideOffset}
           collisionPadding={8}
           className="pointer-events-none z-50 w-max max-w-[348px] rounded-lg border border-line bg-surface px-3.5 py-3 text-left text-[12.5px] font-normal leading-[1.6] whitespace-normal text-ink shadow-[0_8px_28px_rgba(26,31,54,0.14)]"

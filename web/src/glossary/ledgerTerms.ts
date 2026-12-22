@@ -16,8 +16,8 @@ export const LEDGER_TERMS = {
   cash_and_equivalents_usd: {
     en: "Cash (FY end)",
     zh: "财年末现金",
-    what: "账上的现金，加上随时能变成现金的短期存款和票据。不含较长期的理财和证券。",
-    calc: "取自上一财年末的资产负债表。",
+    what: "账上的现金，加上一年内能变现的短期投资。不含更长期的证券。",
+    calc: "把最新 10-K 资产负债表上的现金，和列为流动资产的短期投资加起来。",
   },
   total_debt_usd: {
     en: "Total debt (FY end)",
@@ -89,13 +89,13 @@ export const LEDGER_TERMS = {
     en: "Quarterly revenue growth (QoQ)",
     zh: "季度营收环比",
     what: "最近一季的营收，比上一季多了百分之几。QoQ 是 quarter over quarter，和上一季比。",
-    read: "反应最快，但受淡旺季影响大，要和同比一起看。",
+    read: "反应最快，但受淡旺季影响大，要和同比一起看。有些公司（如 Costco）各季周数不一样，12 周和 16 周直接比，增减会失真。",
     calc: "（本季营收 − 上季营收）÷ 上季营收。",
   },
   ttm_free_cash_flow_usd: {
     en: "Free cash flow (TTM)",
     zh: "近十二个月自由现金流",
-    what: "最近四个季度，做生意收进来的现金减去资本开支后剩下的钱。",
+    what: "最近四个季度的经营现金流（做生意收进来的钱减去付出去的钱）再减去买设备、建厂房的钱，剩下可以自由支配的部分。",
     calc: "最近 4 个季度的自由现金流相加。",
   },
   ttm_operating_margin_pct: {
@@ -126,7 +126,7 @@ export const LEDGER_TERMS = {
   },
   p_fcf_ratio: {
     en: "P/FCF (FY)",
-    zh: "市现率（上一财年）",
+    zh: "市值 / 自由现金流（上一财年）",
     what: "公司每产生 1 块自由现金流，市场愿意付多少块。",
     read: "和市盈率的读法一样，只是把账面利润换成了现金。",
     calc: "市值 ÷ 上一财年自由现金流。自由现金流不是正数时不算。",
@@ -148,14 +148,14 @@ export const LEDGER_TERMS = {
     en: "Risk-free rate",
     zh: "无风险利率",
     what: "几乎不用担心赖账的投资能给多少回报，这里用 10 年期美国国债的收益率。其他投资都拿它当底线来比。",
-    calc: "取自美联储数据库 FRED 或美国财政部；拿不到时用 4.25% 并标注。",
+    calc: "取自美联储数据库 FRED；没有 key 或请求失败时用 4.25% 并标注。",
   },
   calmar_ratio: {
     en: "Calmar ratio",
     zh: "卡玛比率",
     what: "每承受 1 份最惨的跌幅，换来多少年化收益。",
     read: "越高越好，负数表示这段时间是亏的。",
-    calc: "年化收益率 ÷ 最大回撤的绝对值。",
+    calc: "年化收益率 ÷ 最大回撤的绝对值。交易日不到约一年时不算。",
   },
   var_95_parametric_pct: {
     en: "VaR 95%, 1-day, parametric",

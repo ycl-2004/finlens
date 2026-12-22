@@ -22,7 +22,7 @@ export const COMPANY_TERMS = {
   current_price_usd: {
     en: "Price",
     zh: "股价",
-    what: "买一股要多少钱，这里是最近一个交易日的收盘价。",
+    what: "买一股要多少钱。这里是 Yahoo 给的最新报价：开盘时是实时价，收盘后是当天收盘价。",
     read: "股价高低本身不说明贵不贵：一股 $500 的公司不一定比一股 $50 的贵，要看市值和估值倍数。",
     calc: "取自 Yahoo Finance。",
   },
@@ -57,11 +57,11 @@ export const COMPANY_TERMS = {
   free_cash_flow_usd: {
     en: "Free cash flow (FY)",
     zh: "上一财年自由现金流",
-    what: "主营业务实际收进来的现金，减去买设备、建厂房的钱之后，可以自由支配的部分。分红、回购、还债都靠它。",
+    what: "经营现金流（做生意收进来的钱减去付出去的钱）再减去买设备、建厂房的钱，剩下可以自由支配的部分。分红、回购、还债都靠它。",
     calc: "上一财年经营现金流 − 资本开支。",
   },
   operating_margin_pct: {
-    en: "Operating margin",
+    en: "Operating margin (FY)",
     zh: "营业利润率",
     what: "每卖 100 块，扣掉生产成本、研发、销售和管理费用后还剩多少。",
     read: "看主营业务本身的盈利能力，不含利息和税的影响。",
@@ -100,7 +100,7 @@ export const COMPANY_TERMS = {
     zh: "年化收益率",
     what: "这段时间股价的涨跌幅，折算成「一年」的口径，方便和别的投资比。",
     read: "负数表示这段时间是跌的。它只是过去的结果，不代表以后。",
-    calc: "（期末价 ÷ 期初价）^（252 ÷ 交易日数）− 1。价格用复权收盘价，分红和拆股已经算进去。",
+    calc: "（期末价 ÷ 期初价）^（252 ÷ 交易日数）− 1。价格用复权收盘价，分红和拆股已经算进去。交易日不到约一年（240 天）时不算：把几周的涨跌放大成一年没有意义。",
   },
   annualized_volatility_pct: {
     en: "Annualized volatility",
@@ -114,14 +114,14 @@ export const COMPANY_TERMS = {
     zh: "夏普比率",
     what: "每承担 1 份波动，换来多少超过国债的收益，可以当成收益的「性价比」。",
     read: "越高越好。小于 0 表示这段时间还不如买国债；大于 1 通常算不错。",
-    calc: "（日均收益 × 252 − 无风险利率）÷ 年化波动率。无风险利率用美国 10 年期国债收益率（拿不到时用 4.25% 并标注）。",
+    calc: "（日均收益 × 252 − 无风险利率）÷ 年化波动率。无风险利率用美国 10 年期国债收益率（拿不到时用 4.25% 并标注）。交易日不到约一年时不算。",
   },
   sortino_ratio: {
     en: "Sortino ratio",
     zh: "索提诺比率",
     what: "和夏普比率一样看「性价比」，但只把下跌算作风险，大涨不扣分。",
     read: "越高越好。明显高于夏普比率，说明波动主要来自上涨。",
-    calc: "（日均收益 × 252 − 无风险利率）÷ 年化下行波动率。下行波动率把每天低于日无风险利率（年利率 ÷ 252）的缺口按全部交易日算均方根再年化。",
+    calc: "（日均收益 × 252 − 无风险利率）÷ 年化下行波动率。下行波动率把每天低于日无风险利率（年利率 ÷ 252）的缺口按全部交易日算均方根再年化。交易日不到约一年时不算。",
   },
   max_drawdown_pct: {
     en: "Maximum drawdown",
@@ -293,21 +293,30 @@ export const COMPANY_TERMS = {
   free_cash_flow: {
     en: "Free cash flow",
     zh: "自由现金流",
-    what: "主营业务实际收进来的现金，减去买设备、建厂房的钱之后，可以自由支配的部分。分红、回购、还债都靠它。",
+    what: "经营现金流（做生意收进来的钱减去付出去的钱）再减去买设备、建厂房的钱，剩下可以自由支配的部分。分红、回购、还债都靠它。",
     calc: "经营现金流 − 资本开支。",
   },
   gross_margin: { en: "Gross margin", zh: "毛利率", what: "每卖 100 块，只扣掉生产成本后还剩多少。" },
   operating_margin: { en: "Operating margin", zh: "营业利润率", what: "再扣掉研发、销售和管理费用后还剩多少。" },
   net_margin: { en: "Net margin", zh: "净利率", what: "再扣掉利息和税，最后归股东的有多少。" },
   fcf_margin: { en: "FCF margin", zh: "自由现金流利润率", what: "每 100 块营收里，最后变成可自由支配现金的有多少。" },
-  cash: { en: "Cash and equivalents", zh: "现金及等价物", what: "公司手上随时能用的钱（含可识别的短期投资）。" },
+  cash: {
+    en: "Cash and equivalents",
+    zh: "现金及等价物",
+    what: "公司手上随时能用的钱：现金，加上资产负债表上列为流动资产的短期投资（一年内能变现的证券）。",
+    calc: "取自每期财报的资产负债表。",
+  },
   total_debt: { en: "Total debt", zh: "总债务", what: "公司借来的、要还本付息的钱，短期和长期的加在一起。" },
-  operating_cash_flow: { en: "Operating cash flow", zh: "经营现金流", what: "主营业务一年实际收进来的现金。" },
+  operating_cash_flow: {
+    en: "Operating cash flow",
+    zh: "经营现金流",
+    what: "做生意收进来的钱，减去付出去的钱（货款、工资、利息、税等）之后，实际净增加的现金。",
+  },
   capex: { en: "Capital expenditure", zh: "资本开支", what: "买设备、建厂房和数据中心花的钱。" },
   diluted_shares: {
     en: "Diluted shares",
     zh: "稀释股数",
-    what: "公司的总股数，把员工期权这类将来可能变成股票的也算上；历史拆股已按最新股本口径回溯调整。",
+    what: "这一年的平均股数，把员工期权这类将来可能变成股票的也算上；历史拆股已回溯调整。它不是今天的总股数。",
     read: "逐年减少，说明公司在回购股票，每一股占的份额变大；逐年增加，说明在增发或大量发股权激励，老股东的份额被摊薄。",
   },
   drawdown: {
@@ -392,7 +401,7 @@ export const COMPANY_TERMS = {
   card_ocf_capex: {
     en: "Operating cash flow and capex",
     zh: "经营现金流和资本开支",
-    what: "生意收进来的现金，和为了生意投出去的钱。两者相减就是自由现金流。",
+    what: "做生意净收进来的现金，和为了生意投出去的钱。两者相减就是自由现金流。",
     parts: ["operating_cash_flow", "capex"],
   },
   card_risk: {

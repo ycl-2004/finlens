@@ -25,7 +25,7 @@ export const FORECAST_TERMS = {
     en: "Scenarios",
     zh: "三种情景",
     what: "同一家公司、同样的起点，换三套假设各算一遍，看估值落在多宽的范围里。",
-    read: "重点看范围，不是看哪一个数准。范围很宽，说明估值主要由假设决定。数字都可以改，改完自动重算。",
+    read: "重点看范围，不是看哪一个数准。范围很宽，说明估值主要由假设决定。数字都可以改，改完自动重算。三列各算各的：改 Base 不会带动 Bear 和 Bull。改过的格子显示成蓝色。",
     parts: ["case_bear", "case_base", "case_bull"],
   },
   case_bear: {
@@ -55,7 +55,7 @@ export const FORECAST_TERMS = {
     zh: "折现率",
     what: "把将来的钱换算成今天的钱时，每年打的折扣，也就是投资人要求的年回报。明年的 110 块按 10% 折现，等于今天的 100 块。",
     read: "风险越高的公司，折现率越高，算出来的估值越低。差 1 个百分点，估值就会差很多。",
-    calc: "默认值 = 10 年期美国国债收益率 + 调整后 Beta × 5%，限制在 7%–14.5%；缺 Beta 时按 1.1 算。这里没有单独算债务成本。",
+    calc: "默认值 = 10 年期美国国债收益率 + 调整后 Beta × 5%，限制在 7%–14.5%；缺 Beta 时按 1.1 算。调整后 Beta = 2/3 × 原始 Beta + 1/3。严格说这是股权成本，不是把债务成本也加权进去的 WACC。",
   },
   terminal_growth_rate: {
     en: "Terminal growth",
@@ -107,7 +107,7 @@ export const FORECAST_TERMS = {
   card_starting_figures: {
     en: "Starting figures",
     zh: "起点数据",
-    what: "三种情景共用的公司数据，来自 SEC 财报和 Yahoo 报价，不能在这里改。",
+    what: "三种情景共用的公司数据，来自 SEC 财报和 Yahoo 报价，不能在这里改。每个数后面的小字是它的日期或期间：现金和债务是上一财年末的，股价是现在的。",
   },
   base_fcf: {
     en: "Free cash flow",
@@ -120,7 +120,7 @@ export const FORECAST_TERMS = {
     en: "Shares",
     zh: "股数",
     what: "公司现在的总股数，用来把公司的价值分到每一股。",
-    calc: "取自 Yahoo Finance。没有时用市值 ÷ 股价，再没有时用最新年报的稀释股数。",
+    calc: "取自 Yahoo Finance 的全部股份类别合计股数；没有时用市值 ÷ 股价，再没有时用最新年报的稀释股数。",
   },
 } as const satisfies Record<string, GlossaryEntry>;
 
@@ -129,7 +129,7 @@ type Skip = NonNullable<components["schemas"]["ForecastSeed"]["skip"]>;
 /** Why a company has no DCF, from the code the API gives. */
 export const SKIP_TEXT: Record<Skip, string> = {
   financial_sector:
-    "银行、保险这类金融公司，借钱放贷就是生意本身，自由现金流说明不了赚钱能力，所以不用这个模型。可以看 Overview 里的 P/E、P/B 和 ROE。",
+    "Yahoo 把这家公司归在金融行业（银行、保险，也包括 Visa、Mastercard 这类支付公司），系统对整个金融行业都不做现金流折现。可以看 Overview 里的 P/E、P/B 和 ROE。",
   missing_debt_or_cash: "最新年报里缺总债务或现金。当成 0 来算，每股估值就是错的，所以不算。",
   ttm_fcf_not_positive:
     "最近四个季度的自由现金流不是正数。模型是从现在的现金流往后推的，起点不是正数，就推不出有意义的估值。",
