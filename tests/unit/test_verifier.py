@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import date
 
 import pytest
@@ -13,6 +14,7 @@ from finlens.domain.schemas import (
     MetricValue,
     NumericClaim,
     Provenance,
+    VerificationResult,
 )
 from finlens.domain.verifier import (
     ClaimAudit,
@@ -204,6 +206,9 @@ def _negative_risk_ledger() -> dict[str, MetricValue]:
         ("Revenue grew 17% year over year.", 1),
         ("Leverage is about 1x.", 1),  # one significant digit identifies nothing
         ("Shortfall was -6%.", 1),  # one significant digit (CVaR is -5.8)
+        # Within 1%, but not a rounding of 17.789: a figure of something else
+        ("Revenue grew 17.70% year over year.", 1),
+        ("Revenue grew 17.8% year over year.", 0),
     ],
 )
 def test_prose_display_rounding_matches_ledger_to_the_last_printed_digit(
@@ -241,6 +246,9 @@ def test_prose_display_rounding_matches_ledger_to_the_last_printed_digit(
         ("On its worst days the stock lost at least 37.73%.", 0),
         ("A drawdown of 37.73%.\n\n**Upside considerations:** none.", 0),  # next sentence
         ("Shares fell hard this year. The DCF implies 52.22% upside.", 1),  # previous sentence
+        # A drawdown nearby says nothing about the direction of a return
+        ("It returned 52.22% to the DCF value after a drawdown of 37.73%.", 1),
+        ("The value grew 52.22% despite lower demand.", 1),  # a rise stated on the figure
     ],
 )
 def test_prose_states_negative_metrics_as_magnitude_with_a_decline_word(
@@ -552,6 +560,71 @@ def test_claim_audit_sorts_a_claim_by_the_evidence_behind_it(
     assert audit == ClaimAudit(**{**dict.fromkeys(ClaimAudit._fields, 0), bucket: 1})
     assert audit.total == 1
     assert audit.untraceable == (1 if bucket in {"contradicted", "unsupported"} else 0)
+
+
+def _peer_findings(prose: str, chunks: Sequence[FilingChunk] = ()) -> VerificationResult:
+    ledger = {
+        f"{ticker}:beta": _computed_ledger(beta=(value, "pct"))["AMD:beta"]
+        for ticker, value in (("AMD", 71.07), ("NVDA", 42.35))
+    }
+    return verify_report_claims(
+        numeric_claims=[],
+        citation_claims=[],
+        ground_truth_metrics=ledger,
+        retrieved_chunks=chunks,
+        report_markdown=prose,
+    )
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("prose", "unbacked"),
+    [
+        ("AMD's volatility versus SPY was 71.07%.", 0),
+        ("AMD's volatility versus SPY was 42.35%.", 1),  # NVDA's
+        ("AMD's volatility relative to the broader market was 42.35%.", 1),
+        ("AMD's volatility was 71.07% versus 42.35%.", 0),  # the other company, unnamed
+        # Written without spaces around the ticker and the figure
+        ("AMD的波动率为71.07%。NVDA的波动率为42.35%。", 0),
+        ("AMD的波动率为42.35%。NVDA的波动率为71.07%。", 2),
+        ("AMD的波动率高达99.9%。", 1),
+        ("AMD的营收为$47.94。利润率为9.99x。", 2),
+    ],
+)
+def test_a_figure_belongs_to_the_company_its_words_name(prose: str, unbacked: int) -> None:
+    assert len(_peer_findings(prose).unverified_prose_numeric) == unbacked
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("citation", "fabricated"),
+    [
+        ("[AMZN:10-Q:2026-10-30:Item1:000; AMZN:10-Q:2026-10-30:Item1:001]", 0),
+        ("[AMZN:10-Q:2026-10-30:Item1:000, AMZN:10-Q:2026-10-30:Item9:001]", 1),
+        ("(AMZN:10-K:2026-10-30:Item1:000)", 1),
+        ("[amzn:10-k:2026-10-30:Item1:000]", 1),
+    ],
+)
+def test_every_chunk_id_in_the_prose_has_to_be_a_retrieved_one(
+    citation: str, fabricated: int
+) -> None:
+    chunks = [_filing_chunk(0, "Sales rose."), _filing_chunk(1, "Costs fell.")]
+    findings = _peer_findings(f"Demand is strong {citation}.", chunks)
+    assert len(findings.unverified_citations) == fabricated
+
+
+@pytest.mark.unit
+def test_a_year_heading_a_table_backs_no_amount() -> None:
+    chunk = _filing_chunk(0, "(In millions) 2026 2025 Net sales 1,871 1,655")
+    result = verify_report_claims(
+        numeric_claims=[],
+        citation_claims=[],
+        ground_truth_metrics={},
+        retrieved_chunks=[chunk],
+        report_markdown="Sales were $1.87 billion, not $2.03 billion.",
+    )
+    (finding,) = result.unverified_prose_numeric
+    assert "$2.03 billion" in finding
 
 
 @pytest.mark.unit

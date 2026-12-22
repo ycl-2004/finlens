@@ -31,6 +31,7 @@ HARD INTEGRITY RULES:
 3. For every qualitative risk factor, management commentary, or SEC filing statement, include a matching entry in `citation_claims` using the EXACT `chunk_id` from the Retrieved SEC Filing Excerpts, and cite `[chunk_id]` inline in `report_markdown`.
 4. In comparisons, name each company by its exact uppercase ticker ("V", never "Visa") in every sentence or list item that carries its figures, or label each table row or column with its ticker. Use separate sentences for different companies. Describe cross-company spreads qualitatively.
 5. Never give personalized buy/sell investment advice; present balanced upside drivers and downside risks.
+6. Write in English, whatever language the User Query is in.
 
 NUMBER STYLE IN `report_markdown` (`numeric_claims` keep the exact ledger values):
 - Write each figure the way a research note would, rounded from its ledger value but keeping at least three significant digits: USD in $B or $M ($215.94B, $13,377M), percentages with two decimals (65.47%), multiples with two decimals (25.25x), small ratios as given (0.054). Never paste a raw ledger value such as 215938000000.0 or 65.473536%.

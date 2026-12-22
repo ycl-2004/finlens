@@ -23,20 +23,23 @@ _USD_SCALE: dict[MetricUnit, float] = {
     "USD_B": 1_000_000_000.0,
 }
 
-# Inline SEC chunk_id tokens inside prose, e.g. [NVDA:10-K:2026-02-25:Item1A:000]
-_INLINE_CHUNK_RE = re.compile(r"\[([A-Z0-9.\-]+:(?:10-K|10-Q|8-K|FAKE):[^\]]+)\]")
+# SEC chunk ids inside prose, e.g. [NVDA:10-K:2026-02-25:Item1A:000], also several in one bracket
+_INLINE_CHUNK_RE = re.compile(
+    r"(?<![A-Za-z0-9.\-])([A-Z0-9.\-]+:(?:10-K|10-Q|8-K|FAKE):[^\s\[\](),;|]+)", re.IGNORECASE
+)
 
 # Financial figures in prose: dollar amounts ($215.94B, $120.0M, $68.85), percentages (71.07%), multiples (26.32x)
 # How prose and filings mark a percentage ("12%", "12 percent") and a multiple ("2.5x", or U+00D7 in place of the x)
 _PCT_MARK = r"(?:%|\s?percent\b)"
-_MULTIPLE_MARK = r"(?:x\b|\u00d7)"
+_MULTIPLE_MARK = r"(?:x(?![A-Za-z0-9_])|\u00d7)"
 # A minus may be a hyphen, en dash or U+2212, but not one joining a range such as "2%-3%";
-# numbers glued to letters ("MI350X", "FY2026") are names, not figures
+# numbers glued to letters ("MI350X", "FY2026") are names, not figures. Only Latin letters count:
+# Chinese is written without spaces around a figure.
 _PROSE_FIN_NUM_RE = re.compile(
-    r"(?:(?<![\w%)])(?P<sign>[-\u2013\u2212]))?(?P<dollar>\$)(?P<dnum>\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)\s*(?P<dsuf>trillion|billion|million|thousand|[tbm]n|[TBMK])?\b"
-    r"|(?:(?<![\w%)])(?P<psign>[-\u2013\u2212]))?(?<![\w.,])(?P<pnum>\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)"
+    r"(?:(?<![A-Za-z0-9_%)])(?P<sign>[-\u2013\u2212]))?(?P<dollar>\$)(?P<dnum>\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)(?:\s*(?P<dsuf>trillion|billion|million|thousand|[tbm]n|[TBMK])(?![A-Za-z0-9_]))?"
+    r"|(?:(?<![A-Za-z0-9_%)])(?P<psign>[-\u2013\u2212]))?(?<![A-Za-z0-9_.,])(?P<pnum>\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)"
     + _PCT_MARK
-    + r"|(?:(?<![\w%)])(?P<xsign>[-\u2013\u2212]))?(?<![\w.,])(?P<xnum>\d+(?:\.\d+)?)"
+    + r"|(?:(?<![A-Za-z0-9_%)])(?P<xsign>[-\u2013\u2212]))?(?<![A-Za-z0-9_.,])(?P<xnum>\d+(?:\.\d+)?)"
     + _MULTIPLE_MARK,
     re.IGNORECASE,
 )
@@ -126,6 +129,13 @@ _FALL_BEFORE_RE = re.compile(
     r"(?:(?:about|roughly|approximately|nearly|around)\s+)?(?:an?\s+)?$",
     re.IGNORECASE,
 )
+# A rise stated on the figure itself: "grew 5.00%", "growth of 5.00%"
+_RISE_BEFORE_RE = re.compile(
+    r"\b(?:grew|rose|increased|expanded|climbed|gained"
+    r"|(?:growth|increase|rise|gain|expansion)\s+of)\s+(?:by\s+)?"
+    r"(?:(?:about|roughly|approximately|nearly|around)\s+)?(?:an?\s+)?$",
+    re.IGNORECASE,
+)
 _FALL_AFTER_RE = re.compile(
     r"\s+(?:decline|decrease|drop|fall|contraction|downside|below|lower)\b", re.IGNORECASE
 )
@@ -133,6 +143,11 @@ _FALL_AFTER_RE = re.compile(
 _CHANGE_METRIC_RE = re.compile(
     r"(?:_yoy_pct|_qoq_pct|_cagr_pct|upside_pct|_return_pct|_vs_sma200_pct)$"
 )
+# Words for a loss that is measured, not for a direction: "a 19.73% return with a drawdown of
+# 34.11%" does not say that the return was negative
+_RISK_CUE_RE = re.compile(r"drawdowns?|c?var|value[- ]at[- ]risk|shortfall", re.IGNORECASE)
+# A year is no amount: "2026" heading a column "(In millions)" is not $2,026 million
+_YEAR_RE = re.compile(r"(?:19|20)\d\d")
 
 
 def normalize_and_compare_metric(
@@ -237,23 +252,23 @@ def _decimals(number: str) -> int:
     return len(number.partition(".")[2])
 
 
-def _states_decline(text: str, fig: ProseFigure) -> bool:
-    """Prose gives a negative metric as a magnitude plus a direction word: "52.22% below the
-    current price", "an 88.07% downside", "VaR of 2.01%". Within the figure's sentence the
-    nearest cue decides: the first one right after it, else the last one before it."""
+def _decline_cue(text: str, fig: ProseFigure) -> str | None:
+    """The word by which prose gives a negative metric as a magnitude: "52.22% below the current
+    price", "an 88.07% downside", "VaR of 2.01%". Within the figure's sentence the nearest cue
+    decides: the first one right after it, else the last one before it."""
     after_end = fig.end + 25
     sentence_end = _SENTENCE_END_RE.search(text, fig.end, after_end)
     if sentence_end:
         after_end = sentence_end.start()
     after = _DIRECTION_CUE_RE.search(text, fig.end, after_end)
     if after:
-        return after.group("decline") is not None
+        return after.group("decline")
     before_start = max(0, fig.start - 60)
     sentence_starts = list(_SENTENCE_END_RE.finditer(text, before_start, fig.start))
     if sentence_starts:
         before_start = sentence_starts[-1].end()
     before = list(_DIRECTION_CUE_RE.finditer(text, before_start, fig.start))
-    return bool(before) and before[-1].group("decline") is not None
+    return before[-1].group("decline") if before else None
 
 
 def _fall_stated_on_figure(text: str, fig: ProseFigure) -> bool:
@@ -263,6 +278,20 @@ def _fall_stated_on_figure(text: str, fig: ProseFigure) -> bool:
         _FALL_BEFORE_RE.search(text, max(0, fig.start - 40), fig.start)
         or _FALL_AFTER_RE.match(text, fig.end)
     )
+
+
+def _negative_readings(
+    text: str, fig: ProseFigure, ledger_values: Sequence[MetricValue]
+) -> list[MetricValue]:
+    """The metrics whose negative value a figure written without a minus may state."""
+    if _RISE_BEFORE_RE.search(text, max(0, fig.start - 40), fig.start):
+        return []
+    cue = _decline_cue(text, fig)
+    if cue is None:
+        return [mv for mv in ledger_values if _LOSS_METRIC_RE.match(mv.name)]
+    if _RISK_CUE_RE.fullmatch(cue):
+        return [mv for mv in ledger_values if not _CHANGE_METRIC_RE.search(mv.name)]
+    return list(ledger_values)
 
 
 def _declared_scales(text: str, end: int) -> list[str]:
@@ -322,7 +351,7 @@ def _figure_in_filings(fig: ProseFigure, chunks: Sequence[FilingChunk]) -> bool:
                 if same_digits and not stated and text[: m.start()].rstrip().endswith("$"):
                     return True
                 continue
-            if not (same_digits or precise):
+            if not (same_digits or precise) or (not stated and _YEAR_RE.fullmatch(m.group(0))):
                 continue
             scale = (
                 _SCALE_BY_SUFFIX[stated.group(1).lower()]
@@ -349,11 +378,12 @@ def _value_in_ledger(
     stated_fall: bool = False,
 ) -> bool:
     unit = fig.unit
-    # Display rounding of a ratio or percentage: "0.24x" for 0.2438, "18%" for 17.79. One
+    # A figure states its metric to the last digit it prints: "0.24x" for 0.2438, "18%" for
+    # 17.79. A tolerance alone would let "61.24%" pass for any of some 80 metrics near it. One
     # significant digit ("1x", "6%") is too coarse to identify a metric, unless two decimals
-    # pin it down ("0.09x" for 0.091).
+    # pin it down ("0.09x" for 0.091): it has to come within the tolerance.
     fine = _significant_digits(fig.number) >= 2 or _decimals(fig.number) >= 2
-    rounding = _half_unit(fig.number) if fine else 0.0
+    rounding = _half_unit(fig.number) * _SCALE_FACTOR.get(fig.scale or "", 1.0)
     for mv in ledger_values:
         if stated_fall and mv.value > 0.0 and _CHANGE_METRIC_RE.search(mv.name):
             continue  # "revenue fell 17.79%" is not backed by revenue growth of +17.79%
@@ -372,7 +402,14 @@ def _value_in_ledger(
         )
         if cmp is None:
             continue
-        if cmp[0] or (unit != "USD" and abs(val - actual) <= rounding + 1e-9):
+        is_near = cmp[0]
+        if fine:
+            is_rounded = abs(val - actual * _USD_SCALE.get(actual_unit, 1.0)) <= (
+                rounding * (1 + 1e-6) + 1e-9
+            )
+            # Dollars keep the 1% as well: "$3.0 trillion" is no rounding of $3.04 trillion
+            is_near = is_rounded and (is_near or unit != "USD")
+        if is_near:
             return True
     return False
 
@@ -394,12 +431,8 @@ def _figure_matches_ledger_or_chunks(
     ):
         return True
     if fig.value > 0:
-        losses = (
-            ledger_values
-            if _states_decline(text, fig)
-            else [mv for mv in ledger_values if _LOSS_METRIC_RE.match(mv.name)]
-        )
-        if _value_in_ledger(-fig.value, fig, losses, rel_tolerance, pct_abs_tolerance):
+        negatives = _negative_readings(text, fig, ledger_values)
+        if _value_in_ledger(-fig.value, fig, negatives, rel_tolerance, pct_abs_tolerance):
             return True
 
     # 2. The same number at the same scale in the retrieved SEC filing text

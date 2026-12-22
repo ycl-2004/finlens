@@ -28,6 +28,11 @@ _CLAUSE_BREAK = (
 # "86.87% below spot" and "10.82% below for AMZN" do not.
 _BESIDE = {"above", "below"}
 _CONTRAST_RE = re.compile(_CONTRAST, re.IGNORECASE)
+# A yardstick that is no company: "AMD's volatility versus SPY was 71.07%" is still about AMD
+_YARDSTICK_RE = re.compile(
+    r"\s*(?:(?:the|its|a)\s+)?(?:(?:broader|overall|wider)\s+)?(?:SPY|S&P|market|index|benchmark)\b",
+    re.IGNORECASE,
+)
 _OVERTAKE_RE = re.compile(_OVERTAKE, re.IGNORECASE)
 # Words that start the other half of a sentence: "Its margin was 30%, while MSFT earned 40%"
 _TURNS = {"while", "whereas", "but"}
@@ -81,7 +86,8 @@ def issuer_passages(text: str, tickers: Sequence[str]) -> Iterator[Passage]:
         yield Passage(tickers[0] if tickers else None, text, 0, len(text))
         return
     symbols = {alias: tk for tk in tickers for alias in (tk, tk.replace("-", "."))}
-    ticker = r"(?<![\w.-])(?:" + "|".join(map(re.escape, symbols)) + r")(?![\w-])"
+    # Latin letters only: Chinese is written without spaces around a ticker
+    ticker = r"(?<![A-Za-z0-9_.-])(?:" + "|".join(map(re.escape, symbols)) + r")(?![A-Za-z0-9_-])"
     pattern = re.compile(ticker)
     clause_break = re.compile(
         rf"(?i:{_CLAUSE_BREAK})|\b(?i:{'|'.join(sorted(_BESIDE))})(?=\s+{ticker})"
@@ -199,7 +205,9 @@ def issuer_passages(text: str, tickers: Sequence[str]) -> Iterator[Passage]:
                             for passage in passages[first:]
                         ]
                     give_figure(passages, first - 1, company)
-            elif _CONTRAST_RE.fullmatch(breaker) or word in _BESIDE:
+            elif (_CONTRAST_RE.fullmatch(breaker) or word in _BESIDE) and (
+                names or not _YARDSTICK_RE.match(clause)
+            ):
                 aside, implied, contrasted, lingering = other(subject), True, True, False
             elif _OVERTAKE_RE.fullmatch(breaker) and len(names) == 1:
                 # "CRM leads MSFT on margin": the clause is about MSFT, the sentence about CRM
