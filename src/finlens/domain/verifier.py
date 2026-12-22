@@ -258,22 +258,28 @@ def _decimals(number: str) -> int:
     return len(number.partition(".")[2])
 
 
-def _decline_cue(text: str, fig: ProseFigure) -> str | None:
+def _decline_cue(text: str, fig: ProseFigure, *, risk_words: bool = True) -> str | None:
     """The word by which prose gives a negative metric as a magnitude: "52.22% below the current
     price", "an 88.07% downside", "VaR of 2.01%". Within the figure's sentence the nearest cue
-    decides: the first one right after it, else the last one before it."""
+    decides: the first one right after it, else the last one before it. Without `risk_words` a
+    drawdown or a VaR is passed over: neither says which way a return went."""
+
+    def cues(start: int, end: int) -> list[re.Match[str]]:
+        found = _DIRECTION_CUE_RE.finditer(text, start, end)
+        return [m for m in found if risk_words or not _RISK_CUE_RE.fullmatch(m.group())]
+
     after_end = fig.end + 25
     sentence_end = _SENTENCE_END_RE.search(text, fig.end, after_end)
     if sentence_end:
         after_end = sentence_end.start()
-    after = _DIRECTION_CUE_RE.search(text, fig.end, after_end)
+    after = cues(fig.end, after_end)
     if after:
-        return after.group("decline")
+        return after[0].group("decline")
     before_start = max(0, fig.start - 60)
     sentence_starts = list(_SENTENCE_END_RE.finditer(text, before_start, fig.start))
     if sentence_starts:
         before_start = sentence_starts[-1].end()
-    before = list(_DIRECTION_CUE_RE.finditer(text, before_start, fig.start))
+    before = cues(before_start, fig.start)
     return before[-1].group("decline") if before else None
 
 
@@ -295,8 +301,10 @@ def _negative_readings(
     cue = _decline_cue(text, fig)
     if cue is None:
         return [mv for mv in ledger_values if _LOSS_METRIC_RE.match(mv.name)]
-    # "Revenue fell 17.79% while VaR was 3.20%": the figure has a direction of its own
-    if _RISK_CUE_RE.fullmatch(cue) and not _fall_stated_on_figure(text, fig):
+    # "A negative return of 8.66%, a drawdown of 34.65%": the figure has a direction of its own
+    if _RISK_CUE_RE.fullmatch(cue) and not (
+        _fall_stated_on_figure(text, fig) or _decline_cue(text, fig, risk_words=False)
+    ):
         return [mv for mv in ledger_values if not _CHANGE_METRIC_RE.search(mv.name)]
     return list(ledger_values)
 

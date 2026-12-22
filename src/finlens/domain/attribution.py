@@ -16,7 +16,7 @@ _CONTRAST = r"versus|vs\.?|against|compare[ds]? (?:\w+ly )?(?:with|to)|relative 
 # Verbs that set their subject over the company named after them: "CRM leads MSFT on margin"
 _OVERTAKE = (
     r"leads|trails|lags|tops|edges|beats"
-    r"|exceed(?:s|ed|ing)?|outperform(?:s|ed|ing)?|surpass(?:es|ed|ing)?"
+    r"|exceed(?:s|ed|ing)?|outperform(?:s|ed|ing)?|outpac(?:es|ed|ing)|surpass(?:es|ed|ing)?"
 )
 # Where a sentence that compares companies can pass from one to the other. A comma inside a
 # number ("$13,377M") and a hyphen inside a word are not breaks.
@@ -24,9 +24,9 @@ _CLAUSE_BREAK = (
     rf",(?!\d)|[;()]|:(?=\s)|\s[\u2014\u2013-]\s"
     rf"|\b(?:{_CONTRAST}|{_OVERTAKE}|while|whereas|and|but)\b"
 )
-# "25.33 points below NVDA's" sets a company against the one named right after the word.
-# "86.87% below spot" and "10.82% below for AMZN" do not.
-_BESIDE = {"above", "below"}
+# "25.33 points below NVDA's", "a 15.16 pp lead over JNJ" set a company against the one named
+# right after the word. "86.87% below spot" and "10.82% below for AMZN" do not.
+_BESIDE = {"above", "below", "over"}
 _CONTRAST_RE = re.compile(_CONTRAST, re.IGNORECASE)
 # A yardstick that is no company: "AMD's volatility versus SPY was 71.07%" is still about AMD
 _YARDSTICK_RE = re.compile(

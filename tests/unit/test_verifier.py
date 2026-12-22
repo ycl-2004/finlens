@@ -252,6 +252,7 @@ def test_prose_display_rounding_matches_ledger_to_the_last_printed_digit(
         # unless the figure has a direction of its own
         ("It lost 52.22% with a drawdown of 37.73%.", 0),
         ("It was a negative 52.22% with a drawdown of 37.73%.", 0),
+        ("It had a negative return of 52.22%, a maximum drawdown of 37.73%.", 0),
         ("The DCF implies a 52.22% shortfall to the current price.", 0),
     ],
 )
@@ -589,6 +590,11 @@ def _peer_findings(prose: str, chunks: Sequence[FilingChunk] = ()) -> Verificati
         ("AMD's volatility relative to the broader market was 42.35%.", 1),
         ("AMD's volatility was 71.07% versus 42.35%.", 0),  # the other company, unnamed
         ("AMD's volatility of 71.07% compares with the market leader's 42.35%.", 0),
+        # The sentence is about its subject again once the other company has been named
+        ("AMD outpaced NVDA, with a volatility of 71.07%.", 0),
+        ("**AMD.** A volatility lead over NVDA, 71.07% in all.", 0),
+        ("**AMD.** A volatility lead over NVDA of 42.35%.", 0),
+        ("AMD's volatility was 42.35%, a lead over NVDA.", 1),
         # Written without spaces around the ticker and the figure
         ("AMD的波动率为71.07%。NVDA的波动率为42.35%。", 0),
         ("AMD的波动率为42.35%。NVDA的波动率为71.07%。", 2),
