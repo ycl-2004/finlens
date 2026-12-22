@@ -45,14 +45,16 @@ Live analysis uses credentials in `.env` and a local PostgreSQL database. Compan
 cp .env.example .env        # set SEC_USER_AGENT and LLM_API_KEY
 docker compose up -d --wait # PostgreSQL 16 + pgvector on 127.0.0.1:5433, returns once it is healthy
 uv run finlens db-init
-uv run finlens refresh-companies     # optional manual import, also scheduled by serve
+(cd web && npm ci && npm run build)   # the web client that serve shows
 
 uv run finlens snapshot NVDA          # SEC + market data and computed metrics, no LLM
 uv run finlens ingest NVDA            # index recent 10-K / 10-Q / 8-K text for retrieval
 uv run finlens analyze NVDA           # full multi-agent report with verification
 uv run finlens compare NVDA AMD       # verified peer comparison, 2 to 4 tickers
-uv run finlens serve                  # REST + SSE API, docs at http://127.0.0.1:8000/docs
+uv run finlens serve                  # the web client at http://127.0.0.1:8000, API docs at /docs
 ```
+
+Run the commands from the repository root. The first `serve` finds no company index and builds one, a download of about 1.7 GB that takes some 9 minutes; until then the screener says so and every company page already opens by its ticker. `finlens refresh-companies` builds the same index without the server.
 
 ### Requirements
 
@@ -61,10 +63,11 @@ uv run finlens serve                  # REST + SSE API, docs at http://127.0.0.1
 | Python 3.12 and [uv](https://docs.astral.sh/uv/) | Everything | `requires-python = ">=3.12,<3.13"` |
 | `SEC_USER_AGENT` | All SEC calls | SEC requires an app name and a contact email, for example `FinLens you@example.com` |
 | `LLM_API_KEY` | `analyze`, `compare`, `eval`, API analysis routes | Defaults to DeepSeek (`deepseek-flash`) through its OpenAI-compatible API; any compatible endpoint works via `LLM_BASE_URL` |
+| [Node.js](https://nodejs.org) 22.22 or newer, or 24, with npm | The web client | Only to build or change `web/`; the CLI and the API do without |
 | Docker | `db-init`, `refresh-companies`, `ingest`, `analyze`, `compare`, `serve` | `snapshot` and `eval` run without the database |
 | `FRED_API_KEY` (optional) | 10-year Treasury rate for the DCF | Without it, FinLens uses a fixed 4.25% rate and labels it as a fallback in the output |
 
-Embeddings run locally with `BAAI/bge-small-en-v1.5` (384 dimensions), so no embedding API key is needed.
+Embeddings run locally with `BAAI/bge-small-en-v1.5` (384 dimensions), so no embedding API key is needed. Reports are written in English, whatever language the question is in: the verifier reads English prose.
 
 ## Why FinLens
 
@@ -83,11 +86,11 @@ Embeddings run locally with `BAAI/bge-small-en-v1.5` (384 dimensions), so no emb
 
 **Company research.** Browse year and quarter trends, compare adjusted returns with SPY, search indexed filing text and inspect analyst targets and EPS estimates [without generating a report](#company-research-without-a-report).
 
-**Risk.** Annualized volatility, 95% historical and parametric VaR, maximum drawdown, beta against `SPY` over the days both traded, and the Sharpe and Sortino ratios.
+**Risk.** Annualized volatility, 95% historical and parametric VaR, maximum drawdown, beta against `SPY` over the days both traded, and the Sharpe and Sortino ratios. A stock with less than about a year of prices gets no annualized return and none of the ratios built on it.
 
 **Filing search.** Recent 10-K, 10-Q, and 8-K text is split by section and indexed in PostgreSQL with both vector (HNSW) and full-text (GIN) indexes. Retrieval merges the two rankings with reciprocal rank fusion (k = 60).
 
-**Run archive and observability.** The CLI and API archive reports for listing, replay and Markdown export, and the web client reads them with every citation next to the excerpt it names. [Manual refresh](#refresh-and-retention) keeps the same report URL. Each LLM call is logged with model, token counts, latency, and estimated cost.
+**Run archive and observability.** The CLI and API archive reports for listing, replay and Markdown export, and the web client reads them with every citation next to the excerpt it names. [Manual refresh](#refresh-and-retention) keeps the same report URL. Each LLM call is logged with model, token counts, latency, and estimated cost at DeepSeek's list prices, peak hours and cached input included.
 
 ### CLI
 
@@ -166,7 +169,7 @@ GET /api/companies/NVDA/filings?filing_type=10-K&section=Item1A&q=supply%20chain
 GET /api/companies/NVDA/consensus
 ```
 
-- **Statements.** Snapshots and new reports include `annual_history[ticker]` (up to five years) and `quarterly_history[ticker]` (up to eight quarters), oldest first. Each row gives the period end, filing date, fiscal labels, SEC source tags and available statement amounts. Use `cash_and_equivalents` (includes short-term investments where identified), `total_assets`, `total_liabilities`, `total_debt`, `shareholders_equity`, `operating_cash_flow`, `capex`, `free_cash_flow`, `rd_expense`, `share_based_compensation` and `depreciation_and_amortization` directly in USD. EPS is per share, diluted shares are counts, `_b` denotes rounded USD billions and `_pct` denotes percentage points. Missing fields are null. `is_derived_q4` identifies a reconstructed quarter. Check individual `source_tags` for derived flows even when Q4 revenue is reported directly. Existing archives retain the fields available at publication.
+- **Statements.** Snapshots and new reports include `annual_history[ticker]` (up to five years) and `quarterly_history[ticker]` (up to eight quarters), oldest first. Each row gives the period end, filing date, fiscal labels, SEC source tags and available statement amounts. Use `cash_and_equivalents` (cash plus the short-term investments the balance sheet lists among current assets), `total_assets`, `total_liabilities`, `total_debt`, `shareholders_equity`, `operating_cash_flow`, `capex`, `free_cash_flow`, `rd_expense` and `share_based_compensation` directly in USD, and in annual rows `depreciation_and_amortization`. EPS is per share, diluted shares are counts, `_b` denotes rounded USD billions and `_pct` denotes percentage points. Missing fields are null. `is_derived_q4` identifies a reconstructed quarter. Check individual `source_tags` for derived flows even when Q4 revenue is reported directly. Existing archives retain the fields available at publication.
 - **Prices.** The snapshot and report keep a one-year `price_series[ticker]`. The separate chart accepts `1mo`, `3mo`, `6mo`, `ytd`, `1y` (default), `2y`, `5y`, `10y` or `max`. Each point includes adjusted `close`, `sma50`, `drawdown_pct`, `stock_index`, `spy_index` and `excess_return_pp`. Both indices start at 100 on the first common trading day. The difference in cumulative returns is in percentage points. Unmatched benchmark dates stay null. Changing the chart window leaves risk and valuation inputs unchanged.
 - **Filing text.** The endpoint reads only indexed text. Supply `filing_type` (10-K, 10-Q, 8-K), `section`, `chunk_id`, PostgreSQL English web-search query `q`, `limit` (1–100, default 20) and `offset` as needed. The result includes `items`, `total`, `indexed_total` (total chunks stored for that ticker regardless of filters), `available_filing_types`, `available_sections`, `filing_dates`, `offset` and `limit`, so a client can distinguish unindexed tickers (`indexed_total == 0`) from queries with no matches. Use `finlens ingest TICKER` to populate the index.
 - **Consensus.** The [Yahoo adapter](https://ranaroussi.github.io/yfinance/reference/yfinance.analysis.html) exposes low, mean, median and high targets alongside the current quote. EPS rows cover the current and next quarter (`0q`, `+1q`) and fiscal year (`0y`, `+1y`), including analyst count, currency and methodology when supplied. `fetched_at` is collection time. Check for missing estimates and currency differences before comparison. These figures stay outside the verified ledger. The endpoint provides no historical consensus series.
@@ -234,7 +237,7 @@ For network retries, reuse the same `Idempotency-Key` header on analysis, compar
 flowchart LR
     Q[Question] --> P[Planner]
     P --> F[Fundamentals<br/>SEC XBRL]
-    P --> R[Filing search<br/>pgvector + BM25]
+    P --> R[Filing search<br/>pgvector + full-text]
     P --> K[Quant risk<br/>prices + FRED]
     F --> S[Synthesizer<br/>LLM writes report]
     R --> S
@@ -246,7 +249,7 @@ flowchart LR
 
 1. The planner reads the question and the three workers run in parallel. The workers call deterministic tools; they do not ask the model for numbers.
 2. The synthesizer writes the report from the workers' results and must cite filing chunks by ID.
-3. The verifier checks two layers. Structured claims must match the computed value within 0.5% (0.05 percentage points for percentages), with unit normalization such as USD vs USD billions. Figures in the prose must match either the verified results or the retrieved filing text, read at its table's declared scale. A figure stated as a fall is not backed by a positive change. Citations must point to chunks that were actually retrieved.
+3. The verifier checks two layers. Structured claims must match the computed value within 0.5% (0.05 percentage points for percentages), with unit normalization such as USD vs USD billions. Figures in the prose must match either the verified results or the retrieved filing text, read at its table's declared scale; a percentage or a multiple must be the computed one rounded to the digits it prints. A figure stated as a fall is not backed by a positive change, nor one stated as a rise by a negative change. Citations must point to chunks that were actually retrieved.
 4. On a mismatch, the report goes back to the synthesizer, up to two times. Whatever still fails is marked as unverified in the final report.
 5. When a data tool fails, the synthesizer is told which one, and a company with no issuer-specific metrics (even if a Treasury rate is available) makes the report flagged without a revision round: a rewrite cannot supply missing data.
 
@@ -319,7 +322,7 @@ FinLens has no accounts and stores everything locally. These are the outside ser
 | Yahoo Finance via `yfinance` | Market data, price charts and on-demand analyst estimates | Ticker symbols |
 | FRED | When `FRED_API_KEY` is set | A request for the 10-year Treasury series |
 | LLM provider (DeepSeek by default) | Analysis, comparison, manual report refresh and evaluations | Prompts containing the question, computed figures, and retrieved filing text |
-| Hugging Face | First use of the local embedding model (`EMBEDDING_PROVIDER=local`, the default) | A one-time download of `BAAI/bge-small-en-v1.5` by `fastembed`; embedding then runs on your machine |
+| Hugging Face | First use of the local embedding model (`EMBEDDING_PROVIDER=local`, the default) | A one-time download of `BAAI/bge-small-en-v1.5` by `fastembed` into `~/.cache/fastembed`; embedding then runs on your machine |
 | Embedding API | Only with `EMBEDDING_PROVIDER=openai` | Filing text chunks and search queries, to `EMBEDDING_BASE_URL` |
 
 - PostgreSQL listens on `127.0.0.1:5433` only. It holds the company snapshot, filing chunks, the run archive, and LLM call records. Call records keep model, token counts, latency, cost, and status; prompt text is not logged.
@@ -409,17 +412,18 @@ Two flags update the dataset before the run, and the full benchmark still runs a
 
 ```bash
 uv run finlens serve            # the API, on http://127.0.0.1:8000
-cd web && npm install
+# in a second terminal
+cd web && npm ci
 npm run dev                     # the client, on http://localhost:5173
 ```
 
 `npm run build` writes `web/dist`. `finlens serve` then serves the client itself at `http://127.0.0.1:8000`, and the dev server is not needed.
 
-The client has five pages: the company screener at `/`, the company research page at `/companies/:ticker` (Overview, Forecasts, Filings and Reports tabs), the reports at `/reports`, one report at `/reports/:id`, and the state of the API and of the company index at `/status`. The screener searches by ticker or name, filters by coverage, sector, industry, TTM availability and all 16 numeric screening metrics (with an explicit one-click thin-base ratio outlier preset when sorting descending on ratios), and links every row to its company page. Searching, filtering and sorting run in the API; the address holds every choice, so a view survives a reload and can be bookmarked. While the company index is missing, the page says so, offers to build it, and allows jumping directly to any ticker via `/companies/:ticker`.
+The client has five pages: the company screener at `/`, the company research page at `/companies/:ticker` (Overview, Forecasts, Filings and Reports tabs), the reports at `/reports`, one report at `/reports/:id`, and the state of the API and of the company index at `/status`. The screener searches by ticker or name, filters by coverage, sector, industry, TTM availability and all 16 numeric screening metrics (with an explicit one-click thin-base ratio outlier preset when sorting descending on ratios), and links every row to its company page. A ticker that is not the company's main one opens with a note: the SEC lists preferred shares, notes and warrants beside the shares, and market cap and multiples mean nothing for those. Searching, filtering and sorting run in the API; the address holds every choice, so a view survives a reload and can be bookmarked. While the company index is missing, the page says so, offers to build it, and allows jumping directly to any ticker via `/companies/:ticker`.
 
 The Forecasts tab opens on the growth that the current price assumes (reverse DCF), then shows bear, base and bull side by side and the sensitivity of the base case. Growth, WACC, terminal growth and the number of years are fields: the API recalculates 300 ms after the last change, and nothing is sent while a field is outside the limits. Edits last until the page is left. A company the model does not suit gets the reason instead.
 
-A report starts from `/reports` or from a company's Reports tab, for one ticker or a comparison of up to four. Only the Generate and Regenerate buttons call the model, and both show the cost and duration beside them. A ticker that the company index does not know is refused before anything is paid for. While a report is written, its page lists the steps as they end; it can be left, reloaded or stopped. A saved report shows how the check ended, what is left to check, how far its data reaches and whether a newer annual report is out. Its text sits beside the filing excerpts: a click on a citation opens the excerpt it names, and a citation of an excerpt that was never retrieved is marked. The Figures tab puts every figure the writer listed next to the computed one and its source; the Steps tab shows what each agent did. The report's Markdown is rendered without raw HTML or links.
+A report starts from `/reports` or from a company's Reports tab, for one ticker or a comparison of up to four. Only the Generate and Regenerate buttons call the model, and both show the cost and duration beside them. A ticker that the company index does not know is refused before anything is paid for. While a report is written, its page lists the steps as they end; it can be left, reloaded or stopped. A saved report shows how the check ended, what is left to check, how far its data reaches and whether a newer annual report is out. Its text sits beside the filing excerpts: a click on a citation opens the excerpt it names, and a citation of an excerpt that was never retrieved is marked. The Figures tab puts every figure the writer listed next to the computed one and its source; the Steps tab shows what each agent did. A report written while a data source failed says which one above its text. The report's Markdown is rendered without raw HTML, links or images.
 
 Every finance term on a page carries a note that opens while the pointer rests on its label or the label has keyboard focus; at rest the page shows nothing extra. Labels are English and the notes are Chinese. The notes live in `web/src/glossary/`, where `terms.ts` merges the files of the single pages, one entry per term, and an entry's `calc` line must follow the formula in `src/finlens/domain`.
 
@@ -435,7 +439,7 @@ src/finlens/
 ├── domain/            # Pure Python only: schemas, ratios, DCF valuation, risk, balance sheet lines, stock split restatement, charts, safe_expr, verifier, attribution, tickers, screening and history queries
 ├── providers/         # External I/O adapters behind Protocols (SEC EDGAR, Nasdaq, yfinance, FRED)
 ├── storage/           # PostgreSQL + pgvector persistence (company snapshot, filings, LLMOps calls, run archive)
-├── rag/               # Hybrid pgvector + BM25 + RRF retrieval
+├── rag/               # Hybrid retrieval: pgvector + full-text search (BM25 without a database), fused with RRF
 ├── agents/            # LangGraph multi-agent orchestration + Verifier node
 ├── evals/             # Golden dataset builder, source check, 3-way ablation runner, adversarial verifier suite
 ├── api/               # FastAPI REST + SSE routes
@@ -469,7 +473,7 @@ src/finlens/
 - **A company that moved to a new SEC registrant starts over.** After a holding-company reorganization, SEC files new reports under a new number and leaves the history under the old one, which FinLens does not follow. `XOM` (ExxonMobil Holdings Corp) has no 10-K under its number as of 2026-12-22, so it is listed without financials and its report can cite the latest 10-Q and 8-K only.
 - **Live report market data is unofficial.** Prices, beta inputs, and market cap come from `yfinance`, which wraps Yahoo Finance endpoints that can change or rate-limit without notice.
 - **The verifier checks numbers and citations, not judgment.** A fully verified report can still draw a weak conclusion from correct figures, or rank companies wrongly: a comparison of 2026-12-22 says that `NVDA` leads on every margin line, next to the correct FCF margins of 41.11% for `NVDA` and 42.50% for `AVGO`.
-- **The prose check reads dollar amounts, percentages (`%` or the word percent) and multiples (`x` or `×`).** A bare ratio in a sentence, such as a beta, is checked only when the report also lists it as a structured claim. A dollar figure must be within 1% of the verified value, so `$3.0 trillion` for $3.03 trillion is reported as unbacked. A 95% or 99% figure is exempt only as a confidence level, in a sentence or table row about tail risk (“95% one-day historical VaR”, “1-day CVaR, 95%”), and so is “the worst 5% of days”. A figure rounded for display matches when it keeps two significant digits or two decimals (`0.24x` for 0.2438, `0.09x` for 0.091), and a ratio of one amount to another may be written in percent (“73.49% of net income” for an FCF-to-net-income ratio of 0.7349). What a report derives itself is reported as unbacked: a threshold (“margins above 20%”), a multiple of two figures (“earnings grew roughly 2.7x faster”) and a coarser rounding (`0.1x`). So is a percentage quoted from a filing table whose column prints it without the percent sign. A negative figure given as a magnitude needs a direction word the check knows (“below”, “loss”, “decline”, “shortfall”, “outflow” and their like): `deficit` is not one, so “a deficit of $46.89B” is sent back.
+- **The prose check reads dollar amounts, percentages (`%` or the word percent) and multiples (`x` or `×`).** A bare ratio in a sentence, such as a beta, is checked only when the report also lists it as a structured claim. A dollar figure must be within 1% of the verified value, so `$3.0 trillion` for $3.04 trillion is reported as unbacked. A percentage or multiple must round to the digits it prints (`0.24x` for 0.2438, `18%` for 17.79%): `61.24%` does not pass for 61.27%. A 95% or 99% figure is exempt only as a confidence level, in a sentence or table row about tail risk (“95% one-day historical VaR”, “1-day CVaR, 95%”), and so is “the worst 5% of days”. One with a single significant digit (`6%`, `1x`) fits too many figures and has to come within 1% of the value, or 0.1 percentage points; two decimals are enough again (`0.09x` for 0.091). A ratio of one amount to another may be written in percent (“73.49% of net income” for an FCF-to-net-income ratio of 0.7349). What a report derives itself is reported as unbacked: a threshold (“margins above 20%”), a multiple of two figures (“earnings grew roughly 2.7x faster”) and a coarser rounding (`0.1x`). So is a percentage quoted from a filing table whose column prints it without the percent sign. A negative figure given as a magnitude needs a direction word the check knows (“below”, “loss”, “decline”, “shortfall”, “outflow”, “deficit” and their like). A difference given in percentage points is not checked unless the report lists it.
 - **A peer comparison is checked company by company, by ticker.** Each figure is checked against the company that its clause, heading or table label names. A company name without its ticker (“Visa” for `V`) is not recognized, and a figure assigned to no company must hold for every company compared. Where a sentence can be read two ways, a figure may be backed by either company: after a contrast that names none (“71.07% versus 49.52%”, which can also set two figures of one company side by side), in the clauses right after a named contrast or a verb such as “exceeds”, and in a list closed by “respectively”. A bracket is read for the company named right after it (“2.12% (CVaR 3.14%) for MA”), and a ticker alone in a bracket owns the figure before it (“22.63% (V)”). The reading follows the structure of a sentence, not its meaning: a company named in passing (“for GOOGL, the deficit to META is …”, “GOOGL is roughly twice META's size at $402.84B”) becomes the subject of what follows. The figures of such a report are right and it is sent back all the same; a rewrite usually passes, and a report misread on its last revision ends flagged. The check establishes the company, not the metric or the period: a figure passes when it equals any verified figure of that company, so a swapped pair goes unnoticed when each number happens to equal another metric of the wrong company.
 - **Only the latest annual debt is reconciled with the printed balance sheet.** Earlier years and interim quarters use available standard tags. Q4 uses the fiscal year-end balance. FinLens adds up the lines that the latest 10-K prints as debt, under standard or own tags: long-term debt plus everything due within a year, commercial paper, short-term borrowings and floor plans included. Leases count only where the company's own debt line includes them. Repurchase agreements and federal funds do not count, unless the company files them under a debt tag (`CB`) or prints them inside its total of borrowings (`FRME`).
   - Of 150 companies picked at random and compared with their balance sheet by eye on 2026-12-15, 148 matched. `FRME` was higher for the reason above, and `LAC` came out 31% low because of a wording that the rules now cover. The roughly 150 larger companies whose printed total is more than 3% away from the tagged one were read as well, because a rare error does not show up in a random sample.
@@ -487,7 +491,10 @@ src/finlens/
   - A split that took effect only days ago leaves the SEC history on the old basis until the first 10-Q or 10-K after it arrives (`derive_dcf_inputs` already uses live share counts from Yahoo).
   - A share count that a company tagged in thousands by mistake is shown as filed (`WT` for FY2021 and FY2022, `EVI` from FY2023 on).
 - **Banks and insurers are recognized by Yahoo's sector alone.** When Yahoo withholds quote details, the sector is missing: such a company can then get a DCF, with a note that the check was not possible. The share count falls back to the last 10-K at the same time, also with a note, so values differ slightly from a run with full quotes (`NVDA` $93.56 instead of $95.56 a share on 2026-12-19).
-- **The default DCF is cautious.** Its growth is at most 18% a year, so a value far below the price is common: on 2026-12-19 `KO`, `NVDA`, `AAPL`, `MSFT`, `WMT`, `INTC` and `TSLA` came out 21% to 95% below. The reverse DCF shows the growth that the price assumes.
+- **The DCF is a simple one, and cautious.** It discounts free cash flow, which is what remains after interest, at a cost of equity (the output calls it WACC, but no cost of debt enters), and then subtracts the debt: for a company with much debt the interest counts twice and the value comes out low. Cash and debt are those of the last fiscal year end, the price is today's, and the rate rests on one year of daily beta, kept between 7% and 14.5%. Growth is at most 18% a year, so a value far below the price is common: on 2026-12-19 `KO`, `NVDA`, `AAPL`, `MSFT`, `WMT`, `INTC` and `TSLA` came out 21% to 95% below. The reverse DCF shows the growth that the price assumes.
+- **Multiples use the common definitions in their short form.** Enterprise value is market cap plus debt less cash, without minority interests and preferred stock, and P/E uses net income before preferred dividends, which matters at large banks.
+- **Quarter-over-quarter growth compares quarters as they are.** Some fiscal calendars have unequal ones: at `COST` three quarters have 12 weeks and the fourth has 16 or 17, so revenue seems to jump and fall. Year over year is not affected.
+- **A ticker's kind is not known.** Preferred shares, notes and warrants of a company (`JPM-PC`, `GOOGN`) are looked up like its shares, and their market cap and multiples are meaningless. The company page says when a ticker is not the main one.
 - **A ratio over a base close to zero is shown as computed.** Sorted by ROE on 2026-12-19, the screener starts with 20,223%, 11,530% and 4,306%, from companies whose equity is tiny beside their net income. Nothing caps or hides such values; the web screener offers a one-click transparent preset that applies visible, editable numeric filters (such as minimum revenue, minimum market cap and an editable ratio cap).
 - **Screening uses a point-in-time snapshot.** The daily scheduler runs inside `finlens serve`. Nasdaq classifications and market caps are incomplete and can differ from live Yahoo Finance data used by individual reports.
 
