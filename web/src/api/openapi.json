@@ -59,7 +59,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/ReportRun"
+                }
               }
             }
           },
@@ -197,7 +199,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/ReportRun"
+                }
               }
             }
           },
@@ -516,8 +520,7 @@
                 "schema": {
                   "type": "array",
                   "items": {
-                    "type": "object",
-                    "additionalProperties": true
+                    "$ref": "#/components/schemas/RunSummary"
                   },
                   "title": "Response List Runs Api Runs Get"
                 }
@@ -591,9 +594,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "additionalProperties": true,
-                  "title": "Response Get Run Api Runs  Run Id  Get"
+                  "$ref": "#/components/schemas/ReportRun"
                 }
               }
             }
@@ -758,7 +759,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/ReportRun"
+                }
               }
             }
           },
@@ -1690,6 +1693,28 @@
         }
       }
     },
+    "/api/llmops/report-estimate": {
+      "get": {
+        "tags": [
+          "llmops"
+        ],
+        "summary": "Report Estimate",
+        "description": "Average cost and duration of the benchmark's verified reports. Indexing filings is extra.",
+        "operationId": "report_estimate_api_llmops_report_estimate_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReportEstimate"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/health": {
       "get": {
         "summary": "Health",
@@ -1715,6 +1740,50 @@
   },
   "components": {
     "schemas": {
+      "AnalysisPlan": {
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "single_stock",
+              "peer_compare",
+              "filing_diff"
+            ],
+            "title": "Mode"
+          },
+          "tickers": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 4,
+            "minItems": 1,
+            "title": "Tickers"
+          },
+          "focus_questions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Focus Questions"
+          },
+          "rag_queries": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Rag Queries"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "mode",
+          "tickers"
+        ],
+        "title": "AnalysisPlan",
+        "description": "Structured execution plan produced by the Planner node."
+      },
       "AnalystConsensus": {
         "properties": {
           "ticker": {
@@ -2202,6 +2271,26 @@
         "additionalProperties": false,
         "type": "object",
         "title": "CatalogState"
+      },
+      "CitationClaim": {
+        "properties": {
+          "statement": {
+            "type": "string",
+            "title": "Statement"
+          },
+          "chunk_id": {
+            "type": "string",
+            "title": "Chunk Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "statement",
+          "chunk_id"
+        ],
+        "title": "CitationClaim",
+        "description": "Explicit SEC filing citation emitted by Synthesizer for integrity verification."
       },
       "CompanyCategories": {
         "properties": {
@@ -3138,6 +3227,87 @@
         ],
         "title": "EarningsEstimate"
       },
+      "EquityResearchReport": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "title": "Run Id"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "single_stock",
+              "peer_compare",
+              "filing_diff"
+            ],
+            "title": "Mode"
+          },
+          "tickers": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Tickers"
+          },
+          "as_of_date": {
+            "type": "string",
+            "format": "date",
+            "title": "As Of Date"
+          },
+          "executive_summary": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Executive Summary"
+          },
+          "report_markdown": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Report Markdown"
+          },
+          "numeric_claims": {
+            "items": {
+              "$ref": "#/components/schemas/NumericClaim"
+            },
+            "type": "array",
+            "title": "Numeric Claims"
+          },
+          "citation_claims": {
+            "items": {
+              "$ref": "#/components/schemas/CitationClaim"
+            },
+            "type": "array",
+            "title": "Citation Claims"
+          },
+          "verification": {
+            "$ref": "#/components/schemas/VerificationResult"
+          },
+          "revision_count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Revision Count",
+            "default": 0
+          },
+          "disclaimer": {
+            "type": "string",
+            "title": "Disclaimer",
+            "default": "For informational and educational research purposes only. Does not constitute personalized investment, legal, or tax advice."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "run_id",
+          "mode",
+          "tickers",
+          "as_of_date",
+          "executive_summary",
+          "report_markdown",
+          "verification"
+        ],
+        "title": "EquityResearchReport",
+        "description": "Final verifiable equity research memo emitted by the Synthesizer + Verifier pipeline."
+      },
       "ExitSensitivityCell": {
         "properties": {
           "wacc": {
@@ -3566,6 +3736,92 @@
         ],
         "title": "MetricValue",
         "description": "Single numeric metric with explicit unit, period, and provenance."
+      },
+      "NodeTraceEvent": {
+        "properties": {
+          "node": {
+            "type": "string",
+            "title": "Node"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "started",
+              "completed",
+              "error"
+            ],
+            "title": "Status"
+          },
+          "latency_ms": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Latency Ms",
+            "default": 0.0
+          },
+          "summary": {
+            "type": "string",
+            "title": "Summary",
+            "default": ""
+          },
+          "details": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Details"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "node",
+          "status"
+        ],
+        "title": "NodeTraceEvent",
+        "description": "Observability event emitted by each LangGraph node for SSE streaming and replay."
+      },
+      "NumericClaim": {
+        "properties": {
+          "claim_text": {
+            "type": "string",
+            "title": "Claim Text"
+          },
+          "metric_name": {
+            "type": "string",
+            "title": "Metric Name"
+          },
+          "reported_value": {
+            "type": "number",
+            "title": "Reported Value"
+          },
+          "unit": {
+            "type": "string",
+            "enum": [
+              "USD",
+              "USD_M",
+              "USD_B",
+              "ratio",
+              "pct",
+              "shares",
+              "multiple",
+              "days"
+            ],
+            "title": "Unit"
+          },
+          "source_metric_id": {
+            "type": "string",
+            "title": "Source Metric Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "claim_text",
+          "metric_name",
+          "reported_value",
+          "unit",
+          "source_metric_id"
+        ],
+        "title": "NumericClaim",
+        "description": "Explicit numeric statement emitted by Synthesizer for deterministic verification."
       },
       "PriceHistory": {
         "properties": {
@@ -4276,6 +4532,37 @@
         "type": "object",
         "title": "RefreshStatus"
       },
+      "ReportEstimate": {
+        "properties": {
+          "avg_cost_usd": {
+            "type": "number",
+            "title": "Avg Cost Usd"
+          },
+          "typical_seconds": {
+            "type": "integer",
+            "title": "Typical Seconds"
+          },
+          "slow_seconds": {
+            "type": "integer",
+            "title": "Slow Seconds"
+          },
+          "measured_on": {
+            "type": "string",
+            "format": "date",
+            "title": "Measured On"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "avg_cost_usd",
+          "typical_seconds",
+          "slow_seconds",
+          "measured_on"
+        ],
+        "title": "ReportEstimate",
+        "description": "What a report cost and how long it took in the latest benchmark, to show before one starts."
+      },
       "ReportFreshness": {
         "properties": {
           "run_id": {
@@ -4316,6 +4603,167 @@
           "companies"
         ],
         "title": "ReportFreshness"
+      },
+      "ReportRun": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "title": "Run Id"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "first_created_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Created At"
+          },
+          "query": {
+            "type": "string",
+            "title": "Query",
+            "default": ""
+          },
+          "enable_verifier": {
+            "type": "boolean",
+            "title": "Enable Verifier",
+            "default": true
+          },
+          "refresh_count": {
+            "type": "integer",
+            "title": "Refresh Count",
+            "default": 0
+          },
+          "plan": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AnalysisPlan"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "report": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EquityResearchReport"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "dcf_results": {
+            "additionalProperties": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "object",
+            "title": "Dcf Results"
+          },
+          "annual_history": {
+            "additionalProperties": {
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "type": "object",
+            "title": "Annual History"
+          },
+          "quarterly_history": {
+            "additionalProperties": {
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "type": "object",
+            "title": "Quarterly History"
+          },
+          "price_series": {
+            "additionalProperties": {
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "type": "object",
+            "title": "Price Series"
+          },
+          "ground_truth_metrics": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/MetricValue"
+            },
+            "type": "object",
+            "title": "Ground Truth Metrics"
+          },
+          "retrieved_chunks": {
+            "items": {
+              "$ref": "#/components/schemas/RetrievedChunk"
+            },
+            "type": "array",
+            "title": "Retrieved Chunks"
+          },
+          "trace_events": {
+            "items": {
+              "$ref": "#/components/schemas/NodeTraceEvent"
+            },
+            "type": "array",
+            "title": "Trace Events"
+          },
+          "worker_notes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Worker Notes"
+          },
+          "errors": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Errors"
+          }
+        },
+        "type": "object",
+        "required": [
+          "run_id"
+        ],
+        "title": "ReportRun",
+        "description": "A saved report, the figures and excerpts it was checked against, and the steps it took.\n\nA field with a default is one that reports saved by an earlier version can lack; the answer\nalways carries every field."
       },
       "ReportStatus": {
         "properties": {
@@ -4408,6 +4856,48 @@
           "refresh"
         ],
         "title": "ReportStatus"
+      },
+      "RetrievedChunk": {
+        "properties": {
+          "chunk": {
+            "$ref": "#/components/schemas/FilingChunk"
+          },
+          "rrf_score": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Rrf Score"
+          },
+          "vector_rank": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Vector Rank"
+          },
+          "bm25_rank": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bm25 Rank"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "chunk",
+          "rrf_score"
+        ],
+        "title": "RetrievedChunk",
+        "description": "SEC filing chunk paired with hybrid RRF retrieval score."
       },
       "ReverseDCFInputs": {
         "properties": {
@@ -4598,6 +5088,86 @@
         ],
         "title": "ReverseDCFResult"
       },
+      "RunSummary": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "title": "Run Id"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "query": {
+            "type": "string",
+            "title": "Query"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "single_stock",
+              "peer_compare",
+              "filing_diff"
+            ],
+            "title": "Mode"
+          },
+          "tickers": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Tickers"
+          },
+          "verification_status": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "verified",
+                  "needs_revision",
+                  "flagged",
+                  "skipped"
+                ]
+              },
+              {
+                "type": "string",
+                "const": "unknown"
+              }
+            ],
+            "title": "Verification Status"
+          },
+          "revision_count": {
+            "type": "integer",
+            "title": "Revision Count"
+          },
+          "refresh_count": {
+            "type": "integer",
+            "title": "Refresh Count"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "run_id",
+          "created_at",
+          "query",
+          "mode",
+          "tickers",
+          "verification_status",
+          "revision_count",
+          "refresh_count"
+        ],
+        "title": "RunSummary",
+        "description": "One row of the report history."
+      },
       "ScenarioOverrides": {
         "properties": {
           "wacc": {
@@ -4739,6 +5309,67 @@
           "type"
         ],
         "title": "ValidationError"
+      },
+      "VerificationResult": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "verified",
+              "needs_revision",
+              "flagged",
+              "skipped"
+            ],
+            "title": "Status"
+          },
+          "numeric_pass_rate": {
+            "type": "number",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Numeric Pass Rate"
+          },
+          "citation_pass_rate": {
+            "type": "number",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Citation Pass Rate"
+          },
+          "unverified_numeric": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Unverified Numeric"
+          },
+          "unverified_prose_numeric": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Unverified Prose Numeric"
+          },
+          "unverified_citations": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Unverified Citations"
+          },
+          "revision_feedback": {
+            "type": "string",
+            "title": "Revision Feedback",
+            "default": ""
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "status",
+          "numeric_pass_rate",
+          "citation_pass_rate"
+        ],
+        "title": "VerificationResult",
+        "description": "Dual-layer Verifier output for numeric accuracy, prose audit, and citation integrity."
       }
     }
   }

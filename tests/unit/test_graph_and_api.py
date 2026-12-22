@@ -15,12 +15,14 @@ from pydantic import BaseModel
 from finlens.agents.graph import FinLensOrchestrator
 from finlens.agents.llm_client import ModelTier, OpenAICompatLLMClient, ReplayLLMClient
 from finlens.api.app import api_contract, create_app
-from finlens.api.deps import AppRuntime
+from finlens.api.archive import ReportRun
+from finlens.api.deps import AppRuntime, serialize_run_state
 from finlens.config import Settings
 from finlens.domain.history import RefreshRejectedError, RunPage, RunQuery
 from finlens.domain.schemas import (
     AnnualFinancialStatement,
     CompanyIdentity,
+    EquityResearchReport,
     FilingChunk,
     MarketSnapshot,
     MetricValue,
@@ -584,7 +586,19 @@ def _run_payload(run_id: str) -> dict[str, Any]:
         "query": "q",
         "plan": {"mode": "peer_compare", "tickers": ["NVDA", "AMD"]},
         "report": None,
-        "trace_events": [{"node": "planner"}],
+        "trace_events": [{"node": "planner", "status": "completed"}],
+    }
+
+
+def _saved_report(status: str = "verified") -> dict[str, Any]:
+    return {
+        "run_id": "r1",
+        "mode": "peer_compare",
+        "tickers": ["NVDA", "AMD"],
+        "as_of_date": "2026-12-10",
+        "executive_summary": "Summary",
+        "report_markdown": "memo",
+        "verification": {"status": status, "numeric_pass_rate": 1.0, "citation_pass_rate": 1.0},
     }
 
 
@@ -670,7 +684,7 @@ async def test_runs_are_archived_and_read_back_from_the_run_repository() -> None
     assert history[0]["tickers"] == ["NVDA", "AMD"]
     assert history[0]["verification_status"] == "unknown"
     fetched = await runtime.get_run("cli-run")
-    assert fetched is not None and fetched["trace_events"] == [{"node": "planner"}]
+    assert fetched is not None and fetched["trace_events"][0]["node"] == "planner"
     assert await runtime.get_run("missing") is None
 
 
@@ -689,6 +703,60 @@ async def test_run_archive_falls_back_to_memory_when_the_database_is_down() -> N
     assert not runtime.jobs.recent
     repo.fail = False
     assert await runtime.refresh_base("r1") == repo.saved["r1"] == _run_payload("r1")
+
+
+@pytest.mark.unit
+async def test_a_saved_report_is_read_as_it_was_saved_whatever_its_chart_rows_look_like() -> None:
+    runtime = _bare_runtime(None)
+    # A report of 2026-12-10: no quarterly rows, and annual rows and a DCF with other columns
+    old = {
+        **_run_payload("old"),
+        "report": _saved_report("flagged"),
+        "annual_history": {"NVDA": [{"year": "FY2026", "revenue_b": 215.94}]},
+        "dcf_results": {"NVDA": {"implied_share_price": 94.98}},
+    }
+    await runtime.save_run(old)
+    # What the reader does need has to be there: half a report is refused with the reason
+    await runtime.save_run({**_run_payload("broken"), "report": {"mode": "peer_compare"}})
+    client = TestClient(create_app(runtime=runtime), base_url="http://localhost")
+    read = client.get("/api/runs/old").json()
+    assert read["annual_history"] == old["annual_history"]
+    assert read["dcf_results"] == old["dcf_results"]
+    assert read["created_at"] == old["created_at"]
+    assert read["report"]["verification"]["status"] == "flagged"
+    # What it lacks is there all the same, empty: the client's types say so
+    assert (read["quarterly_history"], read["refresh_count"]) == ({}, 0)
+    broken = client.get("/api/runs/broken")
+    assert broken.status_code == 409 and "cannot read" in broken.json()["detail"]
+    # The list needs no more than the summary columns, so it shows both
+    assert {row["run_id"] for row in client.get("/api/runs").json()} == {"old", "broken"}
+
+
+@pytest.mark.unit
+def test_every_field_of_a_new_report_reaches_the_reader() -> None:
+    state: Any = {"run_id": "r1", "final_report": EquityResearchReport(**_saved_report())}
+    saved = serialize_run_state(state)
+    assert ReportRun.read(saved).model_dump(mode="json") == saved
+
+
+@pytest.mark.unit
+def test_the_price_of_a_report_comes_from_the_latest_benchmark(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from finlens.api.routes import llmops
+
+    client = TestClient(create_app(runtime=_bare_runtime(None)), base_url="http://localhost")
+    published = client.get("/api/llmops/evals").json()
+    full = next(s for s in published["summaries"] if s["ablation_mode"] == "full_verified")
+    assert client.get("/api/llmops/report-estimate").json() == {
+        "avg_cost_usd": full["avg_cost_usd"],
+        "typical_seconds": round(full["p50_latency_ms"] / 1000),
+        "slow_seconds": round(full["p95_latency_ms"] / 1000),
+        "measured_on": published["generated_at"][:10],
+    }
+    monkeypatch.setattr(llmops, "_ABLATION_PATHS", (tmp_path / "none.json",))
+    assert client.get("/api/llmops/report-estimate").status_code == 404
+    assert client.get("/api/llmops/evals").status_code == 404
 
 
 @pytest.mark.unit
@@ -1108,11 +1176,8 @@ async def test_background_reconnect_cancel_and_duplicate_submits() -> None:
     runtime = _bare_runtime(None)
     runtime.prepare_refresh = prepare
     prior = _run_payload("r1")
-    prior["report"] = {
-        "mode": "peer_compare",
-        "tickers": ["NVDA", "AMD"],
-        "verification": {"status": "verified"},
-    }
+    prior["report"] = _saved_report()
+    prior = ReportRun.read(prior).model_dump(mode="json")
     await runtime.save_run(prior)
     app = create_app(runtime=runtime)
     async with httpx.AsyncClient(

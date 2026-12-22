@@ -544,6 +544,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/llmops/report-estimate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Report Estimate
+         * @description Average cost and duration of the benchmark's verified reports. Indexing filings is extra.
+         */
+        get: operations["report_estimate_api_llmops_report_estimate_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/health": {
         parameters: {
             query?: never;
@@ -565,6 +585,23 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /**
+         * AnalysisPlan
+         * @description Structured execution plan produced by the Planner node.
+         */
+        AnalysisPlan: {
+            /**
+             * Mode
+             * @enum {string}
+             */
+            mode: "single_stock" | "peer_compare" | "filing_diff";
+            /** Tickers */
+            tickers: string[];
+            /** Focus Questions */
+            focus_questions?: string[];
+            /** Rag Queries */
+            rag_queries?: string[];
+        };
         /** AnalystConsensus */
         AnalystConsensus: {
             /** Ticker */
@@ -700,6 +737,16 @@ export interface components {
             companies: number;
             /** Checked At */
             checked_at?: string | null;
+        };
+        /**
+         * CitationClaim
+         * @description Explicit SEC filing citation emitted by Synthesizer for integrity verification.
+         */
+        CitationClaim: {
+            /** Statement */
+            statement: string;
+            /** Chunk Id */
+            chunk_id: string;
         };
         /** CompanyCategories */
         CompanyCategories: {
@@ -986,6 +1033,45 @@ export interface components {
             /** Methodology */
             methodology: string | null;
         };
+        /**
+         * EquityResearchReport
+         * @description Final verifiable equity research memo emitted by the Synthesizer + Verifier pipeline.
+         */
+        EquityResearchReport: {
+            /** Run Id */
+            run_id: string;
+            /**
+             * Mode
+             * @enum {string}
+             */
+            mode: "single_stock" | "peer_compare" | "filing_diff";
+            /** Tickers */
+            tickers: string[];
+            /**
+             * As Of Date
+             * Format: date
+             */
+            as_of_date: string;
+            /** Executive Summary */
+            executive_summary: string;
+            /** Report Markdown */
+            report_markdown: string;
+            /** Numeric Claims */
+            numeric_claims?: components["schemas"]["NumericClaim"][];
+            /** Citation Claims */
+            citation_claims?: components["schemas"]["CitationClaim"][];
+            verification: components["schemas"]["VerificationResult"];
+            /**
+             * Revision Count
+             * @default 0
+             */
+            revision_count: number;
+            /**
+             * Disclaimer
+             * @default For informational and educational research purposes only. Does not constitute personalized investment, legal, or tax advice.
+             */
+            disclaimer: string;
+        };
         /** ExitSensitivityCell */
         ExitSensitivityCell: {
             /** Wacc */
@@ -1140,6 +1226,52 @@ export interface components {
             /** Period */
             period: string;
             provenance: components["schemas"]["Provenance"];
+        };
+        /**
+         * NodeTraceEvent
+         * @description Observability event emitted by each LangGraph node for SSE streaming and replay.
+         */
+        NodeTraceEvent: {
+            /** Node */
+            node: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "started" | "completed" | "error";
+            /**
+             * Latency Ms
+             * @default 0
+             */
+            latency_ms: number;
+            /**
+             * Summary
+             * @default
+             */
+            summary: string;
+            /** Details */
+            details?: {
+                [key: string]: unknown;
+            };
+        };
+        /**
+         * NumericClaim
+         * @description Explicit numeric statement emitted by Synthesizer for deterministic verification.
+         */
+        NumericClaim: {
+            /** Claim Text */
+            claim_text: string;
+            /** Metric Name */
+            metric_name: string;
+            /** Reported Value */
+            reported_value: number;
+            /**
+             * Unit
+             * @enum {string}
+             */
+            unit: "USD" | "USD_M" | "USD_B" | "ratio" | "pct" | "shares" | "multiple" | "days";
+            /** Source Metric Id */
+            source_metric_id: string;
         };
         /** PriceHistory */
         PriceHistory: {
@@ -1333,6 +1465,23 @@ export interface components {
             /** Error */
             error?: string | null;
         };
+        /**
+         * ReportEstimate
+         * @description What a report cost and how long it took in the latest benchmark, to show before one starts.
+         */
+        ReportEstimate: {
+            /** Avg Cost Usd */
+            avg_cost_usd: number;
+            /** Typical Seconds */
+            typical_seconds: number;
+            /** Slow Seconds */
+            slow_seconds: number;
+            /**
+             * Measured On
+             * Format: date
+             */
+            measured_on: string;
+        };
         /** ReportFreshness */
         ReportFreshness: {
             /** Run Id */
@@ -1346,6 +1495,76 @@ export interface components {
             catalog_as_of_date: string;
             /** Companies */
             companies: components["schemas"]["CompanyFreshness"][];
+        };
+        /**
+         * ReportRun
+         * @description A saved report, the figures and excerpts it was checked against, and the steps it took.
+         *
+         *     A field with a default is one that reports saved by an earlier version can lack; the answer
+         *     always carries every field.
+         */
+        ReportRun: {
+            /** Run Id */
+            run_id: string;
+            /** Created At */
+            created_at?: string | null;
+            /** Started At */
+            started_at?: string | null;
+            /** First Created At */
+            first_created_at?: string | null;
+            /**
+             * Query
+             * @default
+             */
+            query: string;
+            /**
+             * Enable Verifier
+             * @default true
+             */
+            enable_verifier: boolean;
+            /**
+             * Refresh Count
+             * @default 0
+             */
+            refresh_count: number;
+            plan?: components["schemas"]["AnalysisPlan"] | null;
+            report?: components["schemas"]["EquityResearchReport"] | null;
+            /** Dcf Results */
+            dcf_results?: {
+                [key: string]: {
+                    [key: string]: unknown;
+                };
+            };
+            /** Annual History */
+            annual_history?: {
+                [key: string]: {
+                    [key: string]: unknown;
+                }[];
+            };
+            /** Quarterly History */
+            quarterly_history?: {
+                [key: string]: {
+                    [key: string]: unknown;
+                }[];
+            };
+            /** Price Series */
+            price_series?: {
+                [key: string]: {
+                    [key: string]: unknown;
+                }[];
+            };
+            /** Ground Truth Metrics */
+            ground_truth_metrics?: {
+                [key: string]: components["schemas"]["MetricValue"];
+            };
+            /** Retrieved Chunks */
+            retrieved_chunks?: components["schemas"]["RetrievedChunk"][];
+            /** Trace Events */
+            trace_events?: components["schemas"]["NodeTraceEvent"][];
+            /** Worker Notes */
+            worker_notes?: string[];
+            /** Errors */
+            errors?: string[];
         };
         /** ReportStatus */
         ReportStatus: {
@@ -1371,6 +1590,19 @@ export interface components {
             archived?: boolean | null;
             /** Error */
             error?: string | null;
+        };
+        /**
+         * RetrievedChunk
+         * @description SEC filing chunk paired with hybrid RRF retrieval score.
+         */
+        RetrievedChunk: {
+            chunk: components["schemas"]["FilingChunk"];
+            /** Rrf Score */
+            rrf_score: number;
+            /** Vector Rank */
+            vector_rank?: number | null;
+            /** Bm25 Rank */
+            bm25_rank?: number | null;
         };
         /** ReverseDCFInputs */
         ReverseDCFInputs: {
@@ -1423,6 +1655,31 @@ export interface components {
             provenance: components["schemas"]["Provenance"];
         };
         /**
+         * RunSummary
+         * @description One row of the report history.
+         */
+        RunSummary: {
+            /** Run Id */
+            run_id: string;
+            /** Created At */
+            created_at: string | null;
+            /** Query */
+            query: string;
+            /**
+             * Mode
+             * @enum {string}
+             */
+            mode: "single_stock" | "peer_compare" | "filing_diff";
+            /** Tickers */
+            tickers: string[];
+            /** Verification Status */
+            verification_status: ("verified" | "needs_revision" | "flagged" | "skipped") | "unknown";
+            /** Revision Count */
+            revision_count: number;
+            /** Refresh Count */
+            refresh_count: number;
+        };
+        /**
          * ScenarioOverrides
          * @description Change forecast assumptions only, keeping the base financials fixed.
          */
@@ -1454,6 +1711,32 @@ export interface components {
             input?: unknown;
             /** Context */
             ctx?: Record<string, never>;
+        };
+        /**
+         * VerificationResult
+         * @description Dual-layer Verifier output for numeric accuracy, prose audit, and citation integrity.
+         */
+        VerificationResult: {
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "verified" | "needs_revision" | "flagged" | "skipped";
+            /** Numeric Pass Rate */
+            numeric_pass_rate: number;
+            /** Citation Pass Rate */
+            citation_pass_rate: number;
+            /** Unverified Numeric */
+            unverified_numeric?: string[];
+            /** Unverified Prose Numeric */
+            unverified_prose_numeric?: string[];
+            /** Unverified Citations */
+            unverified_citations?: string[];
+            /**
+             * Revision Feedback
+             * @default
+             */
+            revision_feedback: string;
         };
     };
     responses: never;
@@ -1487,7 +1770,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["ReportRun"];
                 };
             };
             /** @description Accepted */
@@ -1568,7 +1851,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["ReportRun"];
                 };
             };
             /** @description Accepted */
@@ -1746,9 +2029,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    }[];
+                    "application/json": components["schemas"]["RunSummary"][];
                 };
             };
             /** @description Validation Error */
@@ -1799,9 +2080,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["ReportRun"];
                 };
             };
             /** @description Validation Error */
@@ -1898,7 +2177,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["ReportRun"];
                 };
             };
             /** @description Accepted */
@@ -2348,6 +2627,26 @@ export interface operations {
                     "application/json": {
                         [key: string]: unknown;
                     };
+                };
+            };
+        };
+    };
+    report_estimate_api_llmops_report_estimate_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReportEstimate"];
                 };
             };
         };

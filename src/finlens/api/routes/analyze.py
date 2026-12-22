@@ -12,6 +12,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from finlens.agents.reports import ReportConflictError, ReportJob, ReportStatus
+from finlens.api.archive import ReportRun, RunSummary
 from finlens.api.deps import AppRuntime, Catalog
 from finlens.domain.history import (
     CompanyFreshness,
@@ -38,6 +39,11 @@ Question = Annotated[str, Field(max_length=2000)]
 # Rejects ids no stored run can have (control bytes, path fragments) before they reach storage
 RunId = Annotated[str, Path(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_.:-]+$")]
 _SSE_RESPONSES: dict[int | str, dict[str, Any]] = {200: {"content": {"text/event-stream": {}}}}
+# A caller that waits gets the report, one that asks for background work its status
+_JOB_RESPONSES: dict[int | str, dict[str, Any]] = {
+    200: {"model": ReportRun},
+    202: {"model": ReportStatus},
+}
 _SSE_HEADERS = {"Cache-Control": "no-cache", "Connection": "keep-alive", "X-Accel-Buffering": "no"}
 
 
@@ -153,7 +159,7 @@ async def _submit(
     return JSONResponse(await _required(runtime, status.run_id))
 
 
-@router.post("/analyze", responses={202: {"model": ReportStatus}})
+@router.post("/analyze", responses=_JOB_RESPONSES)
 async def analyze_stock(
     body: AnalyzeRequest, request: Request, key: RetryKey = None, background: bool = False
 ) -> Response:
@@ -169,7 +175,7 @@ async def analyze_stock_live_stream(
     return await _submit(_runtime(request), body.spec(), key, stream=True)
 
 
-@router.post("/compare", responses={202: {"model": ReportStatus}})
+@router.post("/compare", responses=_JOB_RESPONSES)
 async def compare_stocks(
     body: CompareRequest, request: Request, key: RetryKey = None, background: bool = False
 ) -> Response:
@@ -215,12 +221,12 @@ async def implied_growth(body: ReverseDCFInputs) -> ReverseDCFResult:
 @router.get("/runs")
 async def list_runs(
     request: Request, response: Response, query: Annotated[RunQuery, Query()]
-) -> list[dict[str, Any]]:
+) -> list[RunSummary]:
     """Newest first. X-Total-Count is the filtered count and X-Run-Source identifies the archive."""
     page = await _runtime(request).run_page(query)
     response.headers["X-Total-Count"] = str(page.total)
     response.headers["X-Run-Source"] = page.source
-    return page.items
+    return [RunSummary.model_validate(row) for row in page.items]
 
 
 @router.get("/runs/active")
@@ -230,9 +236,9 @@ async def active_runs(request: Request) -> list[ReportStatus]:
 
 
 @router.get("/runs/{run_id}")
-async def get_run(run_id: RunId, request: Request) -> dict[str, Any]:
+async def get_run(run_id: RunId, request: Request) -> ReportRun:
     """Read the latest successfully saved report. Never starts a model call."""
-    return await _required(_runtime(request), run_id)
+    return ReportRun.read(await _required(_runtime(request), run_id))
 
 
 @router.get("/runs/{run_id}/status")
@@ -278,7 +284,7 @@ async def report_freshness(run_id: RunId, request: Request, catalog: Catalog) ->
     )
 
 
-@router.post("/runs/{run_id}/refresh", responses={202: {"model": ReportStatus}})
+@router.post("/runs/{run_id}/refresh", responses=_JOB_RESPONSES)
 async def refresh_report(
     run_id: RunId, request: Request, key: RetryKey = None, background: bool = True
 ) -> Response:

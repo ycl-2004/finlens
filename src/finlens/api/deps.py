@@ -186,7 +186,7 @@ class AppRuntime:
     async def _replace_report(self, prior: dict[str, Any], payload: dict[str, Any]) -> bool:
         validate_replacement(prior, payload)
         payload["refresh_count"] = prior.get("refresh_count", 0) + 1
-        payload["first_created_at"] = prior.get("first_created_at", prior.get("created_at"))
+        payload["first_created_at"] = prior.get("first_created_at") or prior.get("created_at")
         if self.run_repo is not None:
             replaced = await asyncio.to_thread(
                 self.run_repo.replace_report, payload, prior.get("created_at")
@@ -319,6 +319,8 @@ def serialize_run_state(state: FinLensState) -> dict[str, Any]:
     return {
         "run_id": state["run_id"],
         "created_at": datetime.now(UTC).isoformat(),
+        "started_at": None,
+        "first_created_at": None,
         "query": state.get("query", ""),
         "enable_verifier": state.get("enable_verifier", True),
         "refresh_count": 0,

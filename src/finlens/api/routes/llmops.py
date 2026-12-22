@@ -4,17 +4,24 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 from fastapi import APIRouter, HTTPException, Query, Request
+from pydantic import BaseModel, ConfigDict
 
 from finlens.api.deps import AppRuntime
 from finlens.domain.schemas import LLMCallRecord
 
 router = APIRouter(prefix="/api/llmops", tags=["llmops"])
+
+# The repository the package runs from, then the working directory
+_ABLATION_PATHS = tuple(
+    root / "evals" / "results" / "latest_ablation.json"
+    for root in (Path(__file__).resolve().parents[4], Path.cwd())
+)
 
 
 @router.get("/metrics")
@@ -62,20 +69,38 @@ async def get_llmops_metrics(
     }
 
 
+def _latest_ablation() -> dict[str, Any]:
+    path = next((p for p in _ABLATION_PATHS if p.exists()), None)
+    if path is None:
+        raise HTTPException(404, "No ablation report found yet. Run `uv run finlens eval` first.")
+    data: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
+    return data
+
+
 @router.get("/evals")
 async def get_latest_ablation_eval() -> dict[str, Any]:
     """Return the latest 3-way ablation benchmark JSON summary."""
-    # Resolve relative to package repo root first, falling back to CWD
-    repo_root = Path(__file__).resolve().parents[4]
-    candidates = [
-        repo_root / "evals" / "results" / "latest_ablation.json",
-        Path.cwd() / "evals" / "results" / "latest_ablation.json",
-    ]
-    report_path = next((p for p in candidates if p.exists()), None)
-    if report_path is None:
-        raise HTTPException(
-            status_code=404,
-            detail="No ablation report found yet. Run `uv run finlens eval` first.",
-        )
-    data: dict[str, Any] = json.loads(report_path.read_text(encoding="utf-8"))
-    return data
+    return _latest_ablation()
+
+
+class ReportEstimate(BaseModel):
+    """What a report cost and how long it took in the latest benchmark, to show before one starts."""
+
+    model_config = ConfigDict(extra="forbid")
+    avg_cost_usd: float
+    typical_seconds: int  # half of the reports finished within this
+    slow_seconds: int  # 95% of them did
+    measured_on: date
+
+
+@router.get("/report-estimate")
+async def report_estimate() -> ReportEstimate:
+    """Average cost and duration of the benchmark's verified reports. Indexing filings is extra."""
+    report = _latest_ablation()
+    full = next(s for s in report["summaries"] if s["ablation_mode"] == "full_verified")
+    return ReportEstimate(
+        avg_cost_usd=full["avg_cost_usd"],
+        typical_seconds=round(full["p50_latency_ms"] / 1000),
+        slow_seconds=round(full["p95_latency_ms"] / 1000),
+        measured_on=datetime.fromisoformat(report["generated_at"]).date(),
+    )
