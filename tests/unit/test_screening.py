@@ -98,6 +98,21 @@ def test_bulk_screening_uses_issuer_identity_and_existing_fy_and_ttm_formulas(
     assert all(m.unit == SCREEN_METRICS[k] for k, m in nvda.metric_details.items())
 
 
+def test_one_unreadable_company_does_not_stop_the_import(
+    screening_files: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def unreadable(**_: object) -> None:
+        raise ValueError("a split factor of 0")
+
+    monkeypatch.setattr(
+        "finlens.providers.screening.parse_companyfacts_to_quarterly_statements", unreadable
+    )
+    companies = {c.ticker: c for c in iter_companies(screening_files, date(2025, 3, 1))}
+    assert set(companies) == {"NV", "NVB", "NVDA", "XYZ"}
+    assert "unreadable_facts" in companies["NVDA"].reasons
+    assert "The SEC facts of NVDA cannot be read" in caplog.text
+
+
 def test_stale_or_missing_financials_do_not_look_like_zero(screening_files: Path) -> None:
     boundary = next(iter_companies(screening_files, date(2026, 7, 26)))
     assert boundary.coverage == "full"

@@ -95,7 +95,7 @@ def test_quarters_of_52_53_week_year_ending_early_january_keep_annual_fiscal_yea
 
     def infer(d: date) -> tuple[int, str]:
         return _infer_fiscal_year_and_quarter(
-            d, fy_end_month=fy_end_month, annual_by_end=annual_by_end
+            d, fy_end_month=fy_end_month, label_shift=0, annual_by_end=annual_by_end
         )
 
     assert infer(date(2025, 3, 29)) == (2025, "Q1")
@@ -805,17 +805,138 @@ def test_a_year_split_by_a_merger_is_no_single_kind_of_capital_expenditure() -> 
     assert statements[-1].capex is None
 
 
+def _annuals(**tags: float) -> list[AnnualFinancialStatement]:
+    """The statements of a company whose 10-K for 2025 files these flows, on 100 of revenue."""
+    gaap = {tag: _revenue_facts({2025: val}) for tag, val in {"Revenues": 100.0, **tags}.items()}
+    return parse_companyfacts_to_annual_statements(
+        ticker="ZZZ", cik="0000000001", payload={"facts": {"us-gaap": gaap}}
+    )
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("tags", "expected", "source"),
+    [
+        ({"Depreciation": 5.0}, 5.0, "Depreciation"),
+        # Depreciation of property is one of several combined tags, CRM
+        (
+            {"DepreciationDepletionAndAmortization": 1.2, "DepreciationAndAmortization": 3.6},
+            3.6,
+            "DepreciationAndAmortization",
+        ),
+        # Amortization of acquired intangibles is filed apart, AVGO
+        (
+            {"Depreciation": 0.7, "AmortizationOfIntangibleAssets": 8.1},
+            8.8,
+            "Depreciation+AmortizationOfIntangibleAssets",
+        ),
+        # The combined tag is too small to contain it, AMD
+        (
+            {"DepreciationDepletionAndAmortization": 0.75, "AmortizationOfIntangibleAssets": 2.25},
+            3.0,
+            "DepreciationDepletionAndAmortization+AmortizationOfIntangibleAssets",
+        ),
+        (
+            {"DepreciationDepletionAndAmortization": 9.0, "AmortizationOfIntangibleAssets": 2.0},
+            9.0,
+            "DepreciationDepletionAndAmortization",
+        ),
+        # Filed in the wrong scale: more than all assets, EDSA
+        (
+            {"Depreciation": 0.2, "AmortizationOfIntangibleAssets": 101_172.0, "Assets": 50.0},
+            0.2,
+            "Depreciation",
+        ),
+        ({"AmortizationOfIntangibleAssets": 2.0}, None, None),
+    ],
+)
+def test_depreciation_and_amortization_is_the_whole_figure(
+    tags: dict[str, float], expected: float | None, source: str | None
+) -> None:
+    latest = _annuals(**tags)[-1]
+    assert latest.depreciation_and_amortization == (expected and pytest.approx(expected))
+    assert latest.source_tags.get("depreciation_and_amortization") == source
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("tags", "expected"),
+    [
+        ({"MarketableSecuritiesCurrent": 5.0}, 15.0),
+        ({"DebtSecuritiesCurrent": 5.0, "AssetsCurrent": 40.0}, 15.0),  # NVDA's quarters
+        ({"DebtSecuritiesCurrent": 5.0}, 10.0),  # an insurer's bonds, HMN
+    ],
+)
+def test_cash_takes_in_securities_only_where_they_are_current(
+    tags: dict[str, float], expected: float
+) -> None:
+    latest = _annuals(CashAndCashEquivalentsAtCarryingValue=10.0, **tags)[-1]
+    assert latest.cash_and_equivalents == expected
+
+
+@pytest.mark.unit
+def test_banks_report_revenue_net_of_interest_expense() -> None:
+    gaap = {"RevenuesNetOfInterestExpense": _revenue_facts({2025: 58.0})}
+    (latest,) = parse_companyfacts_to_annual_statements(
+        ticker="GS", cik="0000000001", payload={"facts": {"us-gaap": gaap}}
+    )
+    assert latest.revenue == 58.0
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("ends", "labels", "expected"),
+    [
+        # HD: the year ended 2026-02-01 is its fiscal 2025
+        (("2025-02-02", "2026-02-01"), (2024, 2025), [2024, 2025]),
+        # NVDA: the year ended 2026-01-25 is its fiscal 2026
+        (("2025-01-26", "2026-01-25"), (2025, 2026), [2025, 2026]),
+    ],
+)
+def test_a_year_that_ends_in_january_has_the_number_the_company_gives_it(
+    ends: tuple[str, str], labels: tuple[int, int], expected: list[int]
+) -> None:
+    facts = [
+        {
+            "start": (date.fromisoformat(end) - timedelta(days=363)).isoformat(),
+            "end": end,
+            "val": 100.0,
+            "fy": label,
+            "fp": "FY",
+            "form": "10-K",
+            "filed": f"{end[:4]}-03-20",
+        }
+        for end, label in zip(ends, labels, strict=True)
+    ]
+    quarter = {
+        "start": "2026-02-02",
+        "end": "2026-05-03",
+        "val": 30.0,
+        "fy": labels[-1] + 1,
+        "fp": "Q1",
+        "form": "10-Q",
+        "filed": "2026-05-26",
+    }
+    # The label of a year stands in the first 10-K that reports its balance sheet date
+    gaap = {"Revenues": {"units": {"USD": [*facts, quarter]}}, "Assets": {"units": {"USD": facts}}}
+    payload = {"facts": {"us-gaap": gaap}}
+    annuals = parse_companyfacts_to_annual_statements(
+        ticker="ZZZ", cik="0000000001", payload=payload
+    )
+    assert [s.fiscal_year for s in annuals] == expected
+    (first,) = parse_companyfacts_to_quarterly_statements(
+        ticker="ZZZ", cik="0000000001", payload=payload, annual_statements=annuals
+    )
+    assert (first.fiscal_year, first.fiscal_quarter) == (expected[-1] + 1, "Q1")
+
+
 @pytest.mark.unit
 def test_quarterly_extended_flows_and_instant_balances() -> None:
     import copy
 
     payload = json.loads((FIXTURES_DIR / "nvda_companyfacts_sample.json").read_text())
     tags = payload["facts"]["us-gaap"]
-    for name in (
-        "ResearchAndDevelopmentExpense",
-        "ShareBasedCompensation",
-        "DepreciationAndAmortization",
-    ):
+    for name in ("ResearchAndDevelopmentExpense", "ShareBasedCompensation"):
         tags[name] = copy.deepcopy(tags["NetCashProvidedByUsedInOperatingActivities"])
     for name, value in (
         ("LongTermDebtNoncurrent", 80),
@@ -836,5 +957,43 @@ def test_quarterly_extended_flows_and_instant_balances() -> None:
     assert rows[1].cash_and_equivalents == 95
     assert rows[0].total_debt is None
     assert rows[-1].total_debt == 8_463_000_000
-    assert rows[-1].depreciation_and_amortization == 64_089_000_000 - 47_461_000_000
+    assert rows[-1].rd_expense == 64_089_000_000 - 47_461_000_000
     assert "derived_Q4" in rows[-1].source_tags["share_based_compensation"]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("info", "price", "day"),
+    [
+        # 21 Dec, 16:00 in New York, while the last daily bar is of the 18th
+        ({"currentPrice": 290.16, "regularMarketTime": 1797886800}, 290.16, date(2026, 12, 21)),
+        # 21 Dec, 21:30 in New York is already the 22nd in UTC
+        ({"currentPrice": 290.16, "regularMarketTime": 1797906600}, 290.16, date(2026, 12, 21)),
+        ({"currentPrice": 290.16}, 290.16, date(2026, 12, 18)),
+        ({"regularMarketTime": 1797886800}, 282.49, date(2026, 12, 18)),  # the bar's own price
+    ],
+)
+async def test_a_quote_has_its_own_date_and_counts_every_share_class(
+    monkeypatch: pytest.MonkeyPatch, info: dict[str, object], price: float, day: date
+) -> None:
+    import pandas as pd
+
+    from finlens.providers.market_data import YFinanceMarketProvider
+
+    class Quote:
+        def __init__(self, symbol: str) -> None:
+            self.info = {
+                "exchangeTimezoneName": "America/New_York",
+                "sharesOutstanding": 5.888e9,  # class A alone
+                "impliedSharesOutstanding": 12.294e9,
+                **info,
+            }
+
+        def history(self, *, period: str, auto_adjust: bool) -> pd.DataFrame:
+            row = dict.fromkeys(("Open", "High", "Low", "Close", "Adj Close"), 282.49)
+            return pd.DataFrame([{**row, "Volume": 10}], index=pd.to_datetime(["2026-12-18"]))
+
+    monkeypatch.setattr("finlens.providers.market_data.yf.Ticker", Quote)
+    snapshot = await YFinanceMarketProvider().fetch_market_snapshot("GOOGL")
+    assert (snapshot.current_price, snapshot.as_of_date) == (price, day)
+    assert snapshot.shares_outstanding == 12.294e9

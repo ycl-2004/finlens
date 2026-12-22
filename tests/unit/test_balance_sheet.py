@@ -1,4 +1,4 @@
-"""Total debt from printed balance sheets: which lines count, and how the sheets are read."""
+"""Total debt and cash from printed balance sheets: which lines count, and how the sheets are read."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from zipfile import ZipFile
 import httpx
 import pytest
 
-from finlens.domain.balance_sheet import BalanceSheet, StatementLine, debt_lines
+from finlens.domain.balance_sheet import BalanceSheet, StatementLine, cash_lines, debt_lines
 from finlens.domain.schemas import AnnualFinancialStatement
 from finlens.providers.screening import iter_companies
 from finlens.providers.sec_edgar import (
@@ -20,6 +20,7 @@ from finlens.providers.sec_edgar import (
     TaggedDebt,
     settles_debt,
     tagged_debt,
+    with_printed_cash,
     with_printed_debt,
 )
 from finlens.providers.sec_statements import (
@@ -239,6 +240,87 @@ def test_debt_lines_add_up_what_the_sheet_prints(rows: Sequence[Row], total: flo
         assert sum(line.value or 0.0 for line in lines) == pytest.approx(total)
 
 
+@pytest.mark.parametrize(
+    ("rows", "total"),
+    [
+        ([("Cash", "Cash and cash equivalents", 10.6)], 10.6),
+        # NVDA files its securities under a tag of its own
+        (
+            [("Cash", "Cash and cash equivalents", 10.6), ("~Sec", "Marketable securities", 52.0)],
+            62.6,
+        ),
+        # KO prints two lines of them, and their total
+        (
+            [
+                ("Cash", "Cash and cash equivalents", 10.3),
+                ("OtherShortTermInvestments", "Short-term investments", 3.6),
+                ("Sum", "Total cash, cash equivalents and short-term investments", 13.9),
+                ("MarketableSecurities", "Marketable securities", 1.9),
+                ("Receivables", "Trade accounts receivable", 3.5),
+            ],
+            15.8,
+        ),
+        # The total comes after a single line whose label does not repeat it
+        (
+            [("Cash", "Cash and cash equivalents", 256.8), ("Sum", "Total cash", 256.9)],
+            256.8,
+        ),
+        # Money of customers, tied-up money, and a debt security that is a loan
+        (
+            [
+                ("Cash", "Cash and cash equivalents", 5.0),
+                ("Restricted", "Restricted cash", 1.0),
+                ("~Users", "Cash reserved for users", 2.0),
+                ("~Margin", "Cash and cash equivalent margin deposits", 76.0),
+                ("~Loans", "Held for investment (net of allowances)", 7.0),
+            ],
+            5.0,
+        ),
+        # A utility prints its long-term investments first
+        ([("Other", "Other investments", 119.0), ("Cash", "Cash", 110.0)], 110.0),
+        ([("Receivables", "Accounts receivable", 5.0)], None),
+        ([("Cash", "Cash", None)], None),
+    ],
+)
+def test_cash_lines_add_up_cash_and_short_term_investments(
+    rows: list[Row], total: float | None
+) -> None:
+    current = [StatementLine(tag, False, label, value) for tag, label, value in rows]
+    sheet = [*current, StatementLine("AssetsCurrent", False, "Total current assets", 500.0)]
+    lines = cash_lines([*sheet, StatementLine("LongTermInvestments", False, "Investments", 9.0)])
+    assert (lines and sum(line.value or 0.0 for line in lines)) == (total and pytest.approx(total))
+    assert cash_lines(current) is None  # nothing says where current assets end
+
+
+@pytest.mark.parametrize(
+    ("tagged", "printed", "expected", "source"),
+    [
+        (10.6, 62.6, 62.6, "Cash+Securities"),
+        (None, 62.6, 62.6, "Cash+Securities"),
+        (62.6, 62.6, 62.6, "tagged"),
+        (70.0, 62.6, 70.0, "tagged"),  # a part folded into another line, RTX
+    ],
+)
+def test_printed_cash_only_adds_to_the_tagged_figure(
+    tagged: float | None, printed: float, expected: float, source: str
+) -> None:
+    lines = [
+        StatementLine("Cash", False, "Cash", 10.6),
+        StatementLine("Securities", True, "Marketable securities", printed - 10.6),
+        StatementLine("AssetsCurrent", False, "Total current assets", 500.0),
+    ]
+    statement = _statement(None).model_copy(
+        update={
+            "cash_and_equivalents": tagged,
+            "source_tags": {"cash_and_equivalents": "tagged"},
+        }
+    )
+    read = with_printed_cash(statement, BalanceSheet(YEAR_END, lines))
+    assert read.cash_and_equivalents == pytest.approx(expected)
+    assert read.source_tags["cash_and_equivalents"] == source
+    assert with_printed_cash(statement, BalanceSheet(date(2024, 12, 31), lines)) == statement
+
+
 def test_a_sheet_without_total_assets_settles_nothing() -> None:
     assert debt_lines([StatementLine("LongTermDebt", False, "Debt", 5.0)]) is None
 
@@ -452,6 +534,66 @@ async def test_company_statements_take_debt_from_the_newest_10k(archive_status: 
         assert requested == [folder + "FilingSummary.xml"]
         assert annuals[-1].total_debt == 9.0
         assert annuals[-1].source_tags["total_debt"] == "LongTermDebt"
+
+
+async def test_cash_the_tags_miss_is_read_from_the_filings_of_the_year_and_the_quarters_since() -> (
+    None
+):
+    """NVDA tags its cash alone: its securities stand under a tag of its own."""
+
+    def filed(form: str, end: str, accession: str, **flow: object) -> dict[str, object]:
+        fp = "FY" if form == "10-K" else "Q1"
+        return {"end": end, "form": form, "fp": fp, "filed": end, "accn": accession, **flow}
+
+    year, quarter = "0000000001-26-000001", "0000000001-26-000002"
+    balances = [filed("10-K", "2025-12-31", year), filed("10-Q", "2026-03-31", quarter)]
+    flows = [
+        {**filed("10-K", "2025-12-31", year, start="2025-01-01"), "val": 100.0},
+        {**filed("10-Q", "2025-09-30", quarter, start="2025-07-01"), "val": 25.0},
+        {**filed("10-Q", "2026-03-31", quarter, start="2026-01-01"), "val": 30.0},
+    ]
+    gaap = {
+        "Assets": {"units": {"USD": [{**row, "val": 900.0} for row in balances]}},
+        "CashAndCashEquivalentsAtCarryingValue": {
+            "units": {"USD": [{**row, "val": 10.0} for row in balances]}
+        },
+        "Revenues": {"units": {"USD": flows}},
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path.endswith("company_tickers.json"):
+            return httpx.Response(200, json={"0": {"cik_str": 1, "ticker": "TEST", "title": "T"}})
+        if "companyfacts" in path:
+            return httpx.Response(200, json={"facts": {"us-gaap": gaap}})
+        if path.endswith("FilingSummary.xml"):
+            return httpx.Response(200, text=SUMMARY)
+        day, securities = ("Dec. 31, 2025", "52")
+        if quarter.replace("-", "") in path:
+            day, securities = ("Mar. 31, 2026", "68")
+        rows = [
+            ("us-gaap_CashAndCashEquivalentsAtCarryingValue", "Cash and cash equivalents", "10"),
+            ("abc_MarketableSecurities", "Marketable securities", securities),
+            ("us-gaap_AssetsCurrent", "Total current assets", "500"),
+            ("us-gaap_Assets", "Total assets", "900"),
+        ]
+        page = (
+            '<html><body><table class="report"><tr><th class="tl"><strong>Balance Sheets - USD '
+            f'($)</strong></th><th class="th"><div>{day}</div></th></tr>'
+            + "".join(_page_row(*row) for row in rows)
+            + "</table></body></html>"
+        )
+        return httpx.Response(200, text=page)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        sec = SecEdgarProvider(user_agent="FinLens test", rate_limit_rps=1000, client=client)
+        _, annuals, quarters = await sec.fetch_all_statements("TEST")
+    assert annuals[-1].cash_and_equivalents == 62.0
+    assert [(q.period_end.isoformat(), q.cash_and_equivalents) for q in quarters][-1] == (
+        "2026-03-31",
+        78.0,
+    )
+    assert quarters[0].cash_and_equivalents is None
 
 
 def _tsv(rows: list[dict[str, str]]) -> str:

@@ -9,6 +9,7 @@ import time
 from collections.abc import Callable
 from datetime import UTC, date, datetime
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import pandas as pd
 import yfinance as yf
@@ -79,6 +80,17 @@ def _optional_float(info: dict[str, Any], key: str) -> float | None:
     ):
         return float(val)
     return None
+
+
+def _quote_date(info: dict[str, Any]) -> date | None:
+    """The trading day of the quoted price, which can be newer than the last daily bar."""
+    quoted_at, zone = _optional_float(info, "regularMarketTime"), info.get("exchangeTimezoneName")
+    if quoted_at is None or not isinstance(zone, str):
+        return None
+    try:
+        return datetime.fromtimestamp(quoted_at, ZoneInfo(zone)).date()
+    except (ZoneInfoNotFoundError, ValueError, OverflowError, OSError):
+        return None
 
 
 def _number(raw: object) -> float | None:
@@ -195,12 +207,13 @@ class YFinanceMarketProvider:
         except Exception:
             info = {}
 
-        as_of = bars[-1].trade_date if bars else date.today()
-        current_price = (
-            _optional_float(info, "currentPrice")
-            or _optional_float(info, "regularMarketPrice")
-            or (bars[-1].close if bars else None)
+        quoted = _optional_float(info, "currentPrice") or _optional_float(
+            info, "regularMarketPrice"
         )
+        as_of = bars[-1].trade_date if bars else date.today()
+        if quoted is not None:
+            as_of = _quote_date(info) or as_of
+        current_price = quoted or (bars[-1].close if bars else None)
 
         snapshot = MarketSnapshot(
             ticker=norm,
@@ -208,7 +221,8 @@ class YFinanceMarketProvider:
             current_price=current_price,
             market_cap=_optional_float(info, "marketCap"),
             enterprise_value=_optional_float(info, "enterpriseValue"),
-            shares_outstanding=_optional_float(info, "sharesOutstanding"),
+            # `sharesOutstanding` counts one class only: less than half of GOOGL's shares
+            shares_outstanding=_optional_float(info, "impliedSharesOutstanding"),
             sector=info.get("sector") if isinstance(info.get("sector"), str) else None,
             industry=info.get("industry") if isinstance(info.get("industry"), str) else None,
             bars=bars,

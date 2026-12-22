@@ -152,6 +152,7 @@ const REASONS: Record<string, string> = {
   no_us_gaap_facts: "没有按美国会计准则（US GAAP）报的数据",
   us_gaap_20f_40f: "按外国公司的格式（20-F、40-F）申报",
   us_gaap_no_10k_annual: "没有找到 10-K 年报",
+  unreadable_facts: "SEC 数据里有无法解析的数字",
   ifrs_only: "按国际会计准则（IFRS）申报",
 };
 

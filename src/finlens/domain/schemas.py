@@ -84,7 +84,6 @@ class FinancialStatement(BaseModel):
     total_debt: float | None = None
     diluted_shares: float | None = None
     eps_diluted: float | None = None
-    depreciation_and_amortization: float | None = None
     cost_of_revenue: float | None = None
     interest_expense: float | None = None
     current_assets: float | None = None
@@ -96,6 +95,8 @@ class FinancialStatement(BaseModel):
 
 class AnnualFinancialStatement(FinancialStatement):
     """One fiscal year."""
+
+    depreciation_and_amortization: float | None = None
 
 
 class QuarterlyFinancialStatement(FinancialStatement):
@@ -141,7 +142,7 @@ class MarketSnapshot(BaseModel):
     current_price: float | None = None
     market_cap: float | None = None
     enterprise_value: float | None = None
-    shares_outstanding: float | None = None
+    shares_outstanding: float | None = None  # every share class
     sector: str | None = None
     industry: str | None = None
     bars: list[PriceBar] = Field(default_factory=list)

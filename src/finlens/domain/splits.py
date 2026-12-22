@@ -52,6 +52,7 @@ _UNIT_SCALE = 1000.0
 _MIN_EPS = 0.10  # below this, rounding to the cent hides the ratio
 _LARGE_RATIO = 2.0
 _REORGANIZATION_TOL = 0.25
+_MAX_EPS_RATIO = 100_000.0  # `STRL` filed share counts as EPS in 2012: no split is this large
 _CONFIRMED_TOL = 0.05
 
 type _Period = tuple[date | None, date]
@@ -154,7 +155,8 @@ def _eps_ratios(us_gaap: dict[str, Any]) -> Iterator[_EpsRatio]:
         for period, by_filed in _by_period(us_gaap, tag, "USD/shares").items():
             for (old, v_old), (new, v_new) in combinations(sorted(by_filed.items()), 2):
                 smaller = min(abs(v_old), abs(v_new))
-                if v_old * v_new > 0.0 and smaller >= _MIN_EPS:
+                larger = max(abs(v_old), abs(v_new))
+                if v_old * v_new > 0.0 and _MIN_EPS <= smaller >= larger / _MAX_EPS_RATIO:
                     stable = _net_income_unchanged(net_income.get(period, {}), old, new)
                     tolerance = max(0.02, 0.015 / smaller)
                     yield _EpsRatio(period, old, new, v_old / v_new, tolerance, stable)

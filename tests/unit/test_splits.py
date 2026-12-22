@@ -521,6 +521,22 @@ def _restated_year(
     }
 
 
+def test_share_counts_filed_as_eps_are_no_split() -> None:
+    def fact(val: float, filed: str) -> dict[str, object]:
+        period = {"start": "2011-04-01", "end": "2011-06-30"}
+        return {**period, "val": val, "filed": filed, "form": "10-Q"}
+
+    filed = ("2011-08-08", "2012-08-08")  # STRL
+    gaap = {
+        "EarningsPerShareDiluted": {
+            "units": {"USD/shares": [fact(0.25, filed[0]), fact(16_594_509.0, filed[1])]}
+        },
+        "NetIncomeLoss": {"units": {"USD": [fact(4.1e6, day) for day in filed]}},
+    }
+    assert detect_stock_splits(gaap) == []
+
+
+@pytest.mark.unit
 def test_recurring_stock_dividend_detected_cleanly() -> None:
     """TR-style recurring 3% stock dividend restates prior years by 1.03x each year."""
     events = detect_stock_splits(_restated_year((70_000_000, 72_100_000), (1.14, 1.11)))

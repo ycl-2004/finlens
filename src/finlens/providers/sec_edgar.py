@@ -15,11 +15,12 @@ from xml.etree import ElementTree
 
 import httpx
 
-from finlens.domain.balance_sheet import TOTAL_ASSETS_TAG, BalanceSheet, debt_lines
+from finlens.domain.balance_sheet import TOTAL_ASSETS_TAG, BalanceSheet, cash_lines, debt_lines
 from finlens.domain.ratios import MAX_QUARTER_DAYS, MIN_QUARTER_DAYS
 from finlens.domain.schemas import (
     AnnualFinancialStatement,
     CompanyIdentity,
+    FinancialStatement,
     QuarterlyFinancialStatement,
 )
 from finlens.domain.splits import (
@@ -47,6 +48,14 @@ _CONTRACT_REVENUE_TAG = "RevenueFromContractWithCustomerExcludingAssessedTax"
 _TOTAL_REVENUE_TAG = "Revenues"
 _GOODS_COST_TAG = "CostOfGoodsAndServicesSold"
 _TOTAL_COST_TAG = "CostOfRevenue"
+# Cash only where the company reports current assets: insurers file their bonds under these too
+_CURRENT_SECURITIES_TAGS = (
+    "DebtSecuritiesAvailableForSaleExcludingAccruedInterestCurrent",
+    "DebtSecuritiesCurrent",
+    "OtherShortTermInvestments",
+    "HeldToMaturitySecuritiesCurrent",
+    "DebtSecuritiesHeldToMaturityAmortizedCostAfterAllowanceForCreditLossCurrent",
+)
 
 # Ordered US-GAAP fallback chains: (field_name, expected_unit, is_flow_metric, tag_priority_list)
 _GAAP_TAG_SPECS: tuple[tuple[str, str, bool, tuple[str, ...]], ...] = (
@@ -59,6 +68,7 @@ _GAAP_TAG_SPECS: tuple[tuple[str, str, bool, tuple[str, ...]], ...] = (
             _TOTAL_REVENUE_TAG,
             "SalesRevenueNet",
             "RevenueFromContractWithCustomerIncludingAssessedTax",
+            "RevenuesNetOfInterestExpense",  # banks and brokers
         ),
     ),
     ("gross_profit", "USD", True, ("GrossProfit",)),
@@ -110,6 +120,7 @@ _GAAP_TAG_SPECS: tuple[tuple[str, str, bool, tuple[str, ...]], ...] = (
             "MarketableSecuritiesCurrent",
             "ShortTermInvestments",
             "AvailableForSaleSecuritiesDebtSecuritiesCurrent",
+            *_CURRENT_SECURITIES_TAGS,
         ),
     ),
     (
@@ -128,18 +139,6 @@ _GAAP_TAG_SPECS: tuple[tuple[str, str, bool, tuple[str, ...]], ...] = (
         (
             "EarningsPerShareDiluted",
             "EarningsPerShareBasicAndDiluted",
-        ),
-    ),
-    (
-        "depreciation_and_amortization",
-        "USD",
-        True,
-        (
-            "DepreciationDepletionAndAmortization",
-            "DepreciationAndAmortization",
-            "DepreciationAmortizationAndAccretionNet",
-            "OtherDepreciationAndAmortization",
-            "Depreciation",
         ),
     ),
     (
@@ -231,6 +230,26 @@ def _fiscal_year_from_fact(item: dict[str, Any]) -> int | None:
     if isinstance(fy, int):
         return fy
     return None
+
+
+def _fiscal_label_shift(us_gaap: dict[str, Any]) -> int:
+    """-1 for a company that names a fiscal year after the year before the one it ends in, else 0.
+
+    `HD` calls the year to 2026-02-01 fiscal 2025, `NVDA` the one to 2026-01-25 fiscal 2026. SEC
+    repeats the company's own label in `fy`, but there it is the label of the filing: only the
+    first 10-K that reports a date speaks of that year. Single labels are wrong at some companies
+    (`CRM`), so the last five years decide together.
+    """
+    first_reports: dict[date, tuple[str, int]] = {}
+    for item in us_gaap.get(TOTAL_ASSETS_TAG, {}).get("units", {}).get("USD", []):
+        end, label = _parse_iso_date(item.get("end")), item.get("fy")
+        if item.get("form") != "10-K" or end is None or not isinstance(label, int):
+            continue
+        report = (str(item.get("filed")), label)
+        first_reports[end] = min(first_reports.get(end, report), report)
+    recent = sorted(first_reports)[-5:]
+    behind = sum(first_reports[end][1] == _fiscal_period_anchor(end)[0] - 1 for end in recent)
+    return -1 if behind * 2 > len(recent) else 0
 
 
 _PERIODIC_FORMS = ANNUAL_FORMS | {"10-Q", "10-Q/A"}
@@ -360,21 +379,28 @@ class TaggedDebt(NamedTuple):
     filings: list[dict[str, float]]  # the debt tags of each filing, newest first
 
 
-def tagged_debt(payload: dict[str, Any], period_end: date) -> TaggedDebt:
-    us_gaap = payload.get("facts", {}).get("us-gaap", {})
+def _newest_report(
+    us_gaap: dict[str, Any], period_end: date, forms: frozenset[str] = ANNUAL_FORMS
+) -> str | None:
+    """Accession number of the newest filing that reports this balance sheet date."""
     reports = [
         (str(item.get("filed")), str(item["accn"]))
         for item in us_gaap.get(TOTAL_ASSETS_TAG, {}).get("units", {}).get("USD", [])
-        if item.get("form") in ANNUAL_FORMS
+        if item.get("form") in forms
         and item.get("end") == period_end.isoformat()
         and item.get("accn")
     ]
+    return max(reports)[1] if reports else None
+
+
+def tagged_debt(payload: dict[str, Any], period_end: date) -> TaggedDebt:
+    us_gaap = payload.get("facts", {}).get("us-gaap", {})
     return TaggedDebt(
-        max(reports)[1] if reports else None, _filed_debt_tags(us_gaap).get(period_end, [])
+        _newest_report(us_gaap, period_end), _filed_debt_tags(us_gaap).get(period_end, [])
     )
 
 
-def _is_same_date(sheet: BalanceSheet, statement: AnnualFinancialStatement) -> bool:
+def _is_same_date(sheet: BalanceSheet, statement: FinancialStatement) -> bool:
     # SEC's data sets round the date to the nearest month end
     return abs((sheet.period_end - statement.period_end).days) <= 15
 
@@ -385,6 +411,27 @@ def settles_debt(sheet: BalanceSheet | None, statement: AnnualFinancialStatement
         sheet is not None
         and _is_same_date(sheet, statement)
         and debt_lines(sheet.lines) is not None
+    )
+
+
+def with_printed_cash[S: FinancialStatement](statement: S, sheet: BalanceSheet) -> S:
+    """The statement with cash and short-term investments read from the printed balance sheet.
+
+    `NVDA` files its marketable securities under a tag of its own and `KO` prints two lines of
+    them. Where the sheet shows less than the tags, it folds the rest into another line.
+    """
+    lines = cash_lines(sheet.lines) if _is_same_date(sheet, statement) else None
+    if lines is None:
+        return statement
+    printed, tagged = sum(line.value or 0.0 for line in lines), statement.cash_and_equivalents
+    if tagged is not None and printed <= tagged * 1.001:
+        return statement
+    source = "+".join(line.tag for line in lines)
+    return statement.model_copy(
+        update={
+            "cash_and_equivalents": printed,
+            "source_tags": {**statement.source_tags, "cash_and_equivalents": source},
+        }
     )
 
 
@@ -436,11 +483,13 @@ def with_printed_debt(
     )
 
 
-def _full_year_values(us_gaap: dict[str, Any], tag: str) -> dict[date, float]:
-    """Latest filed full-year USD value of a flow tag, per period end."""
+def _full_year_values(
+    us_gaap: dict[str, Any], tag: str, *, is_flow: bool = True
+) -> dict[date, float]:
+    """Latest filed full-year or year-end USD value of a tag, per period end."""
     latest: dict[date, tuple[date, float]] = {}
     for item in us_gaap.get(tag, {}).get("units", {}).get("USD", []):
-        if not _is_full_year_fact(item, is_flow=True):
+        if not _is_full_year_fact(item, is_flow=is_flow):
             continue
         end, filed, val = (
             _parse_iso_date(item.get("end")),
@@ -452,6 +501,37 @@ def _full_year_values(us_gaap: dict[str, Any], tag: str) -> dict[date, float]:
         if end not in latest or filed > latest[end][0]:
             latest[end] = (filed, float(val))
     return {end: val for end, (_, val) in latest.items()}
+
+
+_DEPRECIATION_AND_AMORTIZATION_TAGS = (
+    "DepreciationDepletionAndAmortization",
+    "DepreciationAndAmortization",
+    "DepreciationAmortizationAndAccretionNet",
+    "OtherDepreciationAndAmortization",
+)
+
+
+def _depreciation_by_date(us_gaap: dict[str, Any]) -> dict[date, tuple[float, str]]:
+    """Depreciation and amortization of each full year, and the tags it adds up.
+
+    Several of the combined tags can hold a part, such as the one of property alone (`CRM`), so the
+    largest counts. Amortization of acquired intangibles comes on top where the figure is of
+    depreciation alone (`AVGO`) or is too small to contain it (`AMD`).
+    """
+    combined = {tag: _full_year_values(us_gaap, tag) for tag in _DEPRECIATION_AND_AMORTIZATION_TAGS}
+    depreciation = _full_year_values(us_gaap, "Depreciation")
+    intangibles = _full_year_values(us_gaap, "AmortizationOfIntangibleAssets")
+    assets = _full_year_values(us_gaap, TOTAL_ASSETS_TAG, is_flow=False)
+    found = {}
+    for end in depreciation.keys() | set().union(*combined.values()):
+        filed = [(values[end], tag) for tag, values in combined.items() if end in values]
+        value, source = max(filed, default=(depreciation.get(end, 0.0), "Depreciation"))
+        # Amortization of more than all assets is filed in the wrong scale (`EDSA`)
+        is_plausible = intangibles.get(end, 0.0) <= assets.get(end, math.inf)
+        if end in intangibles and is_plausible and (not filed or intangibles[end] > value):
+            value, source = value + intangibles[end], f"{source}+AmortizationOfIntangibleAssets"
+        found[end] = value, source
+    return found
 
 
 # Fields some companies file twice for one year: (a tag that may hold only a part, the total)
@@ -595,6 +675,10 @@ def _cash_with_investments(
         cash is not None
         and sti is not None
         and source_tags.get("cash_and_equivalents") != "CashCashEquivalentsAndShortTermInvestments"
+        and (
+            source_tags.get("short_term_investments") not in _CURRENT_SECURITIES_TAGS
+            or values.get("current_assets") is not None
+        )
     ):
         cash = cash + sti
         source_tags["cash_and_equivalents"] = (
@@ -684,7 +768,9 @@ def parse_companyfacts_to_annual_statements(
                     year_bucket[field_name] = (filed_dt, end_dt, float(val), tag)
 
     debt_by_date = _total_debt_by_date(us_gaap)
+    depreciation_by_date = _depreciation_by_date(us_gaap)
     split_events = detect_stock_splits(us_gaap)
+    label_shift = _fiscal_label_shift(us_gaap)
     statements: list[AnnualFinancialStatement] = []
     for fy in sorted(by_year.keys()):
         bucket = by_year[fy]
@@ -726,12 +812,15 @@ def parse_companyfacts_to_annual_statements(
         debt, debt_source = debt_by_date.get(period_end, (None, ""))
         if debt is not None:
             source_tags["total_debt"] = debt_source
+        depreciation, depreciation_source = depreciation_by_date.get(period_end, (None, ""))
+        if depreciation is not None:
+            source_tags["depreciation_and_amortization"] = depreciation_source
 
         statements.append(
             AnnualFinancialStatement(
                 ticker=ticker.upper(),
                 cik=cik,
-                fiscal_year=fy,
+                fiscal_year=fy + label_shift,
                 period_end=period_end,
                 filed_date=latest_filed,
                 revenue=values.get("revenue"),
@@ -748,7 +837,7 @@ def parse_companyfacts_to_annual_statements(
                 total_debt=debt,
                 diluted_shares=values.get("diluted_shares"),
                 eps_diluted=values.get("eps_diluted"),
-                depreciation_and_amortization=values.get("depreciation_and_amortization"),
+                depreciation_and_amortization=depreciation,
                 cost_of_revenue=values.get("cost_of_revenue"),
                 interest_expense=values.get("interest_expense"),
                 current_assets=values.get("current_assets"),
@@ -766,6 +855,7 @@ def _infer_fiscal_year_and_quarter(
     period_end: date,
     *,
     fy_end_month: int,
+    label_shift: int,
     annual_by_end: dict[date, AnnualFinancialStatement],
 ) -> tuple[int, Literal["Q1", "Q2", "Q3", "Q4"]]:
     """Map a quarter end date onto the issuer's true (fiscal_year, Q1..Q4) calendar."""
@@ -785,7 +875,7 @@ def _infer_fiscal_year_and_quarter(
         quarter = "Q3"
 
     fy = anchor_year + 1 if anchor_month > fy_end_month else anchor_year
-    return fy, quarter
+    return fy + label_shift, quarter
 
 
 def parse_companyfacts_to_quarterly_statements(
@@ -816,6 +906,7 @@ def parse_companyfacts_to_quarterly_statements(
     annual_by_end = {s.period_end: s for s in annuals}
     annual_by_fy = {s.fiscal_year: s for s in annuals}
     fy_end_month = _fiscal_period_anchor(annuals[-1].period_end)[1] if annuals else 12
+    label_shift = _fiscal_label_shift(us_gaap)
 
     flow_fields = tuple(name for name, unit, flow, _ in _GAAP_TAG_SPECS if flow and unit == "USD")
     balances = [
@@ -896,7 +987,10 @@ def parse_companyfacts_to_quarterly_statements(
         if "revenue" not in bucket:
             continue
         fy, q_label = _infer_fiscal_year_and_quarter(
-            end_dt, fy_end_month=fy_end_month, annual_by_end=annual_by_end
+            end_dt,
+            fy_end_month=fy_end_month,
+            label_shift=label_shift,
+            annual_by_end=annual_by_end,
         )
         latest_filed = max(entry[0] for entry in bucket.values())
         tags = {name: entry[2] for name, entry in bucket.items()}
@@ -1128,21 +1222,33 @@ class SecEdgarProvider:
                 return sheet
         return None
 
-    async def settle_debt(
+    async def _printed_sheet(
+        self, statement: FinancialStatement, accession: str | None
+    ) -> BalanceSheet | None:
+        if accession is None:
+            return None
+        try:
+            return await self.fetch_balance_sheet(statement.cik, accession, statement.period_end)
+        except (httpx.HTTPError, ElementTree.ParseError) as exc:
+            # The tagged figures stand, and their source tags show where they come from
+            logger.warning("No printed balance sheet for %s: %s", statement.ticker, exc)
+            return None
+
+    async def settle_balances(
         self, statement: AnnualFinancialStatement, tags: TaggedDebt
     ) -> AnnualFinancialStatement:
-        """Read total debt from the balance sheet in the statement's 10-K."""
-        if tags.accession is None:
+        """Read total debt and cash from the balance sheet in the statement's 10-K."""
+        sheet = await self._printed_sheet(statement, tags.accession)
+        if sheet is None:
             return statement
-        try:
-            sheet = await self.fetch_balance_sheet(
-                statement.cik, tags.accession, statement.period_end
-            )
-        except (httpx.HTTPError, ElementTree.ParseError) as exc:
-            # The tagged figure stands, and its source tags show where it comes from
-            logger.warning("No printed balance sheet for %s: %s", statement.ticker, exc)
-            return statement
-        return with_printed_debt(statement, sheet, tags) if sheet else statement
+        return with_printed_cash(with_printed_debt(statement, sheet, tags), sheet)
+
+    async def _settle_quarter(
+        self, quarter: QuarterlyFinancialStatement, us_gaap: dict[str, Any]
+    ) -> QuarterlyFinancialStatement:
+        accession = _newest_report(us_gaap, quarter.period_end, _PERIODIC_FORMS)
+        sheet = await self._printed_sheet(quarter, accession)
+        return with_printed_cash(quarter, sheet) if sheet else quarter
 
     async def fetch_all_statements(
         self, ticker: str, *, years: int = 5, quarters: int = 8
@@ -1160,9 +1266,9 @@ class SecEdgarProvider:
             payload=raw,
             years=max(years, 10),
         )
-        if annual_all:
-            newest = annual_all[-1]
-            annual_all[-1] = await self.settle_debt(newest, tagged_debt(raw, newest.period_end))
+        newest = annual_all[-1] if annual_all else None
+        if newest:
+            annual_all[-1] = await self.settle_balances(newest, tagged_debt(raw, newest.period_end))
         q_statements = parse_companyfacts_to_quarterly_statements(
             ticker=identity.ticker,
             cik=identity.cik,
@@ -1170,4 +1276,11 @@ class SecEdgarProvider:
             annual_statements=annual_all,
             quarters=quarters,
         )
+        if newest and annual_all[-1].cash_and_equivalents != newest.cash_and_equivalents:
+            # The tags miss a part of this company's cash, so they do in the quarters since
+            since = [q for q in q_statements if q.period_end > newest.period_end]
+            settled = await asyncio.gather(
+                *(self._settle_quarter(q, raw["facts"]["us-gaap"]) for q in since)
+            )
+            q_statements = [*q_statements[: len(q_statements) - len(since)], *settled]
         return identity, annual_all[-years:] if years > 0 else annual_all, q_statements

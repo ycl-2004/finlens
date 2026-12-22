@@ -117,8 +117,8 @@ class CompanyFreshness(ReportPeriods):
 
     @model_validator(mode="after")
     def _drop_superseded_quarter(self) -> Self:
-        """Quarters that end before the latest fiscal year back no figure of the report: `JPM`
-        tags its last ones in 2014. Their date would say that the data stops there."""
+        """Quarters that end before the latest fiscal year back no figure of a saved report.
+        Their date would say that the data stops there."""
         quarter, year = self.reported_quarter_end, self.reported_fy_end
         if quarter and year and quarter < year:
             self.reported_quarter_end = None

@@ -1,12 +1,14 @@
-"""Total debt read from the lines of a balance sheet as the company printed it."""
+"""Total debt and cash read from the lines of a balance sheet as the company printed it."""
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Sequence
 from datetime import date
 from typing import NamedTuple
 
+CURRENT_ASSETS_TAG = "AssetsCurrent"
 TOTAL_ASSETS_TAG = "Assets"
 TOTAL_LIABILITIES_TAG = "Liabilities"
 SHEET_TOTAL_TAG = "LiabilitiesAndStockholdersEquity"
@@ -75,6 +77,24 @@ _FOOTNOTE = re.compile(
 )
 # What a net figure leaves out says nothing about the line itself
 _QUALIFIER = re.compile(r"[,(\s]\s*(net of|less|including|includes|excluding)\b.*", re.IGNORECASE)
+
+
+_CASH_LABEL = re.compile(r"\bcash\b", re.IGNORECASE)
+_INVESTMENT_LABEL = re.compile(
+    r"\b(marketable|securities|investments?|short.term (deposits?|bank deposits?)"
+    r"|treasury (bills?|notes?)|certificates? of deposit|(time|term) deposits?|commercial paper)\b",
+    re.IGNORECASE,
+)
+# Money that belongs to customers or is tied up, and investments that cannot be sold at once
+_NOT_CASH = re.compile(
+    r"restricted|surrender|trust|escrow|customers?|clients?|players?|users?|segregated|fiduciary"
+    r"|margin|consolidated funds?|compensation|\bserp\b|acquisitions?"
+    r"|collateral|pledged|receivables?|insurance|due from|funds held|held for (sale|investment)"
+    r"|discontinued|borrowed|repurchase|resale|financing|loans?|leases?|affiliates?|related part"
+    r"|equity method|joint venture|unconsolidated|real estate|long.term|non.?current|derivative"
+    r"|digital|crypto|prepaid",
+    re.IGNORECASE,
+)
 
 
 def plain_label(label: str) -> str:
@@ -158,3 +178,31 @@ def debt_lines(sheet: Sequence[StatementLine]) -> list[StatementLine] | None:
     if debt and liabilities and sum(line.value or 0.0 for line in debt) > liabilities * 1.01:
         return None
     return debt
+
+
+def cash_lines(sheet: Sequence[StatementLine]) -> list[StatementLine] | None:
+    """Cash and the short-term investments printed below it, up to the current assets total.
+
+    None when the sheet cannot settle it: it gives no such total, no plain cash line, or an
+    amount is unknown.
+    """
+    tags = [line.tag for line in sheet]
+    if CURRENT_ASSETS_TAG not in tags:
+        return None
+    found: list[StatementLine] = []
+    for line in sheet[: tags.index(CURRENT_ASSETS_TAG)]:
+        # What a security is worth or cost is no part of its name
+        label = _QUALIFIER.sub("", plain_label(line.label))
+        if _NOT_CASH.search(label):
+            continue
+        # A utility prints its long-term investments first: nothing counts before the cash line
+        if not (_CASH_LABEL.search(label) or (found and _INVESTMENT_LABEL.search(label))):
+            continue
+        if line.value is None:
+            return None
+        above = sum(x.value or 0.0 for x in found)
+        repeats = len(found) > 1 and math.isclose(line.value, above, rel_tol=1e-6)
+        if found and (repeats or label.lower().startswith("total")):
+            continue
+        found.append(line)
+    return found or None

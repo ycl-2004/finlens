@@ -35,6 +35,7 @@ from finlens.providers.sec_edgar import (
     parse_ticker_map,
     settles_debt,
     tagged_debt,
+    with_printed_cash,
     with_printed_debt,
 )
 from finlens.providers.sec_statements import (
@@ -211,7 +212,7 @@ async def _read_filings(
 
     async def settle(issuer: _Issuer, tags: TaggedDebt) -> AnnualFinancialStatement:
         async with few:
-            return await sec.settle_debt(issuer.annuals[-1], tags)
+            return await sec.settle_balances(issuer.annuals[-1], tags)
 
     return await asyncio.gather(*(settle(issuer, tags) for issuer, tags in unsettled))
 
@@ -244,28 +245,35 @@ def iter_companies(
             ticker = listings[0].ticker
             filename = f"CIK{cik}.json"
             payload = json.loads(archive.read(filename)) if filename in files else {}
-            annuals = parse_companyfacts_to_annual_statements(
-                ticker=ticker, cik=cik, payload=payload, years=10
-            )
-            quarters = (
-                parse_companyfacts_to_quarterly_statements(
-                    ticker=ticker, cik=cik, payload=payload, annual_statements=annuals
+            annuals: list[AnnualFinancialStatement] = []
+            quarters: list[QuarterlyFinancialStatement] = []
+            reason = ""
+            try:
+                annuals = parse_companyfacts_to_annual_statements(
+                    ticker=ticker, cik=cik, payload=payload, years=10
                 )
-                if annuals
-                else []
-            )
+                if annuals:
+                    quarters = parse_companyfacts_to_quarterly_statements(
+                        ticker=ticker, cik=cik, payload=payload, annual_statements=annuals
+                    )
+                else:
+                    reason = _no_annual_reason(payload)
+            except ValueError:
+                # Impossible figures in one company's filings must not stop the index of all others
+                logger.exception("The SEC facts of %s cannot be read", ticker)
+                annuals, quarters, reason = [], [], "unreadable_facts"
             issuer = _Issuer(
                 listings,
                 annuals,
                 quarters,
                 markets.get(ticker) or MarketSnapshot(ticker=ticker, as_of_date=as_of),
-                "" if annuals else _no_annual_reason(payload),
+                reason,
             )
             if annuals:
                 newest, sheet = annuals[-1], sheets.get(cik)
                 tags = tagged_debt(payload, newest.period_end)
                 if sheet is not None:
-                    annuals[-1] = with_printed_debt(newest, sheet, tags)
+                    annuals[-1] = with_printed_cash(with_printed_debt(newest, sheet, tags), sheet)
                 if (
                     sec is not None
                     and is_current(newest.period_end, as_of)
