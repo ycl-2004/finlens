@@ -152,15 +152,19 @@ export function PriceCard({
     [points.length, stepDay],
   );
 
+  const logScale = period === "max";
   const option = useMemo<ChartOption>(() => {
     const dates = points.map((p) => p.date);
     const labelFormatter = (d: string) => {
       const m = Number(d.slice(5, 7)) - 1;
       const day = Number(d.slice(8, 10));
       if (visibleCount <= 65) return `${MONTHS[m]} ${day}`;
-      if (visibleCount <= 360) return d.slice(5, 7) === "01" ? `${MONTHS[0]} ${d.slice(0, 4)}` : MONTHS[m];
+      if (visibleCount <= 360) return d.slice(5, 7) === "01" ? `${MONTHS[0]} ${d.slice(0, 4)}` : (MONTHS[m] ?? "");
       return d.slice(0, 4);
     };
+    // A month or a year is named once, on its first trading day; the first label may be cut short, so it waits
+    const labelled = (index: number) =>
+      index > 0 && labelFormatter(dates[index] ?? "") !== labelFormatter(dates[index - 1] ?? "");
 
     const tooltipFormatter = (params: unknown) => {
       const list = Array.isArray(params) ? params : [];
@@ -185,6 +189,8 @@ export function PriceCard({
       ].join("");
     };
 
+    // The same for both charts, or their days do not line up; an index of six digits needs more room
+    const left = logScale ? 68 : 48;
     return {
       textStyle: { fontFamily: FONT },
       axisPointer: { link: [{ xAxisIndex: "all" }] },
@@ -200,8 +206,8 @@ export function PriceCard({
         formatter: tooltipFormatter,
       },
       grid: [
-        { left: 48, right: 92, top: 14, height: "53%" },
-        { left: 48, right: 92, top: "71%", height: "16%" },
+        { left, right: 92, top: 14, height: "53%" },
+        { left, right: 92, top: "71%", height: "16%" },
       ],
       xAxis: [
         {
@@ -221,13 +227,20 @@ export function PriceCard({
           boundaryGap: false,
           axisLine: { lineStyle: { color: AXIS } },
           axisTick: { show: false },
-          axisLabel: { color: MUTED, fontSize: 11, hideOverlap: true, formatter: labelFormatter },
+          axisLabel: {
+            color: MUTED,
+            fontSize: 11,
+            hideOverlap: true,
+            formatter: labelFormatter,
+            ...(visibleCount > 65 ? { interval: labelled } : {}),
+          },
           splitLine: { show: false },
         },
       ],
       yAxis: [
         {
-          type: "value",
+          // Over decades a linear axis flattens everything before the last few years
+          type: logScale ? "log" : "value",
           gridIndex: 0,
           scale: true,
           axisLine: { show: false },
@@ -329,7 +342,7 @@ export function PriceCard({
         },
       ],
     };
-  }, [points, ticker, visibleCount, zoom]);
+  }, [points, ticker, visibleCount, zoom, logScale]);
 
   const first = points[0];
   const last = points[points.length - 1];
@@ -432,6 +445,7 @@ export function PriceCard({
           <div className="mb-1 flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-muted">
             <span>
               <Term k="indexed">Indexed to 100</Term> &amp; <Term k="drawdown">drawdown</Term>
+              {logScale ? " · log scale: equal heights are equal percentages" : ""}
               {loading ? " · Updating window…" : ""}
             </span>
             <span aria-live="polite" className="tabular-nums text-ink">

@@ -14,6 +14,7 @@ export function CostNote({ again = false }: { again?: boolean }) {
           <>
             Paid: about {modelCost(data.avg_cost_usd)} of DeepSeek usage, {data.typical_seconds} to {data.slow_seconds}{" "}
             seconds
+            {data.is_peak_price ? " (peak hours: twice the usual price)" : ""}
           </>
         ) : (
           "Paid: calls the DeepSeek model"

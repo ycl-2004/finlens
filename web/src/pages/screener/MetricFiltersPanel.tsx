@@ -48,14 +48,21 @@ function toDisplay(value: number | undefined, spec: MetricSpec, scale: "B" | "M"
   return String(Number((value / div).toFixed(4)));
 }
 
-function fromDisplay(raw: string, spec: MetricSpec, scale: "B" | "M"): number | null {
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  const parsed = Number(trimmed);
-  if (!Number.isFinite(parsed)) return null;
-  if (spec.unit !== "USD") return parsed;
-  return parsed * (scale === "B" ? 1e9 : 1e6);
+/** The number in a field: null when it is empty, NaN when it holds none. "2,500", "15%" and "$3" count. */
+function typedNumber(raw: string): number | null {
+  const text = raw.trim().replace(/^\$|[%x]$/gi, "");
+  if (!text) return null;
+  const parsed = Number(/^-?\d{1,3}(,\d{3})+(\.\d+)?$/.test(text) ? text.replaceAll(",", "") : text);
+  return Number.isFinite(parsed) ? parsed : NaN;
 }
+
+function fromDisplay(raw: string, spec: MetricSpec, scale: "B" | "M"): number | null {
+  const parsed = typedNumber(raw);
+  return parsed === null || spec.unit !== "USD" ? parsed : parsed * (scale === "B" ? 1e9 : 1e6);
+}
+
+const FIELD =
+  "h-7 w-[68px] rounded border bg-surface px-1.5 text-right tabular-nums outline-none focus-visible:border-accent";
 
 type Props = {
   filters: readonly NumericFilter[];
@@ -83,7 +90,11 @@ export function MetricFiltersPanel({ filters, metricCounts, onChange, onClose }:
 
   const scaleOf = (spec: MetricSpec): "B" | "M" => scales[spec.key] ?? spec.defaultScale ?? "B";
 
+  const isWrong = (field: string) => Number.isNaN(typedNumber(drafts[field] ?? ""));
+  const anyWrong = Object.keys(drafts).some(isWrong);
+
   const applyAll = () => {
+    if (anyWrong) return;
     // Preserve any exotic `eq` filters set via URL while replacing gte/lte/gt/lt bounds from the form
     const kept = filters.filter((f) => f.op === "eq");
     const next: NumericFilter[] = [...kept];
@@ -100,6 +111,23 @@ export function MetricFiltersPanel({ filters, metricCounts, onChange, onClose }:
   const resetAll = () => {
     setDrafts({});
     onChange([]);
+  };
+
+  const bound = (spec: MetricSpec, op: "gte" | "lte", placeholder: string, name: string) => {
+    const field = `${spec.key}:${op}`;
+    const wrong = isWrong(field);
+    return (
+      <input
+        type="text"
+        inputMode="decimal"
+        aria-label={`${TERMS[spec.key].en} ${name}`}
+        aria-invalid={wrong}
+        placeholder={placeholder}
+        value={drafts[field] ?? ""}
+        onChange={(e) => setDrafts((d) => ({ ...d, [field]: e.target.value }))}
+        className={`${FIELD} ${wrong ? "border-caution bg-caution-surface" : "border-line"}`}
+      />
+    );
   };
 
   return (
@@ -143,6 +171,12 @@ export function MetricFiltersPanel({ filters, metricCounts, onChange, onClose }:
         </div>
       </div>
 
+      {anyWrong ? (
+        <p role="alert" className="mb-2 text-[12px] text-caution">
+          The marked fields do not hold a number. Nothing is filtered until they do.
+        </p>
+      ) : null}
+
       <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
         {GROUPS.map((group) => (
           <fieldset key={group} className="min-w-0">
@@ -161,25 +195,9 @@ export function MetricFiltersPanel({ filters, metricCounts, onChange, onClose }:
                       ) : null}
                     </div>
                     <div className="flex shrink-0 items-center gap-1">
-                      <input
-                        type="text"
-                        inputMode="decimal"
-                        aria-label={`${TERMS[spec.key].en} minimum`}
-                        placeholder="Min"
-                        value={drafts[`${spec.key}:gte`] ?? ""}
-                        onChange={(e) => setDrafts((d) => ({ ...d, [`${spec.key}:gte`]: e.target.value }))}
-                        className="h-7 w-[68px] rounded border border-line bg-surface px-1.5 text-right tabular-nums outline-none focus-visible:border-accent"
-                      />
+                      {bound(spec, "gte", "Min", "minimum")}
                       <span className="text-faint">–</span>
-                      <input
-                        type="text"
-                        inputMode="decimal"
-                        aria-label={`${TERMS[spec.key].en} maximum`}
-                        placeholder="Max"
-                        value={drafts[`${spec.key}:lte`] ?? ""}
-                        onChange={(e) => setDrafts((d) => ({ ...d, [`${spec.key}:lte`]: e.target.value }))}
-                        className="h-7 w-[68px] rounded border border-line bg-surface px-1.5 text-right tabular-nums outline-none focus-visible:border-accent"
-                      />
+                      {bound(spec, "lte", "Max", "maximum")}
                       {spec.unit === "USD" ? (
                         <button
                           type="button"

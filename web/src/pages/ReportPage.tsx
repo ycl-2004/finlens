@@ -3,6 +3,7 @@ import { Link, useParams } from "react-router";
 
 import { ApiError } from "../api/client";
 import { runStatus, type RunStatus, savedRun } from "../api/queries";
+import { listAddress } from "../components/listAddress";
 import { ApiUnreachable, Notice } from "../components/Notice";
 import { Reader } from "./reports/Reader";
 import { ReportHeader } from "./reports/ReportHeader";
@@ -30,7 +31,7 @@ function Failure({ status }: { status: RunStatus }) {
     <Notice>
       {stopped ? "This report was stopped before it was finished." : (status.error ?? "This report failed.")}{" "}
       <Link className="font-medium underline" to={`/reports?${again.toString()}`}>
-        Set it up again
+        Back to the form
       </Link>
     </Notice>
   );
@@ -63,7 +64,7 @@ function Report({ id }: { id: string }) {
   return (
     <div className="grid gap-3.5">
       <header>
-        <Link to="/reports" className="text-[12px] text-muted hover:text-ink">
+        <Link to={listAddress("/reports")} className="text-[12px] text-muted hover:text-ink">
           ← Reports
         </Link>
         <h1 className="mt-0.5 flex flex-wrap items-baseline gap-x-2 text-[22px] font-semibold tracking-[-0.01em]">

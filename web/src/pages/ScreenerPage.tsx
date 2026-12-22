@@ -3,6 +3,7 @@ import { useCallback, useMemo } from "react";
 import { useSearchParams } from "react-router";
 
 import { answer, api, ApiError } from "../api/client";
+import { useListAddress } from "../components/listAddress";
 import { ApiUnreachable, Notice } from "../components/Notice";
 import { Pager } from "../components/Pager";
 import { count } from "../format";
@@ -45,6 +46,7 @@ function useCounts(narrowing: Narrowing, enabled: boolean) {
 
 /** Every listed company in the index: search, narrow by coverage, sector, industry, TTM and 16 metrics, sort by any figure. */
 export function ScreenerPage() {
+  useListAddress();
   const [params, setParams] = useSearchParams();
   const view = useMemo(() => readView(params), [params]);
   const change = useCallback(
@@ -105,7 +107,7 @@ export function ScreenerPage() {
   const showOutlierHint = Boolean(preset && !isPresetActive(view.filters, preset));
 
   return (
-    <div className="grid gap-3">
+    <div className="grid grid-cols-[minmax(0,1fr)] gap-3">
       <Filters
         view={view}
         change={change}

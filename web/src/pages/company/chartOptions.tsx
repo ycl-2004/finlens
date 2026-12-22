@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 
 import type { components } from "../../api/schema";
 import { Chart, type ChartOption } from "../../components/Chart";
-import { compactShares, DASH, type DollarScale, num, pct, scaledUsd } from "../../format";
+import { compactShares, count, DASH, type DollarScale, num, pct, scaledUsd } from "../../format";
 import { Term } from "../../glossary/Term";
 import type { TermKey } from "../../glossary/terms";
 
@@ -85,15 +85,46 @@ export const lineSeries = (
   ...extra,
 });
 
-export const formatQuarterLabel = (row: QuarterlyRow) =>
+type Figures = "revenue" | "net_income" | "free_cash_flow" | "cash_and_equivalents" | "total_debt";
+type Margins = (typeof MARGIN_KEYS)[number][0];
+/** What the charts draw of a statement. A quarter that the filings skip has a label and no figure. */
+export type StatementRow = Partial<Pick<QuarterlyRow, Figures | Margins>>;
+type Quarter = StatementRow & Pick<QuarterlyRow, "fiscal_year" | "fiscal_quarter" | "is_derived_q4">;
+
+/** The quarters in order, with an empty one for each that is missing between two others. */
+export function withMissingQuarters(rows: readonly QuarterlyRow[]): Quarter[] {
+  const place = (row: Pick<Quarter, "fiscal_year" | "fiscal_quarter">) =>
+    row.fiscal_year * 4 + Number(row.fiscal_quarter.slice(1)) - 1;
+  return rows.flatMap((row, index) => {
+    const before = rows[index - 1];
+    const missing = before ? Math.max(0, place(row) - place(before) - 1) : 0;
+    const empty = Array.from({ length: missing }, (_, step): Quarter => {
+      const at = place(row) - missing + step;
+      const quarter = `Q${(at % 4) + 1}` as QuarterlyRow["fiscal_quarter"];
+      return { fiscal_year: Math.floor(at / 4), fiscal_quarter: quarter, is_derived_q4: false };
+    });
+    return [...empty, row];
+  });
+}
+
+/** Names the series that have no value at all, which a chart would otherwise leave out without a word. */
+export function missingNote(series: readonly (readonly [string, readonly (number | null | undefined)[]])[]) {
+  const names = series.filter(([, values]) => values.every((value) => value == null)).map(([name]) => name);
+  return names.length > 0 && names.length < series.length ? `Not available: ${names.join(", ")}.` : undefined;
+}
+
+export const formatQuarterLabel = (row: Pick<Quarter, "fiscal_year" | "fiscal_quarter" | "is_derived_q4">) =>
   `${row.fiscal_quarter} FY${String(row.fiscal_year).slice(2)}${row.is_derived_q4 ? "*" : ""}`;
+
+const moneyTick = (scale: DollarScale) => (value: number) =>
+  `${value < 0 ? "−" : ""}$${count(Math.abs(value))}${scale.suffix}`;
 
 const scaled = (value: number | null | undefined, divisor: number) =>
   value == null ? null : Number((value / divisor).toFixed(2));
 
 export function buildMoneyBarOption(
   categories: string[],
-  rows: readonly (AnnualRow | QuarterlyRow)[],
+  rows: readonly StatementRow[],
   scale: DollarScale,
 ): ChartOption {
   const fmt = (value: number) => scaledUsd(value, scale);
@@ -113,7 +144,7 @@ export function buildMoneyBarOption(
       type: "value",
       ...axisCommon,
       axisLine: { show: false },
-      axisLabel: { ...axisCommon.axisLabel, formatter: `$` + `{value}${scale.suffix}` },
+      axisLabel: { ...axisCommon.axisLabel, formatter: moneyTick(scale) },
     },
     series: [
       barSeries("Revenue", rows.map((r) => scaled(r.revenue, scale.divisor)), 0),
@@ -130,11 +161,13 @@ export const MARGIN_KEYS = [
   ["fcf_margin_pct", "FCF"],
 ] as const;
 
-export function buildMarginOption(categories: string[], rows: readonly (AnnualRow | QuarterlyRow)[]): ChartOption {
+export function buildMarginOption(categories: string[], rows: readonly StatementRow[]): ChartOption {
+  const newest = new Map<string, string>(MARGIN_KEYS.map(([key, label]) => [label, pct(rows.at(-1)?.[key])]));
   return {
     textStyle: { fontFamily: FONT },
-    grid: { left: 4, right: 118, top: 30, bottom: 4, containLabel: true },
-    legend: legendStyle,
+    grid: { left: 4, right: 8, top: 30, bottom: 4, containLabel: true },
+    // The newest value stands in the legend: beside the line ends, near margins print over each other
+    legend: { ...legendStyle, formatter: (name: string) => `${name} ${newest.get(name)}` },
     tooltip: axisTooltip("line", (value) => pct(value)),
     xAxis: {
       type: "category",
@@ -151,7 +184,7 @@ export function buildMarginOption(categories: string[], rows: readonly (AnnualRo
       axisLabel: { ...axisCommon.axisLabel, formatter: "{value}%" },
     },
     series: MARGIN_KEYS.map(([key, label], index) =>
-      lineSeries(label, rows.map((r) => r[key] ?? null), index, (value) => pct(value)),
+      lineSeries(label, rows.map((r) => r[key] ?? null), index, (value) => pct(value), { endLabel: { show: false } }),
     ),
   };
 }
@@ -179,7 +212,7 @@ export function buildPairBarOption(
       type: "value",
       ...axisCommon,
       axisLine: { show: false },
-      axisLabel: { ...axisCommon.axisLabel, formatter: `$` + `{value}${scale.suffix}` },
+      axisLabel: { ...axisCommon.axisLabel, formatter: moneyTick(scale) },
     },
     series: [
       barSeries(first[0], first[1].map((v) => scaled(v, scale.divisor)), 0),

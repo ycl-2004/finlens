@@ -72,7 +72,9 @@ export function FiguresTable({ claims, ledger }: Props) {
               <th className={`${HEAD} text-right`}>Computed</th>
               <th className={HEAD}>Period</th>
               <th className={HEAD}>Source</th>
-              <th className={`${HEAD} w-1/3`}>Statement</th>
+              <th className={`${HEAD} w-1/3`}>
+                <Term k="figure_note">Writer&apos;s note (not checked)</Term>
+              </th>
             </tr>
           </thead>
           <tbody>

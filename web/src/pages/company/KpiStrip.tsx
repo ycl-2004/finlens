@@ -104,7 +104,7 @@ export function KpiStrip({ ticker, metrics, annual, quarterly, selected, onSelec
             "Select a figure to see where it comes from."
           )}
         </p>
-        <p className="text-[12px] text-faint">名词解释：把鼠标停在指标名或卡片标题上</p>
+        <p lang="zh-CN" className="text-[12px] text-faint">名词解释：把鼠标停在指标名或卡片标题上</p>
       </div>
     </div>
   );

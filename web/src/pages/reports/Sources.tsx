@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 
 import type { components } from "../../api/schema";
 import { Term } from "../../glossary/Term";
+import { sectionName } from "../../sections";
 
 type Schemas = components["schemas"];
 
@@ -58,7 +59,7 @@ export function Sources({ chunks, citations, numbers, selected, onSelect }: Prop
                   </span>
                   <span className="min-w-0 flex-1">
                     <span className="block text-[12.5px] font-medium">
-                      {chunk.ticker} {chunk.filing_type} · {chunk.section}
+                      {chunk.ticker} {chunk.filing_type} · {sectionName(chunk.section, chunk.filing_type)}
                     </span>
                     <span className="block text-[11.5px] text-muted">
                       Filed {chunk.filing_date}
@@ -73,7 +74,7 @@ export function Sources({ chunks, citations, numbers, selected, onSelect }: Prop
                   <div className="px-4 pb-3.5">
                     {statements.map((claim, index) => (
                       <p key={index} className="mb-2 border-l-2 border-accent/40 pl-2.5 text-[12px] text-muted">
-                        Cited for: {claim.statement}
+                        The writer cites it for: {claim.statement}
                       </p>
                     ))}
                     <p className="text-[12.5px] leading-[1.6] whitespace-pre-wrap">{chunk.content}</p>

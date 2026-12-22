@@ -117,23 +117,20 @@ export function MetricTableCard({
             return (
               <Term key={key} k={termKey} side="right" sideOffset={24} extra={extra} asChild>
                 <tr
-                  tabIndex={0}
-                  role="button"
-                  aria-pressed={active}
                   onClick={() => mv && onSelect(key)}
-                  onKeyDown={(event) => {
-                    if (mv && (event.key === "Enter" || event.key === " ")) {
-                      event.preventDefault();
-                      onSelect(key);
-                    }
-                  }}
-                  className={`group outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent ${
-                    mv ? "cursor-pointer" : "cursor-help"
-                  } ${active ? "bg-hover" : "hover:bg-hover"}`}
+                  className={`group ${mv ? "cursor-pointer" : "cursor-help"} ${active ? "bg-hover" : "hover:bg-hover"}`}
                 >
-                  <td className="border-b border-hairline py-1.5 pr-2 pl-0 text-left whitespace-nowrap decoration-faint decoration-dotted underline-offset-[3px] group-hover:underline">
-                    {label}
-                  </td>
+                  <th scope="row" className="border-b border-hairline py-1.5 pr-2 pl-0 text-left font-normal">
+                    {/* The row takes the click; the button is there for the keyboard and a screen reader */}
+                    <button
+                      type="button"
+                      aria-pressed={active}
+                      aria-disabled={!mv}
+                      className="cursor-[inherit] rounded-sm text-left whitespace-nowrap decoration-faint decoration-dotted underline-offset-[3px] outline-none group-hover:underline focus-visible:outline-2 focus-visible:outline-accent"
+                    >
+                      {label}
+                    </button>
+                  </th>
                   <td className="border-b border-hairline px-2 py-1.5 text-right whitespace-nowrap tabular-nums">
                     {mv ? figure(mv.value, mv.unit) : DASH}
                   </td>

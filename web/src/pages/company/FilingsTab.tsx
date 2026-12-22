@@ -8,6 +8,7 @@ import { Notice } from "../../components/Notice";
 import { Pager } from "../../components/Pager";
 import { count } from "../../format";
 import { Term } from "../../glossary/Term";
+import { sectionName } from "../../sections";
 
 type FilingType = components["schemas"]["FilingChunk"]["filing_type"];
 const FORMS: readonly FilingType[] = ["10-K", "10-Q", "8-K"];
@@ -172,12 +173,12 @@ export function FilingsTab({ ticker }: { ticker: string }) {
           aria-label="Section"
           value={section ?? ""}
           onChange={(event) => updateParams({ section: event.target.value || undefined, page: undefined })}
-          className={`${CONTROL} max-w-[200px]`}
+          className={`${CONTROL} max-w-[260px]`}
         >
           <option value="">All sections</option>
           {availableSections.map((sec) => (
             <option key={sec} value={sec}>
-              {sec}
+              {sectionName(sec, filingType)}
             </option>
           ))}
         </select>
@@ -213,7 +214,7 @@ export function FilingsTab({ ticker }: { ticker: string }) {
 
         {data.items.length === 0 ? (
           <p className="px-4 py-8 text-center text-muted">
-            {data.total > 0 ? "No excerpts on this page." : "No filing excerpts match these filters."}
+            {data.total > 0 ? "No excerpts on this page." : "No filing excerpts match these filters. The filings are in English: search with English words."}
           </p>
         ) : (
           <ul className={`divide-y divide-hairline ${query.isPlaceholderData ? "opacity-60" : ""}`}>
@@ -224,17 +225,17 @@ export function FilingsTab({ ticker }: { ticker: string }) {
                     <span className="rounded-full border border-line px-2 py-0.5 text-[11px] font-medium">
                       {chunk.filing_type}
                     </span>
-                    <span className="font-medium text-ink">{chunk.section}</span>
+                    <span className="font-medium text-ink">{sectionName(chunk.section, chunk.filing_type)}</span>
                     <span className="text-muted">{chunk.filing_date}</span>
                     <span className="text-faint">{chunk.token_count} tokens</span>
                   </div>
                   <button
                     type="button"
                     onClick={() => void copyId(chunk.chunk_id)}
-                    title="Copy citation chunk ID"
-                    className="rounded px-1.5 py-0.5 font-mono text-[11px] text-muted outline-none hover:bg-page hover:text-ink focus-visible:outline-2 focus-visible:outline-accent"
+                    title={chunk.chunk_id}
+                    className="rounded px-1.5 py-0.5 text-[11.5px] text-muted outline-none hover:bg-page hover:text-ink focus-visible:outline-2 focus-visible:outline-accent"
                   >
-                    {copiedId === chunk.chunk_id ? "Copied" : chunk.chunk_id}
+                    {copiedId === chunk.chunk_id ? "Copied" : "Copy source ID"}
                   </button>
                 </div>
                 <p className="max-w-[82ch] text-[12.5px] leading-[1.6] whitespace-pre-wrap text-ink">{chunk.content}</p>

@@ -25,21 +25,34 @@ const FIELD =
 const CELL = "border-b border-hairline py-1.5 pl-2 text-right tabular-nums whitespace-nowrap";
 const HEAD = "border-b border-hairline py-1.5 pr-2 text-left font-normal whitespace-nowrap";
 
-type FieldProps = { label: string; value: string; problem: string | null; onValue: (value: string) => void; unit?: string };
+type FieldProps = {
+  label: string;
+  value: string;
+  /** The value the page opened with: a changed field stands out. */
+  preset: string;
+  problem: string | null;
+  onValue: (value: string) => void;
+  unit?: string;
+};
 
-function Field({ label, value, problem, onValue, unit }: FieldProps) {
+function Field({ label, value, preset, problem, onValue, unit }: FieldProps) {
+  const look = problem
+    ? "border-caution bg-caution-surface"
+    : value === preset
+      ? "border-line"
+      : "border-accent font-semibold text-accent";
   return (
     <span className="inline-flex items-center gap-1">
       <input
         aria-label={label}
         aria-invalid={problem !== null}
-        title={problem ?? undefined}
+        title={problem ?? (value === preset ? undefined : `Default ${preset}${unit ?? ""}`)}
         inputMode="decimal"
         autoComplete="off"
         maxLength={10}
         value={value}
         onChange={(event) => onValue(event.target.value)}
-        className={`${FIELD} ${problem ? "border-caution bg-caution-surface" : "border-line"}`}
+        className={`${FIELD} ${look}`}
       />
       <span className="w-3 text-left text-faint">{unit}</span>
     </span>
@@ -48,8 +61,8 @@ function Field({ label, value, problem, onValue, unit }: FieldProps) {
 
 type Props = {
   fields: Draft;
-  /** The reader changed at least one field. */
-  edited: boolean;
+  /** The fields as the page opened them. */
+  defaults: Draft;
   onFields: (fields: Draft | null) => void;
   results: Results | undefined;
   /** The results belong to assumptions that have changed since. */
@@ -57,7 +70,7 @@ type Props = {
 };
 
 /** Three sets of assumptions side by side, each a column of fields over the values they give. */
-export function ScenarioCard({ fields, edited, onFields, results, stale }: Props) {
+export function ScenarioCard({ fields, defaults, onFields, results, stale }: Props) {
   const setRate = (name: Case, rate: Rate, value: string) =>
     onFields({ ...fields, [name]: { ...fields[name], [rate]: value } });
   const yearsWrong = yearsProblem(fields.years);
@@ -79,7 +92,7 @@ export function ScenarioCard({ fields, edited, onFields, results, stale }: Props
         </h2>
         <button
           type="button"
-          disabled={!edited}
+          disabled={fields === defaults}
           onClick={() => onFields(null)}
           className="rounded-sm text-[12px] text-accent outline-none hover:underline focus-visible:outline-2 focus-visible:outline-accent disabled:text-faint disabled:no-underline"
         >
@@ -109,6 +122,7 @@ export function ScenarioCard({ fields, edited, onFields, results, stale }: Props
                     <Field
                       label={`${CASE_LABEL[name]} ${RATE_LABEL[rate]}, percent`}
                       value={fields[name][rate]}
+                      preset={defaults[name][rate]}
                       problem={rateProblem(fields[name], rate)}
                       onValue={(value) => setRate(name, rate, value)}
                       unit="%"
@@ -125,6 +139,7 @@ export function ScenarioCard({ fields, edited, onFields, results, stale }: Props
                 <Field
                   label="Years projected"
                   value={fields.years}
+                  preset={defaults.years}
                   problem={yearsWrong}
                   onValue={(years) => onFields({ ...fields, years })}
                 />

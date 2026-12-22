@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link, useSearchParams } from "react-router";
 
 import { activeRuns, type RunQuery } from "../api/queries";
+import { useListAddress } from "../components/listAddress";
 import { when } from "../format";
 import { NewReport } from "./reports/NewReport";
 import { RunHistory } from "./reports/RunHistory";
@@ -43,6 +44,7 @@ function UnderWay() {
 
 /** Start a report, follow the ones under way and open the saved ones. */
 export function ReportsPage() {
+  useListAddress();
   const [params, setParams] = useSearchParams();
   const ticker = params.get("ticker") ?? "";
   const status = CHECKS.find(([id]) => id === params.get("check"))?.[0];

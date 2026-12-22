@@ -72,7 +72,7 @@ export function ConsensusCard({ consensus, loading, error, skippedForOutage, onR
           </p>
 
           {targets && points.length >= 2 ? (
-            <div className="relative mx-10 mt-4 mb-2 h-[62px]" role="img" aria-label="Analyst price target range">
+            <div className="relative mx-10 mt-4 h-[44px]" role="img" aria-label="Analyst price target range">
               <div className="absolute top-[30px] right-0 left-0 h-1 rounded-full bg-hairline" />
               {targets.low != null && targets.high != null ? (
                 <div
@@ -80,35 +80,44 @@ export function ConsensusCard({ consensus, loading, error, skippedForOutage, onR
                   style={{ left: at(targets.low), width: `calc(${at(targets.high)} - ${at(targets.low)})` }}
                 />
               ) : null}
-              {(
-                [
-                  { val: targets.low, label: "Low", side: "down" as const, isNow: false },
-                  { val: targets.mean, label: "Mean", side: "down" as const, isNow: false },
-                  { val: targets.high, label: "High", side: "down" as const, isNow: false },
-                  { val: targets.current, label: "Price", side: "up" as const, isNow: true },
-                ]
-              )
-                .filter((entry): entry is { val: number; label: string; side: "up" | "down"; isNow: boolean } => entry.val != null)
-                .map(({ val, label, side, isNow }) => (
-                  <div key={label}>
-                    <div
-                      className={`absolute top-6 h-4 w-0.5 -translate-x-px ${isNow ? "bg-series-2" : "bg-ink"}`}
-                      style={{ left: at(val) }}
-                    />
-                    <div
-                      className={`absolute -translate-x-1/2 text-[11px] whitespace-nowrap text-muted ${
-                        side === "up" ? "top-1" : "top-11"
-                      }`}
-                      style={{ left: at(val) }}
-                    >
-                      {label} <b className="font-semibold text-ink">{figure(val, "USD")}</b>
-                    </div>
+              {[targets.low, targets.mean, targets.high].map((value, index) =>
+                value == null ? null : (
+                  <div
+                    key={index}
+                    className="absolute top-6 h-4 w-0.5 -translate-x-px bg-ink"
+                    style={{ left: at(value) }}
+                  />
+                ),
+              )}
+              {targets.current == null ? null : (
+                <>
+                  <div
+                    className="absolute top-6 h-4 w-0.5 -translate-x-px bg-series-2"
+                    style={{ left: at(targets.current) }}
+                  />
+                  <div
+                    className="absolute top-1 -translate-x-1/2 text-[11px] whitespace-nowrap text-muted"
+                    style={{ left: at(targets.current) }}
+                  >
+                    Price <b className="font-semibold text-ink">{figure(targets.current, "USD")}</b>
                   </div>
-                ))}
+                </>
+              )}
             </div>
           ) : (
             <p className="py-2 text-[12px] text-muted">No target range reported.</p>
           )}
+          {/* In a row of their own: at their places on the bar, close targets would print over each other */}
+          {targets && points.length >= 2 ? (
+            <dl className="mb-2 flex justify-between gap-2 text-[11px] text-muted">
+              {(["low", "mean", "high"] as const).map((name) => (
+                <div key={name} className="flex gap-1">
+                  <dt className="capitalize">{name}</dt>
+                  <dd className="font-semibold tabular-nums text-ink">{figure(targets[name], "USD")}</dd>
+                </div>
+              ))}
+            </dl>
+          ) : null}
 
           {eps.length > 0 ? (
             <div className="mt-2 overflow-x-auto">

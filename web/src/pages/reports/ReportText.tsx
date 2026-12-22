@@ -70,6 +70,8 @@ const COMPONENTS: Components = {
   th: ({ children }) => <th className={`${CELL} border-line font-medium text-muted`}>{children}</th>,
   td: ({ children }) => <td className={CELL}>{children}</td>,
   a: Citation,
+  // An address the model wrote is not loaded either
+  img: () => null,
 };
 
 /** The memo as written. Raw HTML in it stays text, and a cited excerpt shows as its number. */

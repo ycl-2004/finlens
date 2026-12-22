@@ -116,7 +116,7 @@ test("lists the companies with their figures, largest first, and links rows to c
   // A figure the index does not have is a dash; other share classes are counted, not listed
   expect(cells("TSM").slice(3)).toEqual(["None", "$1.10T", "—", "—", "—", "—", "—", "—", "—"]);
   expect(cells("ACME")[0]).toBe("ACME+1");
-  expect(screen.getByTitle("Other share classes: ACMEW")).toBeTruthy();
+  expect(screen.getByTitle("Other tickers: ACMEW")).toBeTruthy();
   expect(screen.getByText("7,944").parentElement?.textContent).toBe("7,944 companiesPrices as of 2026-12-15");
 
   const [first] = searches(requests);
@@ -160,18 +160,18 @@ test("a column heading sorts by its figure, reverses on second click, and offers
       .map((th) => `${th.textContent} ${th.getAttribute("aria-sort")}`);
   expect(sorted()).toEqual(["Market cap▼ descending"]);
 
-  await user.click(screen.getByRole("button", { name: "ROE" }));
+  await user.click(screen.getByRole("button", { name: "ROE (FY)" }));
   await waitFor(() => expect(searches(requests).at(-1)?.search).toContain("sort_by=roe_pct&order=desc"));
-  expect(sorted()).toEqual(["ROE▼ descending"]);
+  expect(sorted()).toEqual(["ROE (FY)▼ descending"]);
 
   // Ratio sort shows transparent one-click thin-base outlier exclusion
   await user.click(screen.getByRole("button", { name: "Exclude thin-base outliers" }));
   await waitFor(() => expect(searches(requests).at(-1)?.searchParams.getAll("filter")).toContain("roe_pct:lte:200"));
-  expect(screen.getByText("ROE ≤ 200.00%")).toBeTruthy();
+  expect(screen.getByText("ROE (FY) ≤ 200.00%")).toBeTruthy();
 
-  await user.click(screen.getByRole("button", { name: "ROE" }));
+  await user.click(screen.getByRole("button", { name: "ROE (FY)" }));
   await waitFor(() => expect(searches(requests).at(-1)?.search).toContain("sort_by=roe_pct&order=asc"));
-  expect(sorted()).toEqual(["ROE▲ ascending"]);
+  expect(sorted()).toEqual(["ROE (FY)▲ ascending"]);
   expect(address()).toContain("sort=roe_pct&order=asc");
 });
 
@@ -184,16 +184,16 @@ test("numeric filters, TTM toggle and dynamic extra columns update URL and API q
   await waitFor(() => expect(searches(requests).at(-1)?.searchParams.get("ttm_available")).toBe("true"));
 
   await user.click(screen.getByRole("button", { name: "Metrics" }));
-  await user.type(screen.getByRole("textbox", { name: "Operating margin minimum" }), "30");
+  await user.type(screen.getByRole("textbox", { name: "Operating margin (FY) minimum" }), "30");
   await user.click(screen.getByRole("button", { name: "Apply filters" }));
 
   await waitFor(() => expect(searches(requests).at(-1)?.searchParams.getAll("filter")).toEqual(["operating_margin_pct:gte:30"]));
   // Extra filtered metric is appended dynamically as a table column so values are immediately visible
-  expect(screen.getByRole("columnheader", { name: "Operating margin" })).toBeTruthy();
+  expect(screen.getByRole("columnheader", { name: "Operating margin (FY)" })).toBeTruthy();
   expect(cells("NVDA").at(-1)).toBe("60.38%");
   expect(address()).toBe("/?ttm=true&filter=operating_margin_pct%3Agte%3A30");
 
-  await user.click(screen.getByRole("button", { name: "Remove Operating margin ≥ 30.00%" }));
+  await user.click(screen.getByRole("button", { name: "Remove Operating margin (FY) ≥ 30.00%" }));
   await waitFor(() => expect(address()).toBe("/?ttm=true"));
 });
 
@@ -321,4 +321,29 @@ test("says how to start the API when it does not answer", async () => {
     throw new TypeError("fetch failed");
   });
   expect((await screen.findByRole("alert")).textContent).toContain("uv run finlens serve");
+});
+
+test("a metric field takes a number as people write it, and one that is no number holds the filter back", async () => {
+  const user = userEvent.setup();
+  const { requests, address } = showPage(<ScreenerPage />, index);
+  await screen.findByText("NVIDIA CORP");
+  await user.click(screen.getByRole("button", { name: "Metrics" }));
+  const margin = screen.getByRole("textbox", { name: "Operating margin (FY) minimum" });
+
+  await user.type(margin, "abc");
+  await user.click(screen.getByRole("button", { name: "Apply filters" }));
+  expect(margin.getAttribute("aria-invalid")).toBe("true");
+  expect(screen.getByRole("alert").textContent).toContain("do not hold a number");
+  expect(address()).toBe("/");
+
+  await user.clear(margin);
+  await user.type(margin, "15%");
+  await user.type(screen.getByRole("textbox", { name: "Market cap minimum" }), "$2,500");
+  await user.click(screen.getByRole("button", { name: "Apply filters" }));
+  await waitFor(() =>
+    expect(searches(requests).at(-1)?.searchParams.getAll("filter")).toEqual([
+      "market_cap_usd:gte:2500000000000",
+      "operating_margin_pct:gte:15",
+    ]),
+  );
 });

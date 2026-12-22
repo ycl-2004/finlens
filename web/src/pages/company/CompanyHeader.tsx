@@ -2,6 +2,7 @@ import { Link } from "react-router";
 
 import type { components } from "../../api/schema";
 import { SECONDARY } from "../../components/buttons";
+import { listAddress } from "../../components/listAddress";
 import { when } from "../../format";
 import { Term } from "../../glossary/Term";
 import { reasonText, TERMS } from "../../glossary/terms";
@@ -34,12 +35,12 @@ export function CompanyHeader({ ticker, company, fetchedAt, refreshing, onRefres
       </div>
     ) : null;
 
-  const otherClasses = company ? company.tickers.filter((t) => t !== company.ticker) : [];
+  const others = company ? company.tickers.filter((other) => other !== ticker) : [];
 
   return (
     <div className="flex flex-wrap items-baseline justify-between gap-3">
       <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
-        <Link to="/" className="text-[12px] text-muted hover:text-ink">
+        <Link to={listAddress("/")} className="text-[12px] text-muted hover:text-ink">
           ← Companies
         </Link>
         <h1 className="text-[22px] font-semibold tracking-[-0.01em]">{ticker}</h1>
@@ -60,8 +61,8 @@ export function CompanyHeader({ ticker, company, fetchedAt, refreshing, onRefres
             {company.industry ? ` · ${company.industry}` : ""}
           </span>
         ) : null}
-        {otherClasses.length > 0 ? (
-          <span className="text-[11.5px] text-faint">Other classes: {otherClasses.join(", ")}</span>
+        {others.length > 0 ? (
+          <span className="text-[11.5px] text-faint">Other tickers: {others.join(", ")}</span>
         ) : null}
       </div>
       <div className="flex flex-wrap items-center gap-3 text-[12px] text-muted">

@@ -56,8 +56,22 @@ export function OverviewTab({ ticker, snapshot, yahooOutage, view, onView }: Pro
 
   const dataNotes = [...snapshot.worker_notes, ...snapshot.errors];
 
+  const notes =
+    dataNotes.length > 0 ? (
+      <article className="min-w-0 rounded-lg border border-line bg-surface px-4 py-3 lg:col-span-12">
+        <h2 className="mb-1.5 text-[13.5px] font-semibold">Notes from the data layer</h2>
+        <ul className="list-disc space-y-1 pl-4 text-[12px] text-muted">
+          {dataNotes.map((note, idx) => (
+            <li key={idx}>{note}</li>
+          ))}
+        </ul>
+      </article>
+    ) : null;
+
   return (
     <>
+      {/* Without statements most of the page is dashes: the reason comes first */}
+      {annual.length === 0 ? notes : null}
       <KpiStrip
         ticker={ticker}
         metrics={metrics}
@@ -98,7 +112,7 @@ export function OverviewTab({ ticker, snapshot, yahooOutage, view, onView }: Pro
         <StatementCharts annual={annual} quarterly={quarterly} />
 
         <MetricTableCard
-          span="lg:col-span-4"
+          span="lg:col-span-6 xl:col-span-4"
           title="Quality"
           term="card_quality"
           ticker={ticker}
@@ -110,7 +124,7 @@ export function OverviewTab({ ticker, snapshot, yahooOutage, view, onView }: Pro
           onSelect={select}
         />
         <MetricTableCard
-          span="lg:col-span-4"
+          span="lg:col-span-6 xl:col-span-4"
           title="Valuation"
           term="card_valuation"
           ticker={ticker}
@@ -135,16 +149,7 @@ export function OverviewTab({ ticker, snapshot, yahooOutage, view, onView }: Pro
           onRetry={() => void consensusQuery.refetch()}
         />
 
-        {dataNotes.length > 0 ? (
-          <article className="min-w-0 rounded-lg border border-line bg-surface px-4 py-3 lg:col-span-12">
-            <h2 className="mb-1.5 text-[13.5px] font-semibold">Notes from the data layer</h2>
-            <ul className="list-disc space-y-1 pl-4 text-[12px] text-muted">
-              {dataNotes.map((note, idx) => (
-                <li key={idx}>{note}</li>
-              ))}
-            </ul>
-          </article>
-        ) : null}
+        {annual.length > 0 ? notes : null}
       </div>
     </>
   );

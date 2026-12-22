@@ -23,7 +23,7 @@ const REPORT = {
   tickers: ["NVDA"],
   as_of_date: "2026-12-20",
   executive_summary: `Revenue reached $215.94B [${SALES}].`,
-  report_markdown: `## Growth\n\n| Metric | FY |\n|---|---|\n| Gross margin | 71.07% |\n\n- Export controls [${RISK}]\n- Invented [NVDA:10-K:2020-01-01:Item9:999]\n\n<img src=x onerror=alert(1)> [site](https://example.com)`,
+  report_markdown: `## Growth\n\n| Metric | FY |\n|---|---|\n| Gross margin | 71.07% |\n\n- Export controls [${RISK}]\n- Invented [NVDA:10-K:2020-01-01:Item9:999]\n\n<img src=x onerror=alert(1)> [site](https://example.com) ![chart](https://example.com/c.png)`,
   numeric_claims: [
     { claim_text: "Revenue was $215.94B", metric_name: "revenue", reported_value: 215.94, unit: "USD_B", source_metric_id: "NVDA:revenue_usd" },
     { claim_text: "Calmar was poor", metric_name: "calmar", reported_value: -0.64, unit: "ratio", source_metric_id: "NVDA:calmar_ratio" },
@@ -78,7 +78,7 @@ const FRESH = {
     },
   ],
 };
-const ESTIMATE = { avg_cost_usd: 0.004657, typical_seconds: 22, slow_seconds: 63, measured_on: "2026-12-18" };
+const ESTIMATE = { avg_cost_usd: 0.004657, is_peak_price: false, typical_seconds: 22, slow_seconds: 63, measured_on: "2026-12-18" };
 
 /** The API holding one report whose status and content a test can change while the page is open. */
 function archive(changes: { status?: object; run?: object | Response } = {}) {
@@ -141,7 +141,14 @@ test("a saved report shows its check, its dates and its text, and starts nothing
   expect(Stream.opened).toEqual([]);
 });
 
-test("HTML and web links that the model wrote stay text", async () => {
+test("a report written without part of its data says so above the text", async () => {
+  show(archive({ run: { ...RUN, errors: ["quant_risk(NVDA): Yahoo Finance rate limited. Retry later."] } }).api);
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toContain("Part of the data was missing");
+  expect(alert.textContent).toContain("Yahoo Finance rate limited");
+});
+
+test("HTML, web links and images that the model wrote are not followed or loaded", async () => {
   show(archive().api);
   const text = (await screen.findByText(/onerror=alert/)).closest("article")!;
   expect(text.querySelector("img")).toBeNull();
@@ -155,11 +162,11 @@ test("a citation opens the excerpt it names; one that was never retrieved is mar
   // Cited ones first, by their number in the text, then the one nobody cites
   const order = sources.getAllByRole("button").map((button) => button.textContent);
   expect(order[0]).toMatch(/^1NVDA 10-Q/);
-  expect(order[1]).toMatch(/^2NVDA 10-K · Item1A/);
-  expect(order[2]).toMatch(/^–NVDA 10-K · Item7.*not cited/);
+  expect(order[1]).toMatch(/^2NVDA 10-K · Item 1A · Risk factors/);
+  expect(order[2]).toMatch(/^–NVDA 10-K · Item 7 · .*not cited/);
 
   await user.click(screen.getByRole("button", { name: "Source 2" }));
-  expect(sources.getByText(/Cited for: Export controls limit sales\./)).toBeTruthy();
+  expect(sources.getByText(/The writer cites it for: Export controls limit sales\./)).toBeTruthy();
   expect(sources.getByText(RISK)).toBeTruthy();
 
   // The citation keeps the focus, so that Tab goes on from there
@@ -239,7 +246,7 @@ test("a run that failed says why and offers the same question again, without sta
   state.status = { ...STATUS, state: "failed", error: "LLM_API_KEY is required for report generation." };
   Stream.opened[0]!.send("error", { error: "LLM_API_KEY is required for report generation." });
   expect(await screen.findByText(/LLM_API_KEY is required/)).toBeTruthy();
-  const again = screen.getByRole("link", { name: "Set it up again" });
+  const again = screen.getByRole("link", { name: "Back to the form" });
   expect(again.getAttribute("href")).toBe("/reports?tickers=NVDA&question=How+is+NVDA+growing%3F");
   expect(posts).toEqual([]);
 });

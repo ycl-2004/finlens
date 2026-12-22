@@ -10,8 +10,11 @@ import {
   ChartCard,
   formatQuarterLabel,
   MARGIN_KEYS,
+  missingNote,
   type QuarterlyRow,
+  type StatementRow,
   type TableColumn,
+  withMissingQuarters,
 } from "./chartOptions";
 
 type Props = {
@@ -45,6 +48,16 @@ function moneyRows(cats: string[], rows: readonly (AnnualRow | QuarterlyRow)[]):
   ]);
 }
 
+const moneyNote = (rows: readonly StatementRow[]) =>
+  missingNote([
+    ["Revenue", rows.map((r) => r.revenue)],
+    ["Net income", rows.map((r) => r.net_income)],
+    ["Free cash flow", rows.map((r) => r.free_cash_flow)],
+  ]);
+
+const marginNote = (rows: readonly StatementRow[]) =>
+  missingNote(MARGIN_KEYS.map(([key, label]) => [label, rows.map((r) => r[key])]));
+
 function marginRows(cats: string[], rows: readonly (AnnualRow | QuarterlyRow)[]): string[][] {
   return rows.map((r, i) => [cats[i] ?? "", ...MARGIN_KEYS.map(([key]) => pct(r[key]))]);
 }
@@ -53,6 +66,9 @@ function marginRows(cats: string[], rows: readonly (AnnualRow | QuarterlyRow)[])
 export function StatementCharts({ annual, quarterly }: Props) {
   const fyLabels = useMemo(() => annual.map((r) => `FY${r.fiscal_year}`), [annual]);
   const qLabels = useMemo(() => quarterly.map(formatQuarterLabel), [quarterly]);
+  // The charts keep a place for a quarter the filings skip; the tables list what there is
+  const slots = useMemo(() => withMissingQuarters(quarterly), [quarterly]);
+  const slotLabels = useMemo(() => slots.map(formatQuarterLabel), [slots]);
 
   const fyScale = useMemo(
     () => dollarScale(annual.flatMap((r) => [r.revenue, r.net_income, r.free_cash_flow])),
@@ -76,24 +92,23 @@ export function StatementCharts({ annual, quarterly }: Props) {
     [annual, fyLabels, fyScale],
   );
   const qMoneyOpt = useMemo(
-    () => (quarterly.length ? buildMoneyBarOption(qLabels, quarterly, qScale) : undefined),
-    [quarterly, qLabels, qScale],
+    () => (slots.length ? buildMoneyBarOption(slotLabels, slots, qScale) : undefined),
+    [slots, slotLabels, qScale],
   );
   const fyMarginOpt = useMemo(
     () => (annual.length ? buildMarginOption(fyLabels, annual) : undefined),
     [annual, fyLabels],
   );
   const qMarginOpt = useMemo(
-    () => (quarterly.length ? buildMarginOption(qLabels, quarterly) : undefined),
-    [quarterly, qLabels],
+    () => (slots.length ? buildMarginOption(slotLabels, slots) : undefined),
+    [slots, slotLabels],
   );
   const cashDebtOpt = useMemo(() => {
-    if (!quarterly.length) return undefined;
-    const cash = quarterly.map((r) => r.cash_and_equivalents ?? null);
-    const debt = quarterly.map((r) => r.total_debt ?? null);
+    const cash = slots.map((r) => r.cash_and_equivalents ?? null);
+    const debt = slots.map((r) => r.total_debt ?? null);
     if (cash.every((v) => v == null) && debt.every((v) => v == null)) return undefined;
-    return buildPairBarOption(qLabels, ["Cash and equivalents", cash], ["Total debt", debt], cashDebtScale);
-  }, [quarterly, qLabels, cashDebtScale]);
+    return buildPairBarOption(slotLabels, ["Cash and equivalents", cash], ["Total debt", debt], cashDebtScale);
+  }, [slots, slotLabels, cashDebtScale]);
 
   const ocfCapexOpt = useMemo(() => {
     if (!annual.length) return undefined;
@@ -125,6 +140,7 @@ export function StatementCharts({ annual, quarterly }: Props) {
         option={fyMoneyOpt}
         height={230}
         empty={!fyMoneyOpt ? "No annual SEC statements available." : undefined}
+        note={moneyNote(annual)}
         columns={MONEY_COLS}
         rows={moneyRows(fyLabels, annual)}
       />
@@ -137,7 +153,14 @@ export function StatementCharts({ annual, quarterly }: Props) {
         option={qMoneyOpt}
         height={230}
         empty={!qMoneyOpt ? "No quarterly SEC statements available." : undefined}
-        note={hasDerivedQ4 ? "* Fourth quarter derived as the fiscal year minus the first three quarters." : undefined}
+        note={
+          [
+            moneyNote(quarterly),
+            hasDerivedQ4 ? "* Fourth quarter derived as the fiscal year minus the first three quarters." : undefined,
+          ]
+            .filter(Boolean)
+            .join(" ") || undefined
+        }
         columns={MONEY_COLS}
         rows={moneyRows(qLabels, quarterly)}
       />
@@ -148,6 +171,7 @@ export function StatementCharts({ annual, quarterly }: Props) {
         option={fyMarginOpt}
         height={220}
         empty={!fyMarginOpt ? "No annual margin history available." : undefined}
+        note={marginNote(annual)}
         columns={MARGIN_COLS}
         rows={marginRows(fyLabels, annual)}
       />
@@ -158,6 +182,7 @@ export function StatementCharts({ annual, quarterly }: Props) {
         option={qMarginOpt}
         height={220}
         empty={!qMarginOpt ? "No quarterly margin history available." : undefined}
+        note={marginNote(quarterly)}
         columns={MARGIN_COLS}
         rows={marginRows(qLabels, quarterly)}
       />
@@ -170,6 +195,10 @@ export function StatementCharts({ annual, quarterly }: Props) {
         option={cashDebtOpt}
         height={210}
         empty={!cashDebtOpt ? "Cash and debt history unavailable." : undefined}
+        note={missingNote([
+          ["Cash and equivalents", quarterly.map((r) => r.cash_and_equivalents)],
+          ["Total debt", quarterly.map((r) => r.total_debt)],
+        ])}
         columns={[
           { label: "Quarter" },
           { label: "Cash and equivalents", term: "cash" },
@@ -186,6 +215,10 @@ export function StatementCharts({ annual, quarterly }: Props) {
         option={ocfCapexOpt}
         height={210}
         empty={!ocfCapexOpt ? "Cash flow history unavailable." : undefined}
+        note={missingNote([
+          ["Operating cash flow", annual.map((r) => r.operating_cash_flow)],
+          ["Capital expenditure", annual.map((r) => r.capex)],
+        ])}
         columns={[
           { label: "Fiscal year", term: "fiscal_year" },
           { label: "Operating cash flow", term: "operating_cash_flow" },

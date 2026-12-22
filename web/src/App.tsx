@@ -1,7 +1,8 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { lazy, Suspense } from "react";
-import { BrowserRouter, Link, NavLink, Route, Routes } from "react-router";
+import { BrowserRouter, Link, NavLink, Route, Routes, useLocation } from "react-router";
 
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import { TermNotes } from "./glossary/Term";
 import { ReportsPage } from "./pages/ReportsPage";
 import { ScreenerPage } from "./pages/ScreenerPage";
@@ -27,6 +28,37 @@ function NotFound() {
         Back to the start
       </Link>
     </p>
+  );
+}
+
+/** The page at the current address. One that fails leaves the header and its links working. */
+function Pages() {
+  const { pathname } = useLocation();
+  return (
+    <ErrorBoundary key={pathname}>
+      <Routes>
+        <Route index element={<ScreenerPage />} />
+        <Route
+          path="companies/:ticker"
+          element={
+            <Suspense fallback={<p className="py-8 text-muted">Loading company…</p>}>
+              <CompanyPage />
+            </Suspense>
+          }
+        />
+        <Route path="reports" element={<ReportsPage />} />
+        <Route
+          path="reports/:runId"
+          element={
+            <Suspense fallback={<p className="py-8 text-muted">Loading report…</p>}>
+              <ReportPage />
+            </Suspense>
+          }
+        />
+        <Route path="status" element={<StatusPage />} />
+        <Route path="*" element={<NotFound />} />
+      </Routes>
+    </ErrorBoundary>
   );
 }
 
@@ -57,28 +89,7 @@ export function App() {
             </div>
           </header>
           <main className="mx-auto max-w-[1320px] px-6 py-5">
-            <Routes>
-              <Route index element={<ScreenerPage />} />
-              <Route
-                path="companies/:ticker"
-                element={
-                  <Suspense fallback={<p className="py-8 text-muted">Loading company…</p>}>
-                    <CompanyPage />
-                  </Suspense>
-                }
-              />
-              <Route path="reports" element={<ReportsPage />} />
-              <Route
-                path="reports/:runId"
-                element={
-                  <Suspense fallback={<p className="py-8 text-muted">Loading report…</p>}>
-                    <ReportPage />
-                  </Suspense>
-                }
-              />
-              <Route path="status" element={<StatusPage />} />
-              <Route path="*" element={<NotFound />} />
-            </Routes>
+            <Pages />
           </main>
         </BrowserRouter>
       </TermNotes>

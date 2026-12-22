@@ -230,7 +230,7 @@ test("filings tab distinguishes unindexed tickers from zero search matches and f
   const { requests, unmount } = showPage(<CompanyPage />, fullApi, "/companies/NVDA?tab=filings", "/companies/:ticker");
 
   expect(await screen.findByText(/Supply chain concentration/)).toBeTruthy();
-  expect(screen.getByText("NVDA:10-K:2026-02-25:Item1A:000")).toBeTruthy();
+  expect(screen.getByTitle("NVDA:10-K:2026-02-25:Item1A:000")).toBeTruthy();
 
   await user.click(within(screen.getByRole("group", { name: "Filing type" })).getByRole("button", { name: /10-K/ }));
   await waitFor(() =>
@@ -238,7 +238,7 @@ test("filings tab distinguishes unindexed tickers from zero search matches and f
   );
 
   await user.type(screen.getByRole("searchbox", { name: "Search filing text" }), "missing");
-  expect(await screen.findByText("No filing excerpts match these filters.")).toBeTruthy();
+  expect(await screen.findByText(/^No filing excerpts match these filters\./)).toBeTruthy();
   unmount();
 
   showPage(
@@ -255,4 +255,23 @@ test("filings tab distinguishes unindexed tickers from zero search matches and f
     "/companies/:ticker",
   );
   expect(await screen.findByText(/uv run finlens ingest ACME/)).toBeTruthy();
+});
+
+test("another security of a company points to its main ticker", async () => {
+  const api: Api = (url, request) =>
+    url.pathname === "/api/companies/NVDA-PA"
+      ? { ...DETAIL, tickers: ["NVDA", "NVDA-PA"], matched_ticker: "NVDA-PA" }
+      : url.pathname.endsWith("/snapshot")
+        ? { ...SNAPSHOT, ticker: "NVDA-PA" }
+        : fullApi(url, request);
+  showPage(<CompanyPage />, api, "/companies/nvda-pa", "/companies/:ticker");
+  expect((await screen.findByRole("alert")).textContent).toContain("NVDA-PA is not the main ticker of NVIDIA CORP");
+  expect(screen.getByRole("link", { name: "Open NVDA" }).getAttribute("href")).toBe("/companies/NVDA");
+  expect(screen.getByText("Other tickers: NVDA")).toBeTruthy();
+});
+
+test("an address that is no ticker says so instead of leaving the page blank", async () => {
+  const api: Api = () => refused(422, "String should match pattern");
+  showPage(<CompanyPage />, api, "/companies/%25", "/companies/:ticker");
+  expect((await screen.findByRole("alert")).textContent).toContain("Unknown ticker %");
 });

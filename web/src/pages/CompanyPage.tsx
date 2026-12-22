@@ -3,8 +3,9 @@ import { useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router";
 
 import { answer, api, ApiError } from "../api/client";
+import type { components } from "../api/schema";
 import { ApiUnreachable, Notice } from "../components/Notice";
-import { Tabs } from "../components/Tabs";
+import { TabPanel, Tabs } from "../components/Tabs";
 import type { Draft } from "./company/assumptions";
 import { CompanyHeader } from "./company/CompanyHeader";
 import { FilingsTab } from "./company/FilingsTab";
@@ -21,12 +22,14 @@ const TABS = [
 type Tab = (typeof TABS)[number][0];
 
 const FILING_PARAMS = ["filing_type", "section", "q", "page"];
-const missing = (error: unknown) => error instanceof ApiError && error.status === 404;
+// 422: the text in the address cannot be a ticker at all
+const missing = (error: unknown) => error instanceof ApiError && (error.status === 404 || error.status === 422);
 
 /** Company research workspace: overview, forecasts, the local SEC filing browser and the reports. */
 export function CompanyPage() {
   const { ticker = "" } = useParams();
-  const symbol = decodeURIComponent(ticker).trim().toUpperCase();
+  // Written BRK/B in some places; the SEC and this app write BRK-B
+  const symbol = ticker.trim().toUpperCase().replaceAll("/", "-");
   if (!symbol) {
     return (
       <Notice>
@@ -36,6 +39,23 @@ export function CompanyPage() {
   }
   // Keyed, so that what the reader picked or typed for one company never carries over to the next
   return <Workspace key={symbol} symbol={symbol} />;
+}
+
+/**
+ * The SEC lists shares, preferred shares, notes and warrants of a company alike, and nothing in the free
+ * data says which one a ticker is.
+ */
+function OtherSecurity({ ticker, main }: { ticker: string; main: components["schemas"]["CompanyDetail"] | undefined }) {
+  if (!main || main.ticker === ticker || !main.tickers.includes(ticker)) return null;
+  return (
+    <Notice>
+      {ticker} is not the main ticker of {main.company_name}. If it is a preferred share, a note or a warrant, the
+      market cap, the multiples and the DCF below do not apply to it.{" "}
+      <Link className="font-medium underline" to={`/companies/${encodeURIComponent(main.ticker)}`}>
+        Open {main.ticker}
+      </Link>
+    </Notice>
+  );
 }
 
 function Workspace({ symbol }: { symbol: string }) {
@@ -102,34 +122,38 @@ function Workspace({ symbol }: { symbol: string }) {
         onRefresh={refreshData}
       />
 
-      <Tabs label="Company sections" tabs={TABS} active={tab} onPick={switchTab} />
+      <OtherSecurity ticker={ticker} main={detail.data} />
 
-      {tab === "filings" ? (
-        <FilingsTab ticker={ticker} />
-      ) : tab === "reports" ? (
-        <ReportsTab ticker={ticker} />
-      ) : (
-        <>
-          {snapshot.isError ? (
-            <Notice>
-              {snapshot.error instanceof ApiError ? snapshot.error.message : "Failed to load company snapshot."}
-            </Notice>
-          ) : null}
-          {yahooOutage && tab === "overview" ? (
-            <Notice>
-              Yahoo Finance quotes or price history were unavailable. SEC financial statements remain shown below; retry
-              after Yahoo&apos;s 60-second cooldown.
-            </Notice>
-          ) : null}
-          {snapshot.isPending ? (
-            <p className="py-10 text-center text-muted">Fetching SEC financials and market history for {symbol}…</p>
-          ) : data === undefined ? null : tab === "forecasts" ? (
-            <ForecastTab ticker={ticker} snapshot={data} draft={draft} onDraft={setDraft} />
-          ) : (
-            <OverviewTab ticker={ticker} snapshot={data} yahooOutage={yahooOutage} view={view} onView={setView} />
-          )}
-        </>
-      )}
+      <Tabs name="company" label="Company sections" tabs={TABS} active={tab} onPick={switchTab} />
+
+      <TabPanel name="company" active={tab}>
+        {tab === "filings" ? (
+          <FilingsTab ticker={ticker} />
+        ) : tab === "reports" ? (
+          <ReportsTab ticker={ticker} />
+        ) : (
+          <>
+            {snapshot.isError ? (
+              <Notice>
+                {snapshot.error instanceof ApiError ? snapshot.error.message : "Failed to load company snapshot."}
+              </Notice>
+            ) : null}
+            {yahooOutage && tab === "overview" ? (
+              <Notice>
+                Yahoo Finance quotes or price history were unavailable. SEC financial statements remain shown below; retry
+                after Yahoo&apos;s 60-second cooldown.
+              </Notice>
+            ) : null}
+            {snapshot.isPending ? (
+              <p className="py-10 text-center text-muted">Fetching SEC financials and market history for {symbol}…</p>
+            ) : data === undefined ? null : tab === "forecasts" ? (
+              <ForecastTab ticker={ticker} snapshot={data} draft={draft} onDraft={setDraft} />
+            ) : (
+              <OverviewTab ticker={ticker} snapshot={data} yahooOutage={yahooOutage} view={view} onView={setView} />
+            )}
+          </>
+        )}
+      </TabPanel>
     </div>
   );
 }

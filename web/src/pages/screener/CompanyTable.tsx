@@ -46,7 +46,7 @@ function Heading({
       <button
         type="button"
         onClick={() => onSort(by, numeric)}
-        className={`relative rounded-sm outline-none decoration-faint decoration-dotted underline-offset-[3px] hover:text-ink hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${active ? "text-ink" : ""}`}
+        className={`relative rounded-sm text-inherit [text-align:inherit] outline-none decoration-faint decoration-dotted underline-offset-[3px] hover:text-ink hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${active ? "text-ink" : ""}`}
       >
         {label}
         {/* Drawn in the cell's padding: sorting a column must not change its width */}
@@ -71,7 +71,7 @@ function Heading({
     <th
       scope="col"
       aria-sort={active ? (sort.order === "asc" ? "ascending" : "descending") : undefined}
-      className={`border-b border-line px-2 py-2 font-medium whitespace-nowrap text-muted first:pl-4 last:pr-4 ${numeric ? "text-right" : "text-left"}`}
+      className={`border-b border-line px-2 py-2 align-bottom font-medium text-muted first:pl-4 last:pr-4 ${numeric ? "min-w-[84px] text-right" : "text-left whitespace-nowrap"}`}
     >
       {content}
     </th>
@@ -97,14 +97,14 @@ function CoverageBadge({ company }: { company: Company }) {
   );
 }
 
-/** The share class a search matched when it is not the main one; otherwise how many other classes there are. */
-function OtherClasses({ company }: { company: Company }) {
+/** The ticker a search matched when it is not the main one; otherwise how many others there are. */
+function OtherTickers({ company }: { company: Company }) {
   const others = company.tickers.filter((ticker) => ticker !== company.ticker);
   if (others.length === 0) return null;
   const matched =
     company.matched_ticker && company.matched_ticker !== company.ticker ? company.matched_ticker : null;
   return (
-    <span className="ml-1.5 text-[11.5px] text-faint" title={`Other share classes: ${others.join(", ")}`}>
+    <span className="ml-1.5 text-[11.5px] text-faint" title={`Other tickers: ${others.join(", ")}`}>
       {matched ?? `+${others.length}`}
     </span>
   );
@@ -138,7 +138,7 @@ export function CompanyTable({ companies, columns, units, sort, onSort }: Props)
                 >
                   {company.ticker}
                 </Link>
-                <OtherClasses company={company} />
+                <OtherTickers company={company} />
               </td>
               <td className="max-w-[230px] truncate border-b border-line/60 px-2 py-1.5" title={company.company_name}>
                 <Link

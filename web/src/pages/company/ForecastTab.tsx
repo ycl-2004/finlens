@@ -28,7 +28,7 @@ export function ForecastTab({ ticker, snapshot, draft, onDraft }: Props) {
     return (
       <article className="rounded-lg border border-line bg-surface px-4 py-3.5">
         <h2 className="text-[13.5px] font-semibold">No DCF for {ticker}</h2>
-        <p className="mt-1.5 max-w-[72ch] text-muted">
+        <p lang={forecast?.skip ? "zh-CN" : undefined} className="mt-1.5 max-w-[72ch] text-muted">
           {forecast?.skip ? SKIP_TEXT[forecast.skip] : snapshot.errors.join(" ") || "No financial statements returned."}
         </p>
       </article>
@@ -125,7 +125,7 @@ function Forecast({ ticker, seed, notes, metrics, draft, onDraft }: ForecastProp
       />
       <ScenarioCard
         fields={fields}
-        edited={draft !== null}
+        defaults={defaults}
         onFields={onDraft}
         results={scenarios.data}
         stale={behind || scenarios.isPlaceholderData}
@@ -136,7 +136,7 @@ function Forecast({ ticker, seed, notes, metrics, draft, onDraft }: ForecastProp
         stale={behind || scenarios.isPlaceholderData}
         waiting={waiting}
       />
-      <StartingFigures base={seed.base} notes={notes} />
+      <StartingFigures base={seed.base} notes={notes} metrics={metrics} />
     </div>
   );
 }
