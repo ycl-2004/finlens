@@ -65,7 +65,7 @@ export function ReportsPage() {
     );
 
   return (
-    <div className="grid gap-3.5">
+    <div className="grid grid-cols-1 gap-3.5">
       <NewReport tickers={params.get("tickers") ?? ""} question={params.get("question") ?? ""} />
       <UnderWay />
       <div className="flex flex-wrap items-center gap-3">

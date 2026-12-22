@@ -55,7 +55,7 @@ export function Tabs<Id extends string>({ name, label, tabs, active, onPick }: P
 /** What the active tab of the `Tabs` with this `name` shows. */
 export function TabPanel({ name, active, children }: { name: string; active: string; children: ReactNode }) {
   return (
-    <div role="tabpanel" id={panelId(name)} aria-labelledby={tabId(name, active)} className="grid min-w-0 gap-3.5">
+    <div role="tabpanel" id={panelId(name)} aria-labelledby={tabId(name, active)} className="grid min-w-0 grid-cols-1 gap-3.5">
       {children}
     </div>
   );

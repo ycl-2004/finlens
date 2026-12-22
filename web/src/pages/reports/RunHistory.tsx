@@ -33,7 +33,7 @@ export function RunHistory({ filter, page, onPage }: Props) {
   const { items, total, fromMemory } = found.data;
   const filtered = Boolean(filter.ticker || filter.verification_status);
   return (
-    <div className="grid gap-3">
+    <div className="grid grid-cols-1 gap-3">
       {fromMemory ? (
         <Notice>
           The report archive is not available, so this lists only the reports made since the API started. Start PostgreSQL

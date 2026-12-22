@@ -7,7 +7,7 @@ import { RunHistory } from "../reports/RunHistory";
 export function ReportsTab({ ticker }: { ticker: string }) {
   const [page, setPage] = useState(1);
   return (
-    <div className="grid gap-3.5">
+    <div className="grid grid-cols-1 gap-3.5">
       <NewReport tickers={ticker} />
       <RunHistory filter={{ ticker }} page={page} onPage={setPage} />
     </div>
