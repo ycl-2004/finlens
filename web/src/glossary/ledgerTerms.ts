@@ -1,0 +1,193 @@
+/**
+ * Plain-Chinese glossary entries for the figures that only a report's figure table shows, merged into
+ * `TERMS` by `./terms.ts`. Every `calc` follows the formulas in `src/finlens/domain/`.
+ */
+
+import type { GlossaryEntry } from "./companyTerms";
+
+export const LEDGER_TERMS = {
+  operating_income_usd: {
+    en: "Operating income (FY)",
+    zh: "上一财年营业利润",
+    what: "主业赚的钱：营收扣掉生产成本、研发、销售和管理费用，还没扣利息和税。",
+    read: "不受借多少债、交多少税影响，适合看主业本身赚不赚钱。",
+    calc: "取自上一财年 10-K。",
+  },
+  cash_and_equivalents_usd: {
+    en: "Cash (FY end)",
+    zh: "财年末现金",
+    what: "账上的现金，加上随时能变成现金的短期存款和票据。不含较长期的理财和证券。",
+    calc: "取自上一财年末的资产负债表。",
+  },
+  total_debt_usd: {
+    en: "Total debt (FY end)",
+    zh: "财年末总债务",
+    what: "公司借来、要付利息的钱，长期和一年内到期的都算。应付货款不算。",
+    calc: "把最新 10-K 资产负债表上列为债务的各行加起来。",
+  },
+  net_debt_usd: {
+    en: "Net debt",
+    zh: "净债务",
+    what: "拿账上的现金先还债，还剩多少债。",
+    read: "负数表示现金比债还多，叫「净现金」，财务上比较宽裕。",
+    calc: "上一财年末的总债务 − 现金。",
+  },
+  ebitda_usd: {
+    en: "EBITDA (FY)",
+    zh: "息税折旧摊销前利润",
+    what: "营业利润加回折旧和摊销。折旧是把以前买设备的钱分摊到今年的账面成本，今年没有真的花出去。",
+    read: "常用来比较设备多少、借债多少都不同的公司。但设备终究要换，不能当成真正到手的钱。",
+    calc: "上一财年营业利润 + 折旧和摊销。",
+  },
+  ebitda_margin_pct: {
+    en: "EBITDA margin",
+    zh: "EBITDA 利润率",
+    what: "每 100 块营收里，有多少是 EBITDA。",
+    calc: "上一财年 EBITDA ÷ 营收。",
+  },
+  fcf_margin_pct: {
+    en: "FCF margin",
+    zh: "自由现金流利润率",
+    what: "每卖 100 块，最后有多少变成可以自由支配的现金。",
+    read: "越高越好。比净利率低很多时，看看是不是正在大额投资。",
+    calc: "上一财年自由现金流 ÷ 营收。营收不是正数时不算。",
+  },
+  sbc_adjusted_fcf_usd: {
+    en: "FCF after stock comp",
+    zh: "扣除股权激励后的自由现金流",
+    what: "自由现金流再减去发给员工的股票。发股票不花现金，但会摊薄老股东，所以有人把它也当成成本。",
+    calc: "上一财年自由现金流 − 股权激励费用。",
+  },
+  ocf_to_net_income: {
+    en: "Operating cash flow to net income",
+    zh: "经营现金流 / 净利润",
+    what: "每 1 块账面利润，对应收进来多少经营现金。",
+    read: "长期低于 1，说明利润还没真正收到钱。",
+    calc: "上一财年经营现金流 ÷ 净利润。净利润不是正数时不算。",
+  },
+  net_income_yoy_pct: {
+    en: "Net income growth",
+    zh: "净利润同比增长",
+    what: "最近一个财年的净利润，比前一个财年多了百分之几。",
+    read: "比营收增长快，说明利润率在提高；慢，说明成本涨得更快。",
+    calc: "（本财年净利润 − 上财年净利润）÷ 上财年净利润。上财年净利润不是正数时不算。",
+  },
+  latest_quarter_revenue_usd: {
+    en: "Revenue, latest quarter",
+    zh: "最近一季营收",
+    what: "最近一个季度卖产品和服务收到的钱。",
+    calc: "取自最新的 10-Q 或 10-K。",
+  },
+  quarterly_revenue_yoy_pct: {
+    en: "Quarterly revenue growth (YoY)",
+    zh: "季度营收同比",
+    what: "最近一季的营收，比去年同一季多了百分之几。YoY 是 year over year，和一年前比。",
+    read: "和去年同季比，可以排除淡旺季的影响。",
+    calc: "（本季营收 − 去年同季营收）÷ 去年同季营收。",
+  },
+  revenue_qoq_pct: {
+    en: "Quarterly revenue growth (QoQ)",
+    zh: "季度营收环比",
+    what: "最近一季的营收，比上一季多了百分之几。QoQ 是 quarter over quarter，和上一季比。",
+    read: "反应最快，但受淡旺季影响大，要和同比一起看。",
+    calc: "（本季营收 − 上季营收）÷ 上季营收。",
+  },
+  ttm_free_cash_flow_usd: {
+    en: "Free cash flow (TTM)",
+    zh: "近十二个月自由现金流",
+    what: "最近四个季度，做生意收进来的现金减去资本开支后剩下的钱。",
+    calc: "最近 4 个季度的自由现金流相加。",
+  },
+  ttm_operating_margin_pct: {
+    en: "Operating margin (TTM)",
+    zh: "近十二个月营业利润率",
+    what: "最近四个季度，每 100 块营收里主业赚了多少。",
+    read: "和上一财年的数比，能看出主业的赚钱能力是在变好还是变差。",
+    calc: "最近 4 个季度的营业利润之和 ÷ 营收之和。",
+  },
+  ttm_net_margin_pct: {
+    en: "Net margin (TTM)",
+    zh: "近十二个月净利率",
+    what: "最近四个季度，每 100 块营收最后归股东的有多少。",
+    calc: "最近 4 个季度的净利润之和 ÷ 营收之和。",
+  },
+  ttm_fcf_margin_pct: {
+    en: "FCF margin (TTM)",
+    zh: "近十二个月自由现金流利润率",
+    what: "最近四个季度，每 100 块营收里有多少变成可以自由支配的现金。",
+    calc: "最近 4 个季度的自由现金流之和 ÷ 营收之和。",
+  },
+  enterprise_value_usd: {
+    en: "Enterprise value",
+    zh: "企业价值",
+    what: "买下整门生意的真实价钱：付市值买下股票，接手它的债，同时拿到它的现金。",
+    read: "比较欠债多少不同的公司时，用它比用市值公平。",
+    calc: "市值 + 总债务 − 现金。缺债务或现金时用 Yahoo Finance 给的数。",
+  },
+  p_fcf_ratio: {
+    en: "P/FCF (FY)",
+    zh: "市现率（上一财年）",
+    what: "公司每产生 1 块自由现金流，市场愿意付多少块。",
+    read: "和市盈率的读法一样，只是把账面利润换成了现金。",
+    calc: "市值 ÷ 上一财年自由现金流。自由现金流不是正数时不算。",
+  },
+  ev_fcf: {
+    en: "EV/FCF",
+    zh: "企业价值 / 自由现金流",
+    what: "把债也算进价钱里，买下整门生意要付它一年自由现金流的多少倍。",
+    calc: "企业价值 ÷ 上一财年自由现金流。自由现金流不是正数时不算。",
+  },
+  equity_yield_spread_vs_10y_pct: {
+    en: "Earnings yield less Treasury yield",
+    zh: "盈利收益率与国债的差",
+    what: "按现价买股票，公司一年赚的钱相当于百分之几的回报，再减去买 10 年期美国国债的收益率。",
+    read: "正数表示赚得比国债多；负数表示现在的利润还不如国债，买的人看重的是以后的增长。单位是百分点。",
+    calc: "盈利收益率 − 10 年期美国国债收益率。",
+  },
+  risk_free_rate_pct: {
+    en: "Risk-free rate",
+    zh: "无风险利率",
+    what: "几乎不用担心赖账的投资能给多少回报，这里用 10 年期美国国债的收益率。其他投资都拿它当底线来比。",
+    calc: "取自美联储数据库 FRED 或美国财政部；拿不到时用 4.25% 并标注。",
+  },
+  calmar_ratio: {
+    en: "Calmar ratio",
+    zh: "卡玛比率",
+    what: "每承受 1 份最惨的跌幅，换来多少年化收益。",
+    read: "越高越好，负数表示这段时间是亏的。",
+    calc: "年化收益率 ÷ 最大回撤的绝对值。",
+  },
+  var_95_parametric_pct: {
+    en: "VaR 95%, 1-day, parametric",
+    zh: "在险价值（按正态分布）",
+    what: "和 historical 那个一样，估计 95% 的日子里一天最多跌多少，只是假设每天的涨跌符合正态分布。",
+    read: "真实的大跌比正态分布更常见，所以它可能低估风险，要和 historical 对照着看。",
+    calc: "日均收益率 − 1.6449 × 日收益率的标准差。",
+  },
+  sma_50_usd: {
+    en: "50-day average price",
+    zh: "50 日均线",
+    what: "过去 50 个交易日收盘价的平均值，用来看近两三个月的走势。",
+    calc: "最近 50 个复权收盘价的平均值。",
+  },
+  sma_200_usd: {
+    en: "200-day average price",
+    zh: "200 日均线",
+    what: "过去 200 个交易日收盘价的平均值，用来看长期走势。",
+    read: "股价在它上方算偏强，在下方算偏弱。",
+    calc: "最近 200 个复权收盘价的平均值。",
+  },
+  dcf_equity_value_usd: {
+    en: "DCF equity value",
+    zh: "现金流折现得出的股权价值",
+    what: "整门生意的估值加上现金、减掉债之后，归股东的部分。",
+    calc: "折现得出的企业价值 + 现金 − 总债务。",
+  },
+  peer_spread: {
+    en: "Gap between two companies",
+    zh: "两家公司的差距",
+    what: "同一个指标，前一家减去后一家。单位是百分点，不是百分之几：60% 和 40% 差 20 个百分点。",
+    read: "正数表示前一家更高。两家的财年不一定同时结束，比较时要留意。",
+    calc: "前一家的指标 − 后一家的指标，都用上一财年的数。",
+  },
+} as const satisfies Record<string, GlossaryEntry>;

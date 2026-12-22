@@ -4,23 +4,26 @@ import { Link, useParams, useSearchParams } from "react-router";
 
 import { answer, api, ApiError } from "../api/client";
 import { ApiUnreachable, Notice } from "../components/Notice";
+import { Tabs } from "../components/Tabs";
 import type { Draft } from "./company/assumptions";
 import { CompanyHeader } from "./company/CompanyHeader";
 import { FilingsTab } from "./company/FilingsTab";
 import { ForecastTab } from "./company/ForecastTab";
 import { OVERVIEW_START, OverviewTab } from "./company/OverviewTab";
+import { ReportsTab } from "./company/ReportsTab";
 
 const TABS = [
   ["overview", "Overview"],
   ["forecasts", "Forecasts"],
   ["filings", "Filings"],
+  ["reports", "Reports"],
 ] as const;
 type Tab = (typeof TABS)[number][0];
 
 const FILING_PARAMS = ["filing_type", "section", "q", "page"];
 const missing = (error: unknown) => error instanceof ApiError && error.status === 404;
 
-/** Company research workspace: overview, forecasts and the local SEC filing browser. */
+/** Company research workspace: overview, forecasts, the local SEC filing browser and the reports. */
 export function CompanyPage() {
   const { ticker = "" } = useParams();
   const symbol = decodeURIComponent(ticker).trim().toUpperCase();
@@ -99,25 +102,12 @@ function Workspace({ symbol }: { symbol: string }) {
         onRefresh={refreshData}
       />
 
-      <div role="tablist" aria-label="Company sections" className="flex gap-4 border-b border-line">
-        {TABS.map(([id, label]) => (
-          <button
-            key={id}
-            type="button"
-            role="tab"
-            aria-selected={tab === id}
-            onClick={() => switchTab(id)}
-            className={`-mb-px border-b-2 pb-2 text-[13px] font-medium outline-none focus-visible:outline-2 focus-visible:outline-accent ${
-              tab === id ? "border-accent text-ink" : "border-transparent text-muted hover:text-ink"
-            }`}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
+      <Tabs label="Company sections" tabs={TABS} active={tab} onPick={switchTab} />
 
       {tab === "filings" ? (
         <FilingsTab ticker={ticker} />
+      ) : tab === "reports" ? (
+        <ReportsTab ticker={ticker} />
       ) : (
         <>
           {snapshot.isError ? (

@@ -1,0 +1,25 @@
+import { useQuery } from "@tanstack/react-query";
+
+import { reportEstimate } from "../../api/queries";
+import { modelCost } from "../../format";
+import { Term } from "../../glossary/Term";
+
+/** What the paid button beside it costs, and how long it takes. */
+export function CostNote() {
+  const { data } = useQuery(reportEstimate);
+  return (
+    <p className="text-[12px] text-muted">
+      <Term k="report_cost">
+        {data ? (
+          <>
+            Paid: about {modelCost(data.avg_cost_usd)} of DeepSeek usage, {data.typical_seconds} to {data.slow_seconds}{" "}
+            seconds
+          </>
+        ) : (
+          "Paid: calls the DeepSeek model"
+        )}
+      </Term>
+      . The first report on a company also indexes its filings, up to two minutes more.
+    </p>
+  );
+}

@@ -5,6 +5,7 @@ import { useSearchParams } from "react-router";
 import { answer, api, ApiError } from "../../api/client";
 import type { components } from "../../api/schema";
 import { Notice } from "../../components/Notice";
+import { Pager } from "../../components/Pager";
 import { count } from "../../format";
 import { Term } from "../../glossary/Term";
 
@@ -13,8 +14,6 @@ const FORMS: readonly FilingType[] = ["10-K", "10-Q", "8-K"];
 const PAGE_LIMIT = 20;
 
 const CONTROL = "h-8 rounded-md border border-line bg-surface px-2.5 outline-none focus-visible:border-accent";
-const PAGER =
-  "h-7 rounded-md border border-line bg-surface px-2.5 outline-none hover:text-ink focus-visible:border-accent disabled:opacity-40";
 
 const isForm = (value: string | null): value is FilingType =>
   value !== null && (FORMS as readonly string[]).includes(value);
@@ -114,8 +113,6 @@ export function FilingsTab({ ticker }: { ticker: string }) {
   const availableSections = data.available_sections ?? [];
   const filingDates = data.filing_dates ?? {};
   const filtered = Boolean(filingType || section || q);
-  const first = data.items.length ? data.offset + 1 : 0;
-  const last = data.offset + data.items.length;
 
   const copyId = async (chunkId: string) => {
     try {
@@ -204,29 +201,14 @@ export function FilingsTab({ ticker }: { ticker: string }) {
             <span className="font-semibold">{count(data.total)}</span> {data.total === 1 ? "excerpt" : "excerpts"}
             {filtered ? <span className="ml-2 text-muted">of {count(indexedTotal)} indexed</span> : null}
           </p>
-          {data.total > PAGE_LIMIT ? (
-            <nav aria-label="Filing pages" className="flex items-center gap-2 text-muted">
-              <span className="tabular-nums">
-                {count(first)}–{count(last)}
-              </span>
-              <button
-                type="button"
-                className={PAGER}
-                disabled={pageNum <= 1}
-                onClick={() => updateParams({ page: pageNum > 2 ? String(pageNum - 1) : undefined })}
-              >
-                Previous
-              </button>
-              <button
-                type="button"
-                className={PAGER}
-                disabled={last >= data.total}
-                onClick={() => updateParams({ page: String(pageNum + 1) })}
-              >
-                Next
-              </button>
-            </nav>
-          ) : null}
+          <Pager
+            label="Filing pages"
+            page={pageNum}
+            size={PAGE_LIMIT}
+            shown={data.items.length}
+            total={data.total}
+            onPage={(next) => updateParams({ page: next > 1 ? String(next) : undefined })}
+          />
         </div>
 
         {data.items.length === 0 ? (

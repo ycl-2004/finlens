@@ -27,7 +27,7 @@ export function showPage(page: ReactElement, api: Api, route = "/", path = "*") 
     vi.fn(async (request: Request) => {
       const url = new URL(request.url);
       requests.push(url);
-      const body = api(url, request);
+      const body = await api(url, request);
       return body instanceof Response ? body : Response.json(body);
     }),
   );

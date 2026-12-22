@@ -3,10 +3,13 @@ import { lazy, Suspense } from "react";
 import { BrowserRouter, Link, NavLink, Route, Routes } from "react-router";
 
 import { TermNotes } from "./glossary/Term";
+import { ReportsPage } from "./pages/ReportsPage";
 import { ScreenerPage } from "./pages/ScreenerPage";
 import { StatusPage } from "./pages/StatusPage";
 
+// Charts and the Markdown renderer are most of the code, and the first page needs neither
 const CompanyPage = lazy(() => import("./pages/CompanyPage").then((m) => ({ default: m.CompanyPage })));
+const ReportPage = lazy(() => import("./pages/ReportPage").then((m) => ({ default: m.ReportPage })));
 
 // No automatic retry: a refused upstream (Yahoo's cooldown, a stopped API) is shown, not hammered.
 const queryClient = new QueryClient({
@@ -44,6 +47,9 @@ export function App() {
                 <NavLink to="/" end className={tab}>
                   Companies
                 </NavLink>
+                <NavLink to="/reports" className={tab}>
+                  Reports
+                </NavLink>
                 <NavLink to="/status" className={tab}>
                   Status
                 </NavLink>
@@ -58,6 +64,15 @@ export function App() {
                 element={
                   <Suspense fallback={<p className="py-8 text-muted">Loading company…</p>}>
                     <CompanyPage />
+                  </Suspense>
+                }
+              />
+              <Route path="reports" element={<ReportsPage />} />
+              <Route
+                path="reports/:runId"
+                element={
+                  <Suspense fallback={<p className="py-8 text-muted">Loading report…</p>}>
+                    <ReportPage />
                   </Suspense>
                 }
               />

@@ -1572,6 +1572,8 @@ export interface components {
             run_id: string;
             /** Tickers */
             tickers: string[];
+            /** Query */
+            query: string;
             /** Refresh */
             refresh: boolean;
             /**

@@ -4,6 +4,7 @@ import { useSearchParams } from "react-router";
 
 import { answer, api, ApiError } from "../api/client";
 import { ApiUnreachable, Notice } from "../components/Notice";
+import { Pager } from "../components/Pager";
 import { count } from "../format";
 import { CompanyTable } from "./screener/CompanyTable";
 import { Filters } from "./screener/Filters";
@@ -41,9 +42,6 @@ function useCounts(narrowing: Narrowing, enabled: boolean) {
     enabled,
   });
 }
-
-const PAGER =
-  "h-7 rounded-md border border-line bg-surface px-2.5 outline-none hover:text-ink focus-visible:border-accent disabled:opacity-40";
 
 /** Every listed company in the index: search, narrow by coverage, sector, industry, TTM and 16 metrics, sort by any figure. */
 export function ScreenerPage() {
@@ -101,8 +99,6 @@ export function ScreenerPage() {
   }
 
   const page = found.data;
-  const first = page && page.items.length ? page.offset + 1 : 0;
-  const last = page ? page.offset + page.items.length : 0;
   const units = byCoverage.data?.metric_units ?? SCREEN_METRIC_UNITS;
 
   const preset = sort.order === "desc" ? thinBasePreset(sort.by) : null;
@@ -135,28 +131,15 @@ export function ScreenerPage() {
               <span className="text-muted">Loading companies…</span>
             )}
           </p>
-          {page && page.total > PAGE_SIZE ? (
-            <nav aria-label="Pages" className="flex items-center gap-2 text-muted">
-              <span className="tabular-nums">
-                {count(first)}–{count(last)}
-              </span>
-              <button
-                type="button"
-                className={PAGER}
-                disabled={view.page <= 1}
-                onClick={() => change({ page: view.page - 1 })}
-              >
-                Previous
-              </button>
-              <button
-                type="button"
-                className={PAGER}
-                disabled={last >= page.total}
-                onClick={() => change({ page: view.page + 1 })}
-              >
-                Next
-              </button>
-            </nav>
+          {page ? (
+            <Pager
+              label="Pages"
+              page={view.page}
+              size={PAGE_SIZE}
+              shown={page.items.length}
+              total={page.total}
+              onPage={(next) => change({ page: next })}
+            />
           ) : null}
         </div>
 

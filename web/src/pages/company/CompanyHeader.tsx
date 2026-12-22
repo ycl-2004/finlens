@@ -1,6 +1,7 @@
 import { Link } from "react-router";
 
 import type { components } from "../../api/schema";
+import { SECONDARY } from "../../components/buttons";
 import { when } from "../../format";
 import { Term } from "../../glossary/Term";
 import { reasonText, TERMS } from "../../glossary/terms";
@@ -69,7 +70,7 @@ export function CompanyHeader({ ticker, company, fetchedAt, refreshing, onRefres
           type="button"
           disabled={refreshing}
           onClick={onRefresh}
-          className="h-7 rounded-md border border-line bg-surface px-2.5 text-[12px] font-medium text-ink outline-none hover:bg-hover focus-visible:border-accent disabled:opacity-50"
+          className={SECONDARY}
         >
           {refreshing ? "Refreshing…" : "Refresh data"}
         </button>

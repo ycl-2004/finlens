@@ -4778,6 +4778,10 @@
             "type": "array",
             "title": "Tickers"
           },
+          "query": {
+            "type": "string",
+            "title": "Query"
+          },
           "refresh": {
             "type": "boolean",
             "title": "Refresh"
@@ -4853,6 +4857,7 @@
         "required": [
           "run_id",
           "tickers",
+          "query",
           "refresh"
         ],
         "title": "ReportStatus"

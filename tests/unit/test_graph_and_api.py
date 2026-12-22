@@ -1190,7 +1190,8 @@ async def test_background_reconnect_cancel_and_duplicate_submits() -> None:
         assert first.json()["started_at"] == second.json()["started_at"]
         assert (await client.get("/api/runs/r1")).json() == prior
         assert len((await client.get("/api/runs/active")).json()) == 1
-        assert (await client.get("/api/runs/r1/status")).json()["state"] == "running"
+        running = (await client.get("/api/runs/r1/status")).json()
+        assert (running["state"], running["query"]) == ("running", "q")
         cancelled = await client.post("/api/runs/r1/cancel")
         assert cancelled.json()["state"] == "cancelled"
         assert not (await client.get("/api/runs/active")).json()

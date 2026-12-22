@@ -253,6 +253,7 @@ async def get_run_status(run_id: RunId, request: Request) -> ReportStatus:
         {
             "run_id": run_id,
             "tickers": (payload.get("report") or payload.get("plan") or {}).get("tickers", []),
+            "query": payload.get("query", ""),
             "refresh": bool(payload.get("refresh_count")),
             "state": "completed",
             "started_at": payload.get("started_at"),

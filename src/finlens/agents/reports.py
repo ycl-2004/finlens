@@ -26,6 +26,7 @@ class ReportStatus(BaseModel):
     model_config = ConfigDict(extra="forbid")
     run_id: str
     tickers: list[str]
+    query: str
     refresh: bool
     state: Literal["running", "saving", "completed", "cancelled", "failed"] = "running"
     started_at: datetime | None = Field(default_factory=lambda: datetime.now(UTC))
@@ -98,7 +99,9 @@ class ReportJobs:
         run_id = refresh_id or str(uuid.uuid4())
         if run_id in self.recent and self.recent[run_id].active:
             raise ReportConflictError("Report already running.")
-        info = ReportStatus(run_id=run_id, tickers=spec.tickers, refresh=bool(refresh_id))
+        info = ReportStatus(
+            run_id=run_id, tickers=spec.tickers, query=spec.query, refresh=bool(refresh_id)
+        )
         job = ReportJob(spec, info, {key} if key else set())
         self.recent[run_id] = job
         self.recent.move_to_end(run_id)

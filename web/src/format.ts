@@ -95,6 +95,18 @@ export const scaledUsd = (value: number | null | undefined, scale: DollarScale):
     ? DASH
     : `${cleanZero(value, 2) < 0 ? "−" : ""}$${plain(Math.abs(cleanZero(value, 2)), scale.suffix === "M" ? 1 : 2)}${scale.suffix}`;
 
+/** What a model call costs: a fraction of a cent has to stay visible ("$0.005"). */
+export const modelCost = (value: number) => `$${plain(value, 3)}`;
+
+/** A duration the API gives in milliseconds ("16.1 s"). */
+export const seconds = (ms: number) => `${plain(ms / 1000, 1)} s`;
+
+/** Time gone by as a clock shows it ("1:05"). */
+export function clock(ms: number): string {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
+}
+
 export const count = (value: number) => value.toLocaleString("en-US");
 
 export function when(value: string | null | undefined): string {

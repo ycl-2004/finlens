@@ -7,6 +7,8 @@
 import type { components } from "../api/schema";
 import { COMPANY_TERMS, type GlossaryEntry } from "./companyTerms";
 import { FORECAST_TERMS } from "./forecastTerms";
+import { LEDGER_TERMS } from "./ledgerTerms";
+import { REPORT_TERMS } from "./reportTerms";
 
 export type Entry = GlossaryEntry;
 
@@ -105,9 +107,28 @@ const CORE_TERMS = {
   },
 } as const satisfies Record<string, Entry>;
 
-export const TERMS = { ...COMPANY_TERMS, ...FORECAST_TERMS, ...CORE_TERMS } as const satisfies Record<string, Entry>;
+export const TERMS = {
+  ...COMPANY_TERMS,
+  ...FORECAST_TERMS,
+  ...LEDGER_TERMS,
+  ...REPORT_TERMS,
+  ...CORE_TERMS,
+} as const satisfies Record<string, Entry>;
 
 export type TermKey = keyof typeof TERMS;
+
+/** Metrics that share one entry, or whose name carries a number of years or a pair of companies. */
+const METRIC_TERMS: readonly (readonly [RegExp, TermKey])[] = [
+  [/^revenue_\d+y_cagr_pct$/, "revenue_cagr"],
+  [/^peer_spread_/, "peer_spread"],
+  [/^dcf_growth_assumption_pct$/, "fcf_growth_rate"],
+  [/^dcf_wacc_pct$/, "wacc"],
+  [/^dcf_enterprise_value_usd$/, "dcf_enterprise_value"],
+];
+
+/** The entry that explains a metric of the ledger ("ttm_pe_ratio"), if there is one. */
+export const termOfMetric = (name: string): TermKey | undefined =>
+  name in TERMS ? (name as TermKey) : METRIC_TERMS.find(([pattern]) => pattern.test(name))?.[1];
 
 /** The entry a `parts` list names. */
 export const entryOf = (key: string): Entry | undefined => (TERMS as Record<string, Entry>)[key];
