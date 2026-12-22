@@ -26,7 +26,7 @@ FinLens is a multi-agent system that answers questions about US-listed companies
 It is built for developers and analysts who want LLM-written analysis they can audit: each figure carries its source, identifier, date, and formula, and anything the verifier cannot confirm is flagged rather than passed through.
 
 > [!NOTE]
-> FinLens is source only: there is no packaged release or hosted demo. It runs locally as a CLI, a REST/SSE API and a web client covering company screening (with 16-metric numeric filters), company overview charts, DCF forecasts and the local SEC filing browser. It is an engineering project, not investment advice.
+> FinLens is source only: there is no packaged release or hosted demo. It runs locally as a CLI, a REST/SSE API and a web client covering company screening (with 16-metric numeric filters), company overview charts, DCF forecasts, the local SEC filing browser and the reports. It is an engineering project, not investment advice.
 
 ## Quick start
 
@@ -87,7 +87,7 @@ Embeddings run locally with `BAAI/bge-small-en-v1.5` (384 dimensions), so no emb
 
 **Filing search.** Recent 10-K, 10-Q, and 8-K text is split by section and indexed in PostgreSQL with both vector (HNSW) and full-text (GIN) indexes. Retrieval merges the two rankings with reciprocal rank fusion (k = 60).
 
-**Run archive and observability.** The CLI and API archive reports for listing, replay and Markdown export. [Manual refresh](#refresh-and-retention) keeps the same report URL. Each LLM call is logged with model, token counts, latency, and estimated cost.
+**Run archive and observability.** The CLI and API archive reports for listing, replay and Markdown export, and the web client reads them with every citation next to the excerpt it names. [Manual refresh](#refresh-and-retention) keeps the same report URL. Each LLM call is logged with model, token counts, latency, and estimated cost.
 
 ### CLI
 
@@ -129,6 +129,7 @@ Embeddings run locally with `BAAI/bge-small-en-v1.5` (384 dimensions), so no emb
 | `POST /api/runs/{run_id}/cancel` | Cancel a running analysis or refresh before saving starts |
 | `GET /api/runs/{run_id}/export` | Download the saved report as Markdown |
 | `GET /api/llmops/metrics`, `GET /api/llmops/evals` | LLM call totals and the latest benchmark summary |
+| `GET /api/llmops/report-estimate` | What one verified report costs and how long it takes, from the latest full benchmark |
 | `GET /health` | Health check |
 
 ### Company search and screening
@@ -414,9 +415,11 @@ npm run dev                     # the client, on http://localhost:5173
 
 `npm run build` writes `web/dist`. `finlens serve` then serves the client itself at `http://127.0.0.1:8000`, and the dev server is not needed.
 
-The client has three pages: the company screener at `/`, the company research page at `/companies/:ticker` (Overview, Forecasts and Filings tabs) and the state of the API and of the company index at `/status`. The screener searches by ticker or name, filters by coverage, sector, industry, TTM availability and all 16 numeric screening metrics (with an explicit one-click thin-base ratio outlier preset when sorting descending on ratios), and links every row to its company page. Searching, filtering and sorting run in the API; the address holds every choice, so a view survives a reload and can be bookmarked. While the company index is missing, the page says so, offers to build it, and allows jumping directly to any ticker via `/companies/:ticker`.
+The client has five pages: the company screener at `/`, the company research page at `/companies/:ticker` (Overview, Forecasts, Filings and Reports tabs), the reports at `/reports`, one report at `/reports/:id`, and the state of the API and of the company index at `/status`. The screener searches by ticker or name, filters by coverage, sector, industry, TTM availability and all 16 numeric screening metrics (with an explicit one-click thin-base ratio outlier preset when sorting descending on ratios), and links every row to its company page. Searching, filtering and sorting run in the API; the address holds every choice, so a view survives a reload and can be bookmarked. While the company index is missing, the page says so, offers to build it, and allows jumping directly to any ticker via `/companies/:ticker`.
 
 The Forecasts tab opens on the growth that the current price assumes (reverse DCF), then shows bear, base and bull side by side and the sensitivity of the base case. Growth, WACC, terminal growth and the number of years are fields: the API recalculates 300 ms after the last change, and nothing is sent while a field is outside the limits. Edits last until the page is left. A company the model does not suit gets the reason instead.
+
+A report starts from `/reports` or from a company's Reports tab, for one ticker or a comparison of up to four. Only the Generate and Regenerate buttons call the model, and both show the cost and duration beside them. A ticker that the company index does not know is refused before anything is paid for. While a report is written, its page lists the steps as they end; it can be left, reloaded or stopped. A saved report shows how the check ended, what is left to check, how far its data reaches and whether a newer annual report is out. Its text sits beside the filing excerpts: a click on a citation opens the excerpt it names, and a citation of an excerpt that was never retrieved is marked. The Figures tab puts every figure the writer listed next to the computed one and its source; the Steps tab shows what each agent did. The report's Markdown is rendered without raw HTML or links.
 
 Every finance term on a page carries a note that opens while the pointer rests on its label or the label has keyboard focus; at rest the page shows nothing extra. Labels are English and the notes are Chinese. The notes live in `web/src/glossary/`, where `terms.ts` merges the files of the single pages, one entry per term, and an entry's `calc` line must follow the formula in `src/finlens/domain`.
 

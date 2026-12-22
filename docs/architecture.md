@@ -7,7 +7,7 @@
 3. **`storage/` (Persistence)**: PostgreSQL 16 + `pgvector` repositories for the atomically refreshed company snapshot (`company_repo.py`), filing chunks (`filing_repo.py`), LLM call logs (`llmops_repo.py`) and the analysis run archive (`run_repo.py`).
 4. **`rag/` & `agents/`**: Section-aware SEC filing chunking, hybrid `pgvector` + FTS/BM25 RRF retrieval, and the LangGraph planner → parallel workers → synthesizer → verifier loop.
 5. **`api/` & `cli/`**: Thin FastAPI REST/SSE and Typer CLI entrypoints. The API also serves the built web client: its files under `/assets`, and `index.html` for every other address outside `/api`.
-6. **`web/` (Browser client)**: Vite, React and TypeScript, outside the Python package. It reaches the system only through the API, with request and response types generated from the API's OpenAPI contract (`web/src/api/openapi.json`), and formats figures without computing any.
+6. **`web/` (Browser client)**: Vite, React and TypeScript, outside the Python package. It reaches the system only through the API, with request and response types generated from the API's OpenAPI contract (`web/src/api/openapi.json`), and formats figures without computing any. A report is started with a background request and followed over the run's event stream, so its page can be left or reloaded.
 
 ## Market updates
 

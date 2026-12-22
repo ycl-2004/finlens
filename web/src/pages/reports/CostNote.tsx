@@ -4,8 +4,8 @@ import { reportEstimate } from "../../api/queries";
 import { modelCost } from "../../format";
 import { Term } from "../../glossary/Term";
 
-/** What the paid button beside it costs, and how long it takes. */
-export function CostNote() {
+/** What the paid button beside it costs, and how long it takes. `again` leaves out what only a first report needs. */
+export function CostNote({ again = false }: { again?: boolean }) {
   const { data } = useQuery(reportEstimate);
   return (
     <p className="text-[12px] text-muted">
@@ -19,7 +19,7 @@ export function CostNote() {
           "Paid: calls the DeepSeek model"
         )}
       </Term>
-      . The first report on a company also indexes its filings, up to two minutes more.
+      .{again ? null : " The first report on a company also indexes its filings, up to two minutes more."}
     </p>
   );
 }

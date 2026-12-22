@@ -100,7 +100,7 @@ export function ReportHeader({ run, report, busy }: Props) {
             >
               {regenerate.isPending ? "Starting…" : "Regenerate report"}
             </button>
-            <CostNote />
+            <CostNote again />
           </div>
           {regenerate.isError ? (
             <p role="alert" className="text-caution">

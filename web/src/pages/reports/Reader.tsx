@@ -31,6 +31,8 @@ export function Reader({ run, report }: Props) {
   const claims = report.numeric_claims ?? [];
   const notes = [...(run.errors ?? []), ...(run.worker_notes ?? [])];
   const text = { numbers, known, selected, onSource: setSelected };
+  // Some memos open with the summary itself; it is then not shown twice
+  const summaryInMemo = report.report_markdown.includes(report.executive_summary.trim());
 
   return (
     <div className="grid gap-3.5">
@@ -56,9 +58,13 @@ export function Reader({ run, report }: Props) {
           <div className="grid min-w-0 gap-3.5 lg:col-span-8">
             <Findings result={report.verification} />
             <article className="min-w-0 rounded-lg border border-line bg-surface px-5 py-4">
-              <h2 className="mb-1.5 text-[13.5px] font-semibold">Summary</h2>
-              <ReportText markdown={report.executive_summary} {...text} />
-              <hr className="my-4 border-line" />
+              {summaryInMemo ? null : (
+                <>
+                  <h2 className="mb-1.5 text-[13.5px] font-semibold">Summary</h2>
+                  <ReportText markdown={report.executive_summary} {...text} />
+                  <hr className="my-4 border-line" />
+                </>
+              )}
               <ReportText markdown={report.report_markdown} {...text} />
               <p className="mt-5 border-t border-hairline pt-3 text-[12px] text-faint">{report.disclaimer}</p>
             </article>

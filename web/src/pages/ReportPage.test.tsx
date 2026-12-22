@@ -166,6 +166,14 @@ test("a citation opens the excerpt it names; one that was never retrieved is mar
   expect((invented as HTMLButtonElement).disabled).toBe(true);
 });
 
+test("a memo that opens with the summary does not show it twice", async () => {
+  const report_markdown = `## Executive Summary\n\n${REPORT.executive_summary}\n\n${REPORT.report_markdown}`;
+  show(archive({ run: { ...RUN, report: { ...REPORT, report_markdown } } }).api);
+  expect(await screen.findByRole("heading", { name: "Executive Summary" })).toBeTruthy();
+  expect(screen.getAllByText(/Revenue reached/)).toHaveLength(1);
+  expect(screen.queryByRole("heading", { name: "Summary" })).toBeNull();
+});
+
 test("a flagged report lists what to check, by kind", async () => {
   const verification = {
     ...REPORT.verification,
