@@ -134,6 +134,14 @@ def test_filing_repo_upsert_replace_existing_and_coalesce_embedding(
         "NVDA:10-K:2026-02-26:Item1A:000",
         "NVDA:10-Q:2025-05-28:Item2:000",
     }
+    # Excerpts are read back by id, whichever company they belong to. An unknown id is left out.
+    by_id = repo.by_ids(["NVDA:10-Q:2025-05-28:Item2:000", amd_10k.chunk_id, "NVDA:10-K:none"])
+    assert {c.chunk_id: c.content for c in by_id} == {
+        "NVDA:10-Q:2025-05-28:Item2:000": "Updated quarterly Blackwell guidance.",
+        amd_10k.chunk_id: amd_10k.content,
+    }
+    assert repo.by_ids([]) == []
+
     amd_all = repo.search_vector(embedder.embed_query("MI350X"), ticker="AMD", top_k=10)
     assert [c.chunk_id for c in amd_all] == ["AMD:10-K:2025-02-05:Item1A:000"]
 

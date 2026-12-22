@@ -126,6 +126,18 @@ class FilingRepository:
             token_count=int(str(row["token_count"])),
         )
 
+    def by_ids(self, chunk_ids: Sequence[str]) -> list[FilingChunk]:
+        """The stored excerpts with these ids. An id that is not stored is left out."""
+        if not chunk_ids:
+            return []
+        with self._db.connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT chunk_id, ticker, cik, filing_type, filing_date, section, chunk_index, "
+                "content, token_count FROM filing_chunks WHERE chunk_id = ANY(%s)",
+                (list(chunk_ids),),
+            )
+            return [self._row_to_chunk(dict(row)) for row in cur.fetchall()]
+
     def browse(self, ticker: str, query: FilingSearch) -> FilingPage:
         """Read only stored text. Keep page, counts and facets on one repeatable-read snapshot."""
         symbol = canonical_ticker(ticker)

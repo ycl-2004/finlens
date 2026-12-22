@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from typing import Any, Literal, Self
@@ -147,6 +147,12 @@ def _filing_tickers(payload: dict[str, Any]) -> set[str]:
     } - {""}
 
 
+def has_quote(metrics: Mapping[str, object], ticker: str) -> bool:
+    """A live price was fetched for the company. Without one its market multiples and DCF are
+    absent, and no error is recorded: the filings alone still make a snapshot."""
+    return f"{ticker}:current_price_usd" in metrics
+
+
 def validate_replacement(prior: dict[str, Any], payload: dict[str, Any]) -> None:
     """Reject mismatched inputs, incomplete results and upstream data regressions."""
     spec = ReportRequest.from_archive(prior)
@@ -163,9 +169,8 @@ def validate_replacement(prior: dict[str, Any], payload: dict[str, Any]) -> None
             "Incomplete or flagged analysis. The previous report was retained."
         )
     for ticker in spec.tickers:
-        price_key = f"{ticker}:current_price_usd"
-        if price_key in prior.get("ground_truth_metrics", {}) and price_key not in payload.get(
-            "ground_truth_metrics", {}
+        if has_quote(prior.get("ground_truth_metrics", {}), ticker) and not has_quote(
+            payload.get("ground_truth_metrics", {}), ticker
         ):
             raise RefreshRejectedError(f"Missing quote for {ticker}. Previous report retained.")
         old = ReportPeriods.read(prior, ticker)

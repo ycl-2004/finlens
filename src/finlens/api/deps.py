@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Annotated, Any
@@ -14,6 +14,7 @@ import psycopg
 from fastapi import Depends, HTTPException, Request
 
 from finlens.agents.catalog import CatalogUpdater
+from finlens.agents.drafts import check_company_draft
 from finlens.agents.graph import FinLensOrchestrator
 from finlens.agents.llm_client import LLMClient, OpenAICompatLLMClient
 from finlens.agents.reports import ReportJob, ReportJobs
@@ -24,8 +25,10 @@ from finlens.domain.history import (
     ReportRequest,
     RunPage,
     RunQuery,
+    has_quote,
     validate_replacement,
 )
+from finlens.domain.schemas import DraftCheck
 from finlens.providers.fred import FredMacroProvider
 from finlens.providers.market_data import YFinanceMarketProvider
 from finlens.providers.protocols import ResearchMarketProvider
@@ -40,6 +43,19 @@ from finlens.storage.llmops_repo import LLMOpsRepository
 from finlens.storage.run_repo import AnalysisRunRepository, summarize_run
 
 logger = logging.getLogger(__name__)
+
+# A draft is checked against the figures its writer was given. A quote moves during the trading
+# day: a figure read from a snapshot an hour ago still has to match.
+DRAFT_FIGURES_MAX_AGE_SECONDS = 3600.0
+_MAX_KEPT_SNAPSHOTS = 32
+
+
+@dataclass(frozen=True)
+class KeptSnapshot:
+    """A company's figures as they were handed out, and when they were fetched."""
+
+    state: FinLensState
+    fetched_at: datetime
 
 
 def _sec_provider(settings: Settings) -> SecEdgarProvider:
@@ -73,17 +89,24 @@ class AppRuntime:
     runs: OrderedDict[str, dict[str, Any]] = field(default_factory=OrderedDict)
 
     _unarchived: set[str] = field(default_factory=set, init=False)
-    _snapshots: dict[str, asyncio.Task[FinLensState]] = field(default_factory=dict, init=False)
+    _snapshots: dict[str, asyncio.Task[KeptSnapshot]] = field(default_factory=dict, init=False)
+    _kept: OrderedDict[str, KeptSnapshot] = field(default_factory=OrderedDict, init=False)
 
-    async def live_snapshot(self, ticker: str) -> FinLensState:
-        """Share concurrent requests only. A later manual request always refreshes."""
-
-        async def fetch() -> FinLensState:
+    async def _fresh_snapshot(self, ticker: str) -> KeptSnapshot:
+        async def fetch() -> KeptSnapshot:
             if self.prepare_refresh:
                 await self.prepare_refresh([ticker])
-            return await self.orchestrator.snapshot(ticker)
+            snapshot = KeptSnapshot(await self.orchestrator.snapshot(ticker), datetime.now(UTC))
+            self._kept.pop(ticker, None)
+            # A snapshot that a source failed for is not kept: the next request tries again
+            figures = snapshot.state.get("ground_truth_metrics", {})
+            if not snapshot.state.get("errors") and has_quote(figures, ticker):
+                self._kept[ticker] = snapshot
+                while len(self._kept) > _MAX_KEPT_SNAPSHOTS:
+                    self._kept.popitem(last=False)
+            return snapshot
 
-        def release(task: asyncio.Task[FinLensState]) -> None:
+        def release(task: asyncio.Task[KeptSnapshot]) -> None:
             if self._snapshots.get(ticker) is task:
                 del self._snapshots[ticker]
             if not task.cancelled():
@@ -95,6 +118,30 @@ class AppRuntime:
             self._snapshots[ticker] = task
             task.add_done_callback(release)
         return await asyncio.shield(task)
+
+    async def live_snapshot(self, ticker: str) -> FinLensState:
+        """Share concurrent requests only. A later manual request always refreshes."""
+        return (await self._fresh_snapshot(ticker)).state
+
+    async def recent_snapshot(self, ticker: str, max_age_s: float) -> KeptSnapshot:
+        """The last snapshot handed out for the company if it is that young, else a fresh one."""
+        kept = self._kept.get(ticker)
+        if kept and (datetime.now(UTC) - kept.fetched_at).total_seconds() <= max_age_s:
+            return kept
+        return await self._fresh_snapshot(ticker)
+
+    async def check_draft(self, draft: str, tickers: Sequence[str]) -> DraftCheck:
+        """Check a text written outside FinLens. See `check_company_draft` for what it raises."""
+
+        async def figures(ticker: str) -> FinLensState:
+            return (await self.recent_snapshot(ticker, DRAFT_FIGURES_MAX_AGE_SECONDS)).state
+
+        return await check_company_draft(
+            draft,
+            tickers,
+            snapshot=figures,
+            load_chunks=self.filing_repo.by_ids if self.filing_repo else None,
+        )
 
     def __post_init__(self) -> None:
         if self.company_repo is not None and self.catalog is None:

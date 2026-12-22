@@ -363,6 +363,23 @@ def serve(
     uvicorn.run(application, host=host, port=port, log_config=None)
 
 
+@app.command("mcp")
+def mcp() -> None:
+    """Serve FinLens's data, filing search and draft check to an agent over stdio (MCP).
+
+    The client starts this command and talks to it over stdin and stdout, so it prints nothing.
+    No tool calls a model.
+    """
+    from finlens.api.deps import build_runtime
+    from finlens.mcp.server import build_server
+
+    settings = get_settings()
+    configure_logging(settings.log_level)  # stderr: stdout carries the protocol
+    for warning in settings.setup_warnings(writes_reports=False):
+        logger.warning(warning)
+    build_server(build_runtime(settings=settings)).run("stdio")
+
+
 @app.command("openapi")
 def openapi(
     output: Annotated[Path, typer.Argument(help="File to write the OpenAPI JSON to.")],

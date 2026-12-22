@@ -412,6 +412,48 @@
         }
       }
     },
+    "/api/drafts/check": {
+      "post": {
+        "tags": [
+          "analysis"
+        ],
+        "summary": "Check Draft",
+        "description": "Check the figures and citations of a text written elsewhere. Never calls a model.\n\nEach figure is compared with the figures last fetched for the named companies, at most an\nhour old, and with the stored filing excerpts the text cites as [chunk_id].",
+        "operationId": "check_draft_api_drafts_check_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DraftRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DraftCheck"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/runs": {
       "get": {
         "tags": [
@@ -3130,6 +3172,103 @@
         ],
         "title": "DCFSensitivityCell",
         "description": "Single cell in a WACC x Terminal Growth sensitivity grid."
+      },
+      "DraftCheck": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "backed",
+              "unbacked",
+              "nothing_checked",
+              "no_data"
+            ],
+            "title": "Status"
+          },
+          "figures_checked": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Figures Checked"
+          },
+          "unbacked_figures": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Unbacked Figures"
+          },
+          "unread_numbers": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Unread Numbers"
+          },
+          "citations_checked": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Citations Checked"
+          },
+          "unbacked_citations": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Unbacked Citations"
+          },
+          "tickers_without_data": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Tickers Without Data"
+          },
+          "data_errors": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Data Errors"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "status",
+          "figures_checked",
+          "citations_checked"
+        ],
+        "title": "DraftCheck",
+        "description": "What the rule-based check found in a text that FinLens did not write.\n\n`backed` says that every figure the check could read equals a verified figure of its company\nor one printed in the cited filing excerpts. It does not say that the text is right:\n`unread_numbers` lists the numbers the check could not read, and nothing establishes that a\nfigure is the right metric or period for its sentence."
+      },
+      "DraftRequest": {
+        "properties": {
+          "draft": {
+            "type": "string",
+            "maxLength": 100000,
+            "minLength": 1,
+            "title": "Draft"
+          },
+          "tickers": {
+            "items": {
+              "type": "string",
+              "maxLength": 12,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9]+(?:[.-][A-Za-z0-9]+)*$"
+            },
+            "type": "array",
+            "maxItems": 4,
+            "minItems": 1,
+            "title": "Tickers"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "draft",
+          "tickers"
+        ],
+        "title": "DraftRequest"
       },
       "EarningsEstimate": {
         "properties": {

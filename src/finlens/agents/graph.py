@@ -11,14 +11,14 @@ from typing import Any, cast
 from langgraph.graph import END, StateGraph
 
 from finlens.agents.llm_client import LLMClient
-from finlens.agents.nodes.filing_rag import run_filing_rag_node
+from finlens.agents.nodes.filing_rag import run_filing_rag_node, search_company_filings
 from finlens.agents.nodes.fundamentals import run_fundamentals_node
 from finlens.agents.nodes.planner import run_planner_node
 from finlens.agents.nodes.quant_risk import run_quant_risk_node
 from finlens.agents.nodes.synthesizer import run_synthesizer_node
 from finlens.agents.nodes.verifier import run_verifier_node
 from finlens.agents.state import FinLensState, data_tool_errors
-from finlens.domain.schemas import AnalysisPlan, NodeTraceEvent
+from finlens.domain.schemas import AnalysisPlan, NodeTraceEvent, RetrievedChunk
 from finlens.domain.verifier import covered
 from finlens.providers.protocols import FinancialDataProvider, MacroProvider, MarketDataProvider
 from finlens.providers.sec_filings import SecFilingTextProvider
@@ -108,6 +108,17 @@ class FinLensOrchestrator:
             run_quant_risk_node(state, market_provider=self._market, macro_provider=self._macro),
         )
         return _snapshot_state(fundamentals, risk)
+
+    async def search_filings(self, ticker: str, query: str, *, top_k: int) -> list[RetrievedChunk]:
+        """Search one company's latest filings without a planner or LLM, indexing them if stale."""
+        identity = await self._sec.resolve_company(ticker)
+        return await search_company_filings(
+            identity.ticker,
+            query,
+            retriever=self._retriever,
+            filing_provider=self._filing_provider,
+            top_k=top_k,
+        )
 
     def _compile_graph(self) -> Any:
         builder: StateGraph[FinLensState] = StateGraph(FinLensState)

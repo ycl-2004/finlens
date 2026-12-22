@@ -144,6 +144,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/drafts/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Check Draft
+         * @description Check the figures and citations of a text written elsewhere. Never calls a model.
+         *
+         *     Each figure is compared with the figures last fetched for the named companies, at most an
+         *     hour old, and with the stored filing excerpts the text cites as [chunk_id].
+         */
+        post: operations["check_draft_api_drafts_check_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/runs": {
         parameters: {
             query?: never;
@@ -1012,6 +1035,43 @@ export interface components {
             terminal_growth_rate: number;
             /** Implied Share Price */
             implied_share_price: number;
+        };
+        /**
+         * DraftCheck
+         * @description What the rule-based check found in a text that FinLens did not write.
+         *
+         *     `backed` says that every figure the check could read equals a verified figure of its company
+         *     or one printed in the cited filing excerpts. It does not say that the text is right:
+         *     `unread_numbers` lists the numbers the check could not read, and nothing establishes that a
+         *     figure is the right metric or period for its sentence.
+         */
+        DraftCheck: {
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "backed" | "unbacked" | "nothing_checked" | "no_data";
+            /** Figures Checked */
+            figures_checked: number;
+            /** Unbacked Figures */
+            unbacked_figures?: string[];
+            /** Unread Numbers */
+            unread_numbers?: string[];
+            /** Citations Checked */
+            citations_checked: number;
+            /** Unbacked Citations */
+            unbacked_citations?: string[];
+            /** Tickers Without Data */
+            tickers_without_data?: string[];
+            /** Data Errors */
+            data_errors?: string[];
+        };
+        /** DraftRequest */
+        DraftRequest: {
+            /** Draft */
+            draft: string;
+            /** Tickers */
+            tickers: string[];
         };
         /** EarningsEstimate */
         EarningsEstimate: {
@@ -2020,6 +2080,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ReverseDCFResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    check_draft_api_drafts_check_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DraftRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DraftCheck"];
                 };
             };
             /** @description Validation Error */

@@ -25,6 +25,7 @@ dependencies = [
     "rich>=13.9.4",
     "uvicorn[standard]>=0.32.0",
     "yfinance>=0.2.50",
+    "mcp>=2.4.0",
 ]
 
 [project.optional-dependencies]

@@ -7,10 +7,13 @@ import json
 from collections.abc import AsyncIterator
 from typing import Annotated, Any, Literal
 
+import httpx
+import psycopg
 from fastapi import APIRouter, Header, HTTPException, Path, Query, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from finlens.agents.drafts import MAX_DRAFT_CHARS, MAX_DRAFT_TICKERS
 from finlens.agents.reports import ReportConflictError, ReportJob, ReportStatus
 from finlens.api.archive import ReportRun, RunSummary
 from finlens.api.deps import AppRuntime, Catalog
@@ -26,6 +29,7 @@ from finlens.domain.schemas import (
     DCFResult,
     DCFScenarioResults,
     DCFScenarios,
+    DraftCheck,
     ReverseDCFInputs,
     ReverseDCFResult,
 )
@@ -217,6 +221,29 @@ async def implied_growth(body: ReverseDCFInputs) -> ReverseDCFResult:
         return reverse_dcf(body)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
+
+
+class DraftRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    draft: str = Field(min_length=1, max_length=MAX_DRAFT_CHARS)
+    tickers: list[Ticker] = Field(min_length=1, max_length=MAX_DRAFT_TICKERS)
+
+
+@router.post("/drafts/check")
+async def check_draft(body: DraftRequest, request: Request) -> DraftCheck:
+    """Check the figures and citations of a text written elsewhere. Never calls a model.
+
+    Each figure is compared with the figures last fetched for the named companies, at most an
+    hour old, and with the stored filing excerpts the text cites as [chunk_id].
+    """
+    try:
+        return await _runtime(request).check_draft(body.draft, body.tickers)
+    except KeyError as exc:
+        raise HTTPException(404, "Unknown SEC ticker.") from exc
+    except psycopg.Error as exc:
+        raise HTTPException(503, "Filing index unavailable: citations cannot be checked.") from exc
+    except (httpx.HTTPError, ConnectionError, TimeoutError) as exc:
+        raise HTTPException(503, "A data source did not answer.") from exc
 
 
 @router.get("/runs")

@@ -90,6 +90,24 @@ async def _ingest_if_stale(
         )
 
 
+async def search_company_filings(
+    ticker: str,
+    query: str,
+    *,
+    retriever: HybridFilingRetriever,
+    filing_provider: SecFilingTextProvider | None,
+    top_k: int,
+) -> list[RetrievedChunk]:
+    """Search one company's latest 10-K, 10-Q and 8-K, indexing first what is missing or newer.
+
+    The report worker notes a failure and carries on. Here it raises: a search that could not
+    run is no empty answer.
+    """
+    if filing_provider is not None:
+        await _ingest_if_stale(ticker, retriever=retriever, filing_provider=filing_provider)
+    return await asyncio.to_thread(retriever.retrieve, query, ticker=ticker, top_k=top_k)
+
+
 def _round_robin(per_ticker: list[list[RetrievedChunk]], limit: int) -> list[RetrievedChunk]:
     """Interleave tickers by rank so every ticker gets excerpts inside the prompt budget."""
     out: list[RetrievedChunk] = []
