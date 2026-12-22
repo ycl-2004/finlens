@@ -7,19 +7,24 @@ from datetime import date
 
 import pytest
 
+from finlens.domain.charts import statement_ledger, statement_rows
 from finlens.domain.schemas import (
+    AnnualFinancialStatement,
     CitationClaim,
     FilingChunk,
     MetricUnit,
     MetricValue,
     NumericClaim,
     Provenance,
+    QuarterlyFinancialStatement,
     VerificationResult,
 )
 from finlens.domain.verifier import (
     ClaimAudit,
     audit_numeric_claims,
+    check_draft,
     normalize_and_compare_metric,
+    unread_numbers,
     verify_report_claims,
 )
 
@@ -694,3 +699,198 @@ def test_feedback_on_an_unbacked_prose_figure_asks_to_delete_it() -> None:
     assert "$1,000,000" in example
     assert "delete it" in example
     assert "delete it" not in check("Gross margin is 52.00%.")
+
+
+def _draft_ledger() -> dict[str, MetricValue]:
+    return _computed_ledger(
+        revenue_usd=(215.938e9, "USD"),
+        gross_margin_pct=(71.07, "pct"),
+        pe_ratio=(24.71, "multiple"),
+        revenue_yoy_pct=(-5.2, "pct"),
+        max_drawdown_pct=(-37.73, "pct"),
+    )
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("prose", "unbacked"),
+    [
+        # Dollars named by a word instead of the sign
+        ("Revenue was USD 215.94 billion.", 0),
+        ("Revenue was USD 315.94 billion.", 1),
+        ("Revenue was 215.94 billion dollars.", 0),
+        ("Revenue was 315.94 billion US dollars.", 1),
+        # A multiple written as "times"; a whole number only before what it is a multiple of
+        ("It trades at 24.71 times earnings.", 0),
+        ("It trades at 48.5 times.", 1),
+        ("It trades at 48 times trailing earnings.", 1),
+        ("It missed estimates 3 times.", 0),
+        # Chinese prose: 亿 is 100 million
+        ("营收为 2159.4 亿美元。", 0),
+        ("营收为 3159 亿美元。", 1),
+        ("营收为 $2159.4 亿。", 0),
+        ("市盈率 24.71 倍。", 0),
+        ("市盈率 48.5 倍。", 1),
+        # A fall named in Chinese states the negative change; a rise does not
+        ("毛利率 71.07%。营收同比下降 5.2%。", 0),
+        ("营收同比下降了约 5.2%。", 0),
+        ("营收同比增长 5.2%。", 1),
+        ("最大回撤 37.73%。", 0),
+        # A Chinese stop ends the sentence a direction word speaks for
+        ("营收下降。毛利率 5.2%。", 1),
+        (f"营收下降{chr(0xFF1B)}毛利率 5.2%。", 1),
+    ],
+)
+def test_figures_spelled_in_words_or_in_chinese_are_audited(prose: str, unbacked: int) -> None:
+    result = verify_report_claims(
+        numeric_claims=[],
+        citation_claims=[],
+        ground_truth_metrics=_draft_ledger(),
+        retrieved_chunks=[],
+        report_markdown=prose,
+    )
+    assert len(result.unverified_prose_numeric) == unbacked
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("draft", "status", "checked"),
+    [
+        ("AMD 营收 2159.4 亿美元, 毛利率 71.07%, 市盈率 24.71 倍。", "backed", 3),
+        ("AMD revenue was USD 315.94 billion at 24.71 times earnings.", "unbacked", 2),
+        # No figure the check can read: never reported as backed
+        ("AMD 的毛利率大约七成, beta 为 2.489。", "nothing_checked", 0),
+        ("", "nothing_checked", 0),
+    ],
+)
+def test_a_draft_is_backed_only_by_figures_the_check_could_read(
+    draft: str, status: str, checked: int
+) -> None:
+    result = check_draft(
+        draft=draft, tickers=["AMD"], ground_truth_metrics=_draft_ledger(), cited_chunks=[]
+    )
+    assert (result.status, result.figures_checked) == (status, checked)
+
+
+@pytest.mark.unit
+def test_a_draft_about_a_company_without_data_is_not_checked_at_all() -> None:
+    result = check_draft(
+        draft="XYZ revenue was $1.00B.", tickers=["XYZ"], ground_truth_metrics={}, cited_chunks=[]
+    )
+    assert result.status == "no_data"
+    assert result.tickers_without_data == ["XYZ"]
+
+
+@pytest.mark.unit
+def test_a_draft_may_cite_only_excerpts_that_exist() -> None:
+    chunk = _filing_chunk(0, "Data center revenue grew 12 percent year over year.", "Item2")
+    ledger = _computed_ledger(gross_margin_pct=(52.0, "pct"))
+
+    def check(draft: str) -> tuple[str, int, int]:
+        result = check_draft(
+            draft=draft, tickers=["AMD"], ground_truth_metrics=ledger, cited_chunks=[chunk]
+        )
+        return result.status, result.citations_checked, len(result.unbacked_citations)
+
+    assert check(f"Data center revenue grew 12% [{chunk.chunk_id}].") == ("backed", 1, 0)
+    assert check("Demand is strong [AMZN:10-Q:2026-10-30:Item2:007].") == ("unbacked", 1, 1)
+
+
+@pytest.mark.unit
+def test_numbers_the_check_passes_over_are_listed() -> None:
+    draft = (
+        "Revenue of 315.94 billion and 13,377 employees in FY2026, up from $1.2B at a P/E of "
+        "24.71x and a beta of 2.489. 营收约 3159 亿, 占比六成, 即百分之六十。Filed on 2026-02-25 "
+        "in its 10-K for Q4 with 3 segments."
+    )
+    assert unread_numbers(draft) == [
+        "315.94 billion",
+        "13,377",
+        "2.489",
+        "3159 亿",
+        "六成",
+        "百分之六十",
+    ]
+
+
+def _earlier_periods() -> dict[str, MetricValue]:
+    return statement_ledger(
+        statement_rows(
+            [
+                AnnualFinancialStatement(
+                    ticker="AMD",
+                    cik="0000002488",
+                    filed_date=date(2025, 2, 5),
+                    fiscal_year=2024,
+                    period_end=date(2024, 12, 28),
+                    revenue=60.92e9,
+                    gross_profit=30.46e9,
+                    diluted_shares=1.637e9,
+                    source_tags={"revenue": "Revenues"},
+                ),
+                QuarterlyFinancialStatement(
+                    ticker="AMD",
+                    cik="0000002488",
+                    filed_date=date(2027, 11, 3),
+                    fiscal_year=2027,
+                    fiscal_quarter="Q3",
+                    period_end=date(2027, 9, 25),
+                    revenue=115.84e9,
+                ),
+            ]
+        )
+    )
+
+
+@pytest.mark.unit
+def test_statement_history_becomes_one_dated_figure_per_amount_and_margin() -> None:
+    dated = _earlier_periods()
+    revenue = dated["AMD:revenue:FY2024"]
+    assert (revenue.value, revenue.unit, revenue.period) == (60.92e9, "USD", "FY2024")
+    assert (revenue.provenance.source, revenue.provenance.identifier) == ("sec_xbrl", "Revenues")
+    margin = dated["AMD:gross_margin_pct:FY2024"]
+    assert (margin.value, margin.unit, margin.provenance.source) == (50.0, "pct", "computed")
+    assert dated["AMD:revenue:FY2027Q3"].period == "FY2027Q3"
+    # A share count and a fiscal year are no figures a text states in dollars or percent
+    assert not any("diluted_shares" in key or "fiscal_year" in key for key in dated)
+
+
+_YEARS_ACROSS = "| Metric | {} | FY2026 |\n| :--- | ---: | ---: |\n| Revenue | $60.92B | $215.94B |"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("draft", "unbacked"),
+    [
+        ("FY2024 revenue was $60.92B.", 0),
+        ("Revenue was $60.92B in fiscal 2024, a gross margin of 50.00%.", 0),
+        ("In FY24 revenue was $60.92B.", 0),
+        ("2024 财年营收 $60.92B。", 0),
+        # No period named, or another one: the figure is the latest year's or nothing
+        ("Revenue was $60.92B.", 1),
+        ("FY2025 revenue was $60.92B.", 1),
+        ("FY2024 was a strong year. Revenue was $60.92B.", 1),
+        # A quarter's figure needs its quarter named as well
+        ("Q3 FY2027 revenue was $115.84B.", 0),
+        ("FY2027Q3 revenue was $115.84B.", 0),
+        ("Revenue in the third quarter of fiscal 2027 was $115.84B.", 0),
+        ("2027 财年第三季度营收 $115.84B。", 0),
+        ("FY2027 revenue was $115.84B.", 1),
+        ("Q2 FY2027 revenue was $115.84B.", 1),
+        # In a table the row or the header row names the period
+        ("| FY2024 | $60.92B |", 0),
+        (_YEARS_ACROSS.format("FY2024"), 0),
+        (_YEARS_ACROSS.format("FY2023"), 1),
+    ],
+)
+def test_a_figure_of_an_earlier_period_is_backed_only_where_that_period_is_named(
+    draft: str, unbacked: int
+) -> None:
+    result = check_draft(
+        draft=draft,
+        tickers=["AMD"],
+        ground_truth_metrics=_computed_ledger(revenue_usd=(215.938e9, "USD")),
+        dated_figures=_earlier_periods(),
+        cited_chunks=[],
+    )
+    assert len(result.unbacked_figures) == unbacked

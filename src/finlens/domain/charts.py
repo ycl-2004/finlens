@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import date, datetime
 from typing import Literal
 
@@ -11,7 +11,9 @@ from pydantic import BaseModel, ConfigDict
 from finlens.domain.schemas import (
     AnnualFinancialStatement,
     FinancialStatement,
+    MetricValue,
     PriceBar,
+    Provenance,
     QuarterlyFinancialStatement,
 )
 
@@ -84,6 +86,59 @@ def statement_rows(statements: Sequence[FinancialStatement]) -> list[dict[str, o
             )
         rows.append(row)
     return rows
+
+
+def statement_period(row: Mapping[str, object]) -> str:
+    """A row of `statement_rows` named as the ledger names periods: FY2026, FY2027Q3."""
+    return f"FY{row['fiscal_year']}{row.get('fiscal_quarter') or ''}"
+
+
+# The dollar amounts of a statement row. A share count is no figure a text states in dollars.
+_AMOUNT_FIELDS = frozenset(
+    name
+    for name, info in AnnualFinancialStatement.model_fields.items()
+    if info.annotation == (float | None) and name != "diluted_shares"
+)
+
+
+def statement_ledger(rows: Sequence[Mapping[str, object]]) -> dict[str, MetricValue]:
+    """The amounts and margins of `statement_rows` as ledger entries, one per field and period.
+
+    The report ledger holds the latest year and the trailing twelve months. A text may also state
+    an earlier period ("FY2024 revenue of $130.50B"): with these entries a check can find it.
+    """
+    ledger: dict[str, MetricValue] = {}
+    for row in rows:
+        ticker = str(row["ticker"])
+        period = statement_period(row)
+        tags = row.get("source_tags")
+        for field, value in row.items():
+            if isinstance(value, bool) or not isinstance(value, int | float):
+                continue
+            key = f"{ticker}:{field}:{period}"
+            if field in _AMOUNT_FIELDS:
+                tag = tags.get(field) if isinstance(tags, Mapping) else None
+                provenance = Provenance(
+                    source="sec_xbrl",
+                    identifier=str(tag or key),
+                    as_of_date=date.fromisoformat(str(row["period_end"])),
+                )
+            elif field.endswith("_margin_pct"):
+                provenance = Provenance(
+                    source="computed",
+                    identifier=f"computed:{key}",
+                    as_of_date=date.fromisoformat(str(row["period_end"])),
+                )
+            else:
+                continue
+            ledger[key] = MetricValue(
+                name=field,
+                value=float(value),
+                unit="USD" if field in _AMOUNT_FIELDS else "pct",
+                period=period,
+                provenance=provenance,
+            )
+    return ledger
 
 
 def price_history(

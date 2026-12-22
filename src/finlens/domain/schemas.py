@@ -433,6 +433,32 @@ class VerificationResult(BaseModel):
     revision_feedback: str = ""
 
 
+DraftStatus = Literal["backed", "unbacked", "nothing_checked", "no_data"]
+
+
+class DraftCheck(BaseModel):
+    """What the rule-based check found in a text that FinLens did not write.
+
+    `backed` says that every figure the check could read equals a verified figure of its company
+    or one printed in the cited filing excerpts. It does not say that the text is right:
+    `unread_numbers` lists the numbers the check could not read, and nothing establishes that a
+    figure is the right metric or period for its sentence.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    status: DraftStatus
+    figures_checked: int = Field(ge=0)
+    unbacked_figures: list[str] = Field(default_factory=list)
+    unread_numbers: list[str] = Field(default_factory=list)
+    citations_checked: int = Field(ge=0)
+    unbacked_citations: list[str] = Field(default_factory=list)
+    tickers_without_data: list[str] = Field(default_factory=list)
+    # Sources that failed while the figures were fetched: a figure they would have backed is
+    # reported as unbacked
+    data_errors: list[str] = Field(default_factory=list)
+
+
 class LLMCallRecord(BaseModel):
     """LLMOps telemetry record persisted per model invocation."""
 
