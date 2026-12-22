@@ -7,6 +7,8 @@ from datetime import UTC, date, datetime
 from itertools import islice
 from pathlib import Path
 from shutil import copyfile
+from typing import Any
+from zipfile import ZipFile
 
 import httpx
 import pytest
@@ -15,7 +17,12 @@ from fastapi.testclient import TestClient
 from finlens.api.app import create_app
 from finlens.api.deps import build_runtime
 from finlens.domain.schemas import CompanyIdentity, MarketSnapshot
-from finlens.domain.screener import SCREEN_METRICS, CompanyQuery, screen_company
+from finlens.domain.screener import (
+    SCREEN_METRICS,
+    CompanyDetail,
+    CompanyQuery,
+    screen_company,
+)
 from finlens.providers import screening
 from finlens.providers.screening import (
     DATA_SETS,
@@ -27,6 +34,7 @@ from finlens.providers.screening import (
 )
 from finlens.providers.sec_edgar import (
     SEC_TICKERS_URL,
+    SecEdgarProvider,
     parse_companyfacts_to_annual_statements,
     parse_companyfacts_to_quarterly_statements,
 )
@@ -111,6 +119,61 @@ def test_one_unreadable_company_does_not_stop_the_import(
     assert set(companies) == {"NV", "NVB", "NVDA", "XYZ"}
     assert "unreadable_facts" in companies["NVDA"].reasons
     assert "The SEC facts of NVDA cannot be read" in caplog.text
+
+
+def test_an_unexpected_error_in_one_company_is_logged_and_leaves_the_rest(
+    screening_files: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    with ZipFile(screening_files / "companyfacts.zip", "a") as archive:
+        archive.writestr("CIK0000000001.json", json.dumps({"facts": {"us-gaap": ["no tags"]}}))
+    companies = {c.ticker: c for c in iter_companies(screening_files, date(2025, 3, 1))}
+    assert set(companies) == {"NV", "NVB", "NVDA", "XYZ"}
+    assert companies["NV"].reasons == ["unreadable_facts"]
+    assert companies["NVDA"].coverage == "full"
+    assert "Unexpected error while processing NV" in caplog.text
+    assert "Unexpected errors in 1 of 4 companies: NV (AttributeError)" in caplog.text
+
+
+def test_a_company_whose_metrics_break_is_listed_without_them(
+    screening_files: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def broken_with_figures(**inputs: Any) -> CompanyDetail:
+        if inputs["annuals"]:
+            raise ZeroDivisionError("no equity")
+        return screen_company(**inputs)
+
+    monkeypatch.setattr(screening, "screen_company", broken_with_figures)
+    companies = {c.ticker: c for c in iter_companies(screening_files, date(2025, 3, 1))}
+    assert len(companies) == 4
+    nvidia = companies["NVDA"]
+    assert nvidia.coverage == "none" and nvidia.reasons == ["unreadable_facts"]
+    assert nvidia.metrics["market_cap_usd"] == 1e12
+    assert "NVDA (ZeroDivisionError)" in caplog.text
+
+
+def test_an_unexpected_error_in_one_filing_leaves_the_tagged_figures(
+    screening_files: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def broken(*_: object) -> None:
+        raise TypeError("an odd balance sheet")
+
+    monkeypatch.setattr(SecEdgarProvider, "settle_balances", broken)
+    as_of = date(2025, 3, 1)
+    tagged = list(iter_companies(screening_files, as_of))
+    read = list(iter_companies(screening_files, as_of, SecEdgarProvider(user_agent="FinLens test")))
+    assert sorted(read, key=lambda c: c.ticker) == sorted(tagged, key=lambda c: c.ticker)
+    assert "NVDA (TypeError)" in caplog.text
+
+
+def test_unexpected_errors_in_too_many_companies_stop_the_import(
+    screening_files: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(**_: object) -> None:
+        raise KeyError("fy")
+
+    monkeypatch.setattr(screening, "parse_companyfacts_to_annual_statements", broken)
+    with pytest.raises(ValueError, match=r"2 of 4 companies.*Refusing to publish"):
+        list(iter_companies(screening_files, date(2025, 3, 1)))
 
 
 def test_stale_or_missing_financials_do_not_look_like_zero(screening_files: Path) -> None:

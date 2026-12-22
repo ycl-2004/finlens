@@ -120,23 +120,20 @@ class SecFilingTextProvider:
             client=client,
         )
 
-    async def _throttle(self) -> None:
-        await self._sec_provider.throttle()
-
     async def _get(self, url: str) -> httpx.Response:
-        await self._throttle()
         headers = {
             "User-Agent": self._user_agent,
             "Accept-Encoding": "gzip, deflate",
         }
-        if self._external_client is not None:
-            resp = await self._external_client.get(url, headers=headers, timeout=self._timeout)
-            resp.raise_for_status()
-            return resp
-        async with httpx.AsyncClient(timeout=self._timeout, follow_redirects=True) as client:
-            resp = await client.get(url, headers=headers)
-            resp.raise_for_status()
-            return resp
+
+        async def send() -> httpx.Response:
+            if self._external_client is not None:
+                return await self._external_client.get(url, headers=headers, timeout=self._timeout)
+            async with httpx.AsyncClient(timeout=self._timeout, follow_redirects=True) as client:
+                return await client.get(url, headers=headers)
+
+        # The rate limit and the retries are those of the XBRL client
+        return await self._sec_provider.send_with_retry(send)
 
     async def fetch_recent_filing_metadata(
         self,

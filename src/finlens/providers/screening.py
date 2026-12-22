@@ -18,6 +18,7 @@ from zipfile import ZipFile
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat
 
+from finlens.domain.balance_sheet import BalanceSheet
 from finlens.domain.schemas import (
     AnnualFinancialStatement,
     CompanyIdentity,
@@ -52,6 +53,10 @@ NASDAQ_URL = (
     "https://api.nasdaq.com/api/screener/stocks?tableonly=true&limit=10000&offset=0&download=true"
 )
 DATA_SETS = 4  # quarters that together hold everyone's newest 10-K
+# An odd filing breaks a company or two, a changed SEC format or a bug of ours far more. Past one
+# company in a hundred (79 of 7,935) an import keeps the published snapshot instead.
+MAX_FAILED_SHARE = 0.01
+_UNREADABLE = "unreadable_facts"
 
 
 @cache
@@ -204,17 +209,88 @@ class _Issuer(NamedTuple):
         )
 
 
+class _Failures:
+    """The companies an unexpected error hit. One is always borne, too many end the import."""
+
+    def __init__(self, companies: int) -> None:
+        self._companies = companies
+        self._allowed = max(1, int(companies * MAX_FAILED_SHARE))
+        self.errors: dict[str, str] = {}  # the type of the error by symbol
+
+    def __str__(self) -> str:
+        return ", ".join(f"{ticker} ({error})" for ticker, error in self.errors.items())
+
+    def add(self, ticker: str, error: Exception) -> None:
+        """Call from an `except` block, so that the log holds the traceback."""
+        logger.exception("Unexpected error while processing %s", ticker)
+        self.errors[ticker] = type(error).__name__
+        if len(self.errors) > self._allowed:
+            raise ValueError(
+                f"Unexpected errors in {len(self.errors)} of {self._companies} companies: {self}. "
+                "Refusing to publish the snapshot."
+            ) from error
+
+
+def _read_issuer(
+    listings: list[CompanyIdentity],
+    market: MarketSnapshot,
+    payload: dict[str, Any],
+    sheet: BalanceSheet | None,
+) -> tuple[_Issuer, TaggedDebt | None]:
+    """One company from its SEC facts, and the debt tags if its 10-K has still to settle them."""
+    ticker, cik = listings[0].ticker, listings[0].cik
+    annuals: list[AnnualFinancialStatement] = []
+    quarters: list[QuarterlyFinancialStatement] = []
+    reason = ""
+    try:
+        annuals = parse_companyfacts_to_annual_statements(
+            ticker=ticker, cik=cik, payload=payload, years=10
+        )
+        if annuals:
+            quarters = parse_companyfacts_to_quarterly_statements(
+                ticker=ticker, cik=cik, payload=payload, annual_statements=annuals
+            )
+        else:
+            reason = _no_annual_reason(payload)
+    except ValueError:
+        # Impossible figures in one company's filings are expected, so they count as no failure
+        logger.exception("The SEC facts of %s cannot be read", ticker)
+        annuals, quarters, reason = [], [], _UNREADABLE
+    issuer = _Issuer(listings, annuals, quarters, market, reason)
+    if not annuals:
+        return issuer, None
+    newest = annuals[-1]
+    tags = tagged_debt(payload, newest.period_end)
+    if sheet is not None:
+        annuals[-1] = with_printed_cash(with_printed_debt(newest, sheet, tags), sheet)
+    is_open = is_current(newest.period_end, market.as_of_date) and not settles_debt(sheet, newest)
+    return issuer, tags if is_open else None
+
+
+def _screened(issuer: _Issuer, failures: _Failures) -> CompanyDetail:
+    try:
+        return issuer.screened()
+    except Exception as exc:
+        failures.add(issuer.listings[0].ticker, exc)
+        unreadable = issuer._replace(annuals=[], quarters=[], no_annual_reason=_UNREADABLE)
+        return unreadable.screened()
+
+
 async def _read_filings(
-    sec: SecEdgarProvider, unsettled: list[tuple[_Issuer, TaggedDebt]]
-) -> list[AnnualFinancialStatement]:
+    sec: SecEdgarProvider, unsettled: list[tuple[_Issuer, TaggedDebt]], failures: _Failures
+) -> None:
     # A few at a time, so that an analysis running meanwhile does not queue behind them all
     few = asyncio.Semaphore(8)
 
-    async def settle(issuer: _Issuer, tags: TaggedDebt) -> AnnualFinancialStatement:
+    async def settle(issuer: _Issuer, tags: TaggedDebt) -> None:
         async with few:
-            return await sec.settle_balances(issuer.annuals[-1], tags)
+            try:
+                issuer.annuals[-1] = await sec.settle_balances(issuer.annuals[-1], tags)
+            except Exception as exc:
+                # The tagged figures stand, as they do when SEC does not answer
+                failures.add(issuer.listings[0].ticker, exc)
 
-    return await asyncio.gather(*(settle(issuer, tags) for issuer, tags in unsettled))
+    await asyncio.gather(*(settle(issuer, tags) for issuer, tags in unsettled))
 
 
 def iter_companies(
@@ -225,6 +301,9 @@ def iter_companies(
     The data sets cannot settle the debt of every company: they lack the newest filings and the
     total of a line split by type of debt. With `sec` these companies come last, their balance
     sheets read from the filings themselves.
+
+    An unexpected error in one company leaves the others in the index. Raises `ValueError` once
+    more than `MAX_FAILED_SHARE` of the companies have had one.
     """
     raw = json.loads((directory / "company_tickers.json").read_bytes())
     identities = parse_ticker_map(raw)
@@ -238,53 +317,35 @@ def iter_companies(
     if not data_sets:
         logger.warning("No SEC statement data sets: total debt comes from standard tags alone.")
     sheets = read_balance_sheets(data_sets)
+    failures = _Failures(len(issuers))
     unsettled: list[tuple[_Issuer, TaggedDebt]] = []
     with ZipFile(directory / "companyfacts.zip") as archive:
         files = set(archive.namelist())
         for cik, listings in issuers.items():
             ticker = listings[0].ticker
-            filename = f"CIK{cik}.json"
-            payload = json.loads(archive.read(filename)) if filename in files else {}
-            annuals: list[AnnualFinancialStatement] = []
-            quarters: list[QuarterlyFinancialStatement] = []
-            reason = ""
+            market = markets.get(ticker) or MarketSnapshot(ticker=ticker, as_of_date=as_of)
+            # What stands for a company whose files break the code that reads them
+            issuer = _Issuer(listings, [], [], market, _UNREADABLE)
+            tags: TaggedDebt | None = None
             try:
-                annuals = parse_companyfacts_to_annual_statements(
-                    ticker=ticker, cik=cik, payload=payload, years=10
-                )
-                if annuals:
-                    quarters = parse_companyfacts_to_quarterly_statements(
-                        ticker=ticker, cik=cik, payload=payload, annual_statements=annuals
-                    )
-                else:
-                    reason = _no_annual_reason(payload)
-            except ValueError:
-                # Impossible figures in one company's filings must not stop the index of all others
-                logger.exception("The SEC facts of %s cannot be read", ticker)
-                annuals, quarters, reason = [], [], "unreadable_facts"
-            issuer = _Issuer(
-                listings,
-                annuals,
-                quarters,
-                markets.get(ticker) or MarketSnapshot(ticker=ticker, as_of_date=as_of),
-                reason,
-            )
-            if annuals:
-                newest, sheet = annuals[-1], sheets.get(cik)
-                tags = tagged_debt(payload, newest.period_end)
-                if sheet is not None:
-                    annuals[-1] = with_printed_cash(with_printed_debt(newest, sheet, tags), sheet)
-                if (
-                    sec is not None
-                    and is_current(newest.period_end, as_of)
-                    and not settles_debt(sheet, newest)
-                ):
-                    unsettled.append((issuer, tags))
-                    continue
-            yield issuer.screened()
+                filename = f"CIK{cik}.json"
+                payload = json.loads(archive.read(filename)) if filename in files else {}
+                issuer, tags = _read_issuer(listings, market, payload, sheets.get(cik))
+            except Exception as exc:
+                failures.add(ticker, exc)
+            if sec is not None and tags is not None:
+                unsettled.append((issuer, tags))
+            else:
+                yield _screened(issuer, failures)
     if sec is not None and unsettled:
         logger.info("Reading the 10-K balance sheets of %d companies.", len(unsettled))
-        statements = asyncio.run(_read_filings(sec, unsettled))
-        for (issuer, _), statement in zip(unsettled, statements, strict=True):
-            issuer.annuals[-1] = statement
-            yield issuer.screened()
+        asyncio.run(_read_filings(sec, unsettled, failures))
+        for issuer, _ in unsettled:
+            yield _screened(issuer, failures)
+    if failures.errors:
+        logger.warning(
+            "Unexpected errors in %d of %d companies: %s",
+            len(failures.errors),
+            len(issuers),
+            failures,
+        )

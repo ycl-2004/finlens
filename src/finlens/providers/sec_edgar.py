@@ -9,8 +9,9 @@ import math
 import re
 import threading
 import time
-from collections.abc import Sequence
-from datetime import date
+from collections.abc import Awaitable, Callable, Sequence
+from datetime import UTC, date, datetime
+from email.utils import parsedate_to_datetime
 from typing import Any, Literal, NamedTuple
 from xml.etree import ElementTree
 
@@ -1149,6 +1150,40 @@ def parse_ticker_map(raw: dict[str, Any]) -> dict[str, CompanyIdentity]:
     return mapping
 
 
+# The answers to an SEC request that a later attempt can change
+_ATTEMPTS = 3
+_RETRIED_STATUSES = frozenset({429, 500, 502, 503, 504})
+# No answer at all: too slow, unreachable, or hung up on
+_RETRIED_ERRORS = (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError)
+_MAX_RETRY_AFTER_SECONDS = 30.0
+
+
+def _retry_after(header: str) -> float | None:
+    """The seconds a `Retry-After` header asks for, which it gives as a number or a date."""
+    if header.isdecimal():
+        return float(header)
+    try:
+        return (parsedate_to_datetime(header) - datetime.now(UTC)).total_seconds()
+    except (TypeError, ValueError):  # no date, or one without a time zone
+        return None
+
+
+def _retry_wait(error: httpx.HTTPError, attempt: int) -> float | None:
+    """Seconds to wait after this attempt, None when another one would end the same way.
+
+    SEC's `Retry-After` counts, up to half a minute. Without one the wait is 1 s, then 2 s.
+    """
+    if isinstance(error, httpx.HTTPStatusError):
+        if error.response.status_code not in _RETRIED_STATUSES:
+            return None
+        asked = _retry_after(error.response.headers.get("Retry-After", ""))
+        if asked is not None:
+            return min(max(asked, 0.0), _MAX_RETRY_AFTER_SECONDS)
+    elif not isinstance(error, _RETRIED_ERRORS):
+        return None
+    return float(1 << (attempt - 1))
+
+
 class SecEdgarProvider:
     """Async SEC EDGAR client enforcing fair-access rate limiting and User-Agent headers."""
 
@@ -1159,6 +1194,7 @@ class SecEdgarProvider:
         rate_limit_rps: float = 8.0,
         timeout_seconds: float = 20.0,
         client: httpx.AsyncClient | None = None,
+        retry_sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         if not user_agent.strip():
             raise ValueError("SEC EDGAR requires a non-empty User-Agent header.")
@@ -1169,6 +1205,7 @@ class SecEdgarProvider:
         self._ticker_lock = asyncio.Lock()
         self._timeout = timeout_seconds
         self._external_client = client
+        self._retry_sleep = retry_sleep
         self._ticker_cache: dict[str, CompanyIdentity] | None = None
 
     async def throttle(self) -> None:
@@ -1180,16 +1217,33 @@ class SecEdgarProvider:
         if slot > now:
             await asyncio.sleep(slot - now)
 
+    async def send_with_retry(
+        self, send: Callable[[], Awaitable[httpx.Response]]
+    ) -> httpx.Response:
+        """One SEC request in up to three attempts, each waiting for a slot of its own."""
+        attempt = 1
+        while True:
+            await self.throttle()
+            try:
+                return (await send()).raise_for_status()
+            except httpx.HTTPError as exc:
+                wait = _retry_wait(exc, attempt)
+                if wait is None or attempt == _ATTEMPTS:
+                    raise
+                logger.warning("SEC request failed, next attempt in %.0f s: %r", wait, exc)
+                await self._retry_sleep(wait)
+            attempt += 1
+
     async def _get(self, url: str) -> httpx.Response:
-        await self.throttle()
         headers = {"User-Agent": self.user_agent, "Accept-Encoding": "gzip, deflate"}
-        if self._external_client is not None:
-            resp = await self._external_client.get(url, headers=headers, timeout=self._timeout)
-        else:
+
+        async def send() -> httpx.Response:
+            if self._external_client is not None:
+                return await self._external_client.get(url, headers=headers, timeout=self._timeout)
             async with httpx.AsyncClient(timeout=self._timeout, follow_redirects=True) as client:
-                resp = await client.get(url, headers=headers)
-        resp.raise_for_status()
-        return resp
+                return await client.get(url, headers=headers)
+
+        return await self.send_with_retry(send)
 
     async def _get_json(self, url: str) -> dict[str, Any]:
         data: dict[str, Any] = (await self._get(url)).json()

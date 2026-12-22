@@ -28,6 +28,16 @@ def daily_window(now: datetime, hour: int) -> tuple[datetime, datetime]:
     return due, due + timedelta(days=1)
 
 
+def retry_delay(failures: int) -> timedelta:
+    """The scheduler's wait after this many failed imports in a row: 30 minutes, doubled each time.
+
+    It ends at the daily cadence, so that a lasting fault does not download the bulk files more
+    often than a working server does.
+    """
+    # The exponent is bounded too: a large one overflows `timedelta`
+    return min(timedelta(minutes=30) * (1 << min(failures - 1, 6)), timedelta(days=1))
+
+
 def due_for_refresh(state: CatalogState, due: datetime) -> bool:
     if not state.companies or state.as_of_date is None:
         return True
@@ -98,6 +108,9 @@ class CatalogUpdater:
         self.task: asyncio.Task[None] | None = None
         self.scheduled = False
         self.on_publish: Callable[[], Awaitable[None]] | None = None
+        # Both live in this process alone, so a restarted server tries again at once
+        self.failures = 0  # failed imports in a row
+        self.retry_at: datetime | None = None  # the scheduler starts none before this
 
     def start(self, due: datetime | None = None) -> RefreshStatus:
         if self.task and not self.task.done():
@@ -125,25 +138,38 @@ class CatalogUpdater:
             if status.stage == "published" and self.on_publish:
                 await self.on_publish()
             status.state = "completed"
+            if status.stage != "busy":  # another process's import says nothing about success
+                self._forget_failures()
         except Exception as exc:
             logger.exception("Market refresh failed during %s", status.stage)
             status.state = "failed"
             status.error = (
                 f"{type(exc).__name__} during {status.stage}. Previous snapshot retained."
             )
+            self.failures += 1
+            self.retry_at = datetime.now(UTC) + retry_delay(self.failures)
         finally:
             status.finished_at = datetime.now(UTC)
 
+    def _forget_failures(self) -> None:
+        self.failures, self.retry_at = 0, None
+
     async def schedule(self) -> None:
-        """Retry failures after 30 minutes and recheck the clock after system sleep."""
+        """Wait longer after each failed import and recheck the clock after system sleep."""
         while True:
             due, upcoming = daily_window(datetime.now(UTC), self.hour)
             try:
                 state = await asyncio.to_thread(self.repo.state)
-                if due_for_refresh(state, due):
+                if not due_for_refresh(state, due):
+                    self._forget_failures()  # the check has been made, here or elsewhere
+                elif not self.retry_at or datetime.now(UTC) >= self.retry_at:
                     self.start(due)
                     if self.task:
                         await asyncio.shield(self.task)
             except Exception:
                 logger.exception("Cannot check market refresh deadline")
-            await asyncio.sleep(max(1, min(1800, (upcoming - datetime.now(UTC)).total_seconds())))
+            now = datetime.now(UTC)
+            wake = upcoming
+            if self.retry_at and now < self.retry_at < upcoming:
+                wake = self.retry_at
+            await asyncio.sleep(max(1, min(1800, (wake - now).total_seconds())))
