@@ -21,7 +21,13 @@ from finlens.api.deps import AppRuntime, serialize_run_state
 from finlens.config import Settings
 from finlens.domain.attribution import issuer_passages
 from finlens.domain.charts import price_history
-from finlens.domain.history import RefreshRejectedError, ReportRequest, validate_replacement
+from finlens.domain.history import (
+    CompanyFreshness,
+    RefreshRejectedError,
+    ReportPeriods,
+    ReportRequest,
+    validate_replacement,
+)
 from finlens.domain.schemas import (
     FilingChunk,
     MetricValue,
@@ -89,6 +95,27 @@ def test_peer_swap_fails_even_with_correct_claims(layout: str | None) -> None:
             assert score_expected_metrics(
                 expected_targets=targets, numeric_claims=sidecar, report_markdown=text
             ) == (0 if swapped else 4, 4)
+
+
+@pytest.mark.parametrize(
+    ("year_end", "quarter_end", "shown"),
+    [
+        ("2025-12-31", "2026-09-30", "2026-09-30"),
+        ("2026-09-30", "2026-09-30", "2026-09-30"),  # Q4 ends with the year
+        ("2025-12-31", "2014-09-30", None),  # the last quarters tagged, long superseded
+    ],
+)
+def test_a_quarter_before_the_latest_year_end_is_not_where_the_data_stops(
+    year_end: str, quarter_end: str, shown: str | None
+) -> None:
+    payload = {
+        "annual_history": {"JPM": [{"period_end": year_end}]},
+        "quarterly_history": {"JPM": [{"period_end": quarter_end}]},
+    }
+    freshness = CompanyFreshness(
+        ticker="JPM", catalog_fy_end=None, **ReportPeriods.read(payload, "JPM").model_dump()
+    )
+    assert freshness.model_dump(mode="json")["reported_quarter_end"] == shown
 
 
 @pytest.mark.parametrize("number", [0, 5, 50, 95, 99, 100])

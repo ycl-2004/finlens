@@ -123,7 +123,7 @@ export function NewReport({ tickers: initialTickers = "", question: initialQuest
         ) : null}
         {run.isError ? (
           <p role="alert" className="text-caution">
-            {run.error instanceof TypeError ? "The API does not answer. Nothing was started." : run.error.message}
+            {run.error instanceof TypeError ? "The API does not answer. Once it runs again, see Reports for whether this one was started." : run.error.message}
           </p>
         ) : null}
       </form>
