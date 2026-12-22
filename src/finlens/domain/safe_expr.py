@@ -22,13 +22,22 @@ _UNARY_OPS: dict[type[ast.unaryop], Callable[[float], float]] = {
     ast.USub: operator.neg,
 }
 
+
+def _round(x: float, digits: float = 0) -> float:
+    return round(x, int(digits))
+
+
+def _log(x: float) -> float:
+    return math.log(x)
+
+
 _SAFE_FUNCS: dict[str, Callable[..., float]] = {
-    "abs": lambda x: float(abs(x)),
-    "min": lambda *xs: float(min(xs)),
-    "max": lambda *xs: float(max(xs)),
-    "round": lambda x, n=0: float(round(x, int(n))),
-    "sqrt": lambda x: float(math.sqrt(x)),
-    "log": lambda x: float(math.log(x)),
+    "abs": abs,
+    "min": min,
+    "max": max,
+    "round": _round,
+    "sqrt": math.sqrt,
+    "log": _log,
 }
 
 
