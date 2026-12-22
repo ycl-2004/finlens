@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Coroutine
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
+import httpx
 import psycopg
 import typer
 from pydantic import ValidationError
@@ -77,6 +78,16 @@ def refresh_companies(
     console.print(
         f"{result.capitalize()} {counts.total:,} companies and {counts.ticker_count:,} tickers."
     )
+
+
+def _run_live(job: Coroutine[Any, Any, None], ticker: str) -> None:
+    """Run a command that reads live sources; an unreachable one ends in a message, not a trace."""
+    try:
+        asyncio.run(job)
+    except (ConnectionError, TimeoutError, httpx.HTTPError) as exc:
+        reason = str(exc) or type(exc).__name__
+        console.print(f"[red]Could not fetch the data for {ticker.upper()}:[/red] {reason}")
+        raise typer.Exit(code=1) from exc
 
 
 async def _run_snapshot(ticker: str, years: int) -> None:
@@ -202,7 +213,7 @@ def snapshot(
     years: int = typer.Option(5, "--years", "-y", min=1, max=10, help="Fiscal years to fetch."),
 ) -> None:
     """Run a live deterministic financial snapshot using SEC XBRL, yfinance, and FRED."""
-    asyncio.run(_run_snapshot(ticker, years))
+    _run_live(_run_snapshot(ticker, years), ticker)
 
 
 async def _run_ingest(ticker: str) -> None:
@@ -247,7 +258,7 @@ def ingest(
     ),
 ) -> None:
     """Download, section-chunk, embed, and index recent SEC filings for hybrid RAG."""
-    asyncio.run(_run_ingest(ticker))
+    _run_live(_run_ingest(ticker), ticker)
 
 
 def _validated(build: Callable[[], ReportRequest], usage: str) -> ReportRequest:

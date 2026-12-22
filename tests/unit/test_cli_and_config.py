@@ -204,6 +204,16 @@ def test_cli_snapshot_renders_dcf_ttm_skips_missing_debt_and_exits_on_empty(
     assert res_empty.exit_code == 1
     assert "No annual SEC XBRL statements found" in res_empty.output
 
+    # An unreachable source -> one line that names the reason, no traceback
+    async def _quote_outage(*args: object, **kwargs: object) -> MarketSnapshot:
+        raise ConnectionError("Yahoo Finance timed out. Retry later.")
+
+    monkeypatch.setattr(_FakeMarket, "fetch_market_snapshot", _quote_outage)
+    res_outage = runner.invoke(cli_main.app, ["snapshot", "NVDA"])
+    assert res_outage.exit_code == 1
+    assert isinstance(res_outage.exception, SystemExit)
+    assert "Yahoo Finance timed out" in res_outage.output
+
 
 @pytest.mark.unit
 def test_cli_analyze_compare_and_eval_validation(monkeypatch: pytest.MonkeyPatch) -> None:
