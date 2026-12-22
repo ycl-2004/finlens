@@ -8,6 +8,8 @@
 - [Company search and screening](api.md#company-search-and-screening)
 - [Company research without a report](#company-research-without-a-report)
 - [Forecasting](#forecasting)
+- [Checking a draft](#checking-a-draft)
+- [MCP server](#mcp-server)
 - [Refresh and retention](#refresh-and-retention)
 - [Access](#access)
 
@@ -29,6 +31,7 @@
 | `POST /api/valuation/dcf` | Recompute the DCF and sensitivity grid from given inputs |
 | `POST /api/valuation/dcf/scenarios` | Compare bear, base and bull forecasts against a shared balance sheet |
 | `POST /api/valuation/dcf/reverse` | Solve for constant annual FCF growth implied by a supplied price |
+| `POST /api/drafts/check` | Check the figures and citations of a text written elsewhere, without a model call |
 | `GET /api/runs`, `GET /api/runs/{run_id}`, `GET /api/runs/{run_id}/stream` | List, open, and replay archived runs; a replay sends the saved `trace` events, then `report`, `result` and `done` |
 | `GET /api/runs/active`, `GET /api/runs/{run_id}/status` | Recover running jobs and inspect progress, completion or failure |
 | `GET /api/runs/{run_id}/freshness` | Compare each company's latest annual period in the report with the local screener |
@@ -37,11 +40,11 @@
 | `GET /api/runs/{run_id}/export` | Download the saved report as Markdown |
 | `GET /api/llmops/metrics`, `GET /api/llmops/evals` | LLM call totals and the latest benchmark summary |
 | `GET /api/llmops/report-estimate` | What one verified report costs and how long it takes, from the latest full benchmark |
-| `GET /health` | Health check |
+| `GET /health` | That the process answers, and what a report needs: `database_reachable`, `company_index_published`, `company_index_checked_at`, `model_key_configured`, `sec_user_agent_placeholder`. It can take about 3 seconds when the database does not answer |
 
 ## Company search and screening
 
-Run `uv run finlens db-init` to initialize or update the schema, then `uv run finlens serve`. The server imports a missing snapshot on startup. The bulk importer reads the [SEC ticker directory](https://www.sec.gov/files/company_tickers.json), [SEC bulk company facts](https://www.sec.gov/search-filings/edgar-application-programming-interfaces), the last four published quarters of [SEC's Financial Statement Data Sets](https://www.sec.gov/data-research/sec-markets-data/financial-statement-data-sets) for the balance sheets as printed, the 10-K pages of companies whose debt those leave open, and the [Nasdaq stock screener](https://www.nasdaq.com/market-activity/stocks/screener). It processes one issuer at a time and publishes the results atomically. A failed import leaves the previous snapshot readable. Until the first snapshot is ready, search returns HTTP 503. Check `GET /api/companies/refresh/status` for progress.
+Run `uv run finlens db-init` to initialize or update the schema, then `uv run finlens serve`. The server imports a missing snapshot on startup. The bulk importer reads the [SEC ticker directory](https://www.sec.gov/files/company_tickers.json), [SEC bulk company facts](https://www.sec.gov/search-filings/edgar-application-programming-interfaces), the last four published quarters of [SEC's Financial Statement Data Sets](https://www.sec.gov/data-research/sec-markets-data/financial-statement-data-sets) for the balance sheets as printed, the 10-K pages of companies whose debt those leave open, and the [Nasdaq stock screener](https://www.nasdaq.com/market-activity/stocks/screener). It processes one issuer at a time and publishes the results atomically. An unexpected error in one company's files leaves that company without financials and the others in the index; once more than 1% of the companies have had one, the import stops. A failed import leaves the previous snapshot readable. Until the first snapshot is ready, search returns HTTP 503. Check `GET /api/companies/refresh/status` for progress.
 
 For an offline import, pass `--source-dir DIR` with `company_tickers.json`, `companyfacts.zip`, `nasdaq.json` (the stock screener JSON response) and the data sets under their SEC names (`2026q3.zip`). An offline import reads no filings, so the debt that the data sets leave open comes from standard tags. `as_of_date` is the UTC collection date taken from the modification time of `nasdaq.json`. Preserve it when copying files. Nasdaq does not supply an exchange timestamp in this export. Each issuer's `latest_fy_end` and metric periods are separate from the collection date.
 
@@ -117,15 +120,69 @@ The growth model returns `sensitivity_grid`. Exit methods return `exit_sensitivi
 
 For `POST /api/valuation/dcf/reverse`, use the base object with a positive `current_price`. Omit stages. The solver replaces any supplied constant growth rate and holds the terminal assumptions fixed, including terminal EBITDA for EV/EBITDA. It returns `implied_growth_rate` and `matched_price`. If no solution fits the open interval from −50% to +100% annual growth, both values are null with a warning. Invalid assumptions return HTTP 422.
 
+## Checking a draft
+
+`POST /api/drafts/check` applies the verifier's rules to a text that FinLens did not write: an agent's answer, a note, a translation of a report. It calls no model.
+
+```http
+POST /api/drafts/check
+{"draft": "NVDA FY2026 revenue was $215.94B at a gross margin of 71.07%.", "tickers": ["NVDA"]}
+```
+
+`tickers` names 1 to 4 companies and `draft` holds up to 100,000 characters. The figures are FinLens's own: the request cannot supply them. An unknown ticker returns HTTP 404, and HTTP 503 means that a data source did not answer or that the draft cites filing excerpts while the database is down.
+
+| Field | Meaning |
+| :--- | :--- |
+| `status` | `backed`: every figure and citation read was matched. `unbacked`: at least one was not. `nothing_checked`: the text holds no figure the check can read and no citation. `no_data`: none of the companies has figures |
+| `figures_checked`, `unbacked_figures` | The dollar amounts, percentages and multiples read in the text, and one line for each that equals no figure of its company |
+| `unread_numbers` | Numbers that look like an amount or a ratio but carry no `$`, `%`, `x` or a word for them (`315.94 billion`, `2.489`, `六成`). Nothing checked them |
+| `citations_checked`, `unbacked_citations` | The `[chunk_id]` citations in the text, and those that name no stored filing excerpt |
+| `tickers_without_data` | Companies for which no figure could be computed |
+| `data_errors` | Sources that failed, such as a missing live quote. A figure they would have backed is reported as unbacked |
+
+- **What a figure is compared with.** The latest fiscal year, the trailing twelve months, the valuation multiples, the DCF and the risk measures of the company, as `POST /api/companies/{ticker}/snapshot` returns them, and the text of the excerpts the draft cites. The rounding rules are those of a report's prose check.
+- **Earlier periods.** An amount or margin of an earlier year or quarter backs a figure only where its sentence, its table row or the header row of its table names that fiscal year (`FY2024`, `fiscal 2024`, `FY24`, `2024 财年`), and for a quarter's figure the quarter too (`Q3`, `third quarter`, `第三季度`). A company has about 300 such figures: compared with all of them at once, a wrong amount printed like `$31.4B` equalled one of them in 12% to 24% of 2,000 random cases at each of three companies.
+- **Which figures.** A snapshot at most an hour old is reused, so that a text written from figures fetched a few minutes ago is not held against a quote that has moved since. A snapshot fetched without a live quote is not reused.
+- **What `backed` does not say.** That a figure is the right metric or the right period for its sentence, or that the conclusion follows. [Known limitations](limitations.md) lists the chance of a wrong figure passing.
+
+## MCP server
+
+`uv run finlens mcp` serves the same data to an AI agent over the [Model Context Protocol](https://modelcontextprotocol.io), on stdin and stdout: the agent's client starts the command, so no port is opened and nothing runs while no agent is connected. For Claude Code:
+
+```bash
+claude mcp add --transport stdio finlens -- uv run --directory /path/to/finlens finlens mcp
+```
+
+The command reads `.env` from the directory it is started in, which `--directory` sets. It logs to stderr and calls no language model.
+
+| Tool | Returns | Needs |
+| :--- | :--- | :--- |
+| `company_snapshot` | Some 70 to 80 current figures of one company, each with unit, period, source identifier, date and formula | SEC, Yahoo, FRED |
+| `financial_history` | Up to 5 fiscal years or 8 quarters of statement amounts and margins with their XBRL tags; `fields` narrows the columns | SEC |
+| `price_history` | Adjusted closes sampled evenly over a window, with drawdown and the return against SPY, and the day of the deepest drawdown | Yahoo |
+| `value_dcf` | The base, bear and bull DCF, or one case with the caller's `wacc`, `fcf_growth_rate` or `terminal_growth_rate`; the sensitivity table and the growth today's price assumes | SEC, Yahoo, FRED |
+| `screen_companies` | Rows of the company index filtered and sorted as `GET /api/companies` does, with the matches counted by sector | Database |
+| `search_filings` | Passages of the latest 10-K, 10-Q and 8-K matching a query, each with its `chunk_id` | Database, SEC |
+| `read_filing_excerpts` | The stored text of up to 10 excerpts by `chunk_id` | Database |
+| `verify_draft` | The result of [checking a draft](#checking-a-draft) | SEC, Yahoo, FRED; the database for citations |
+| `list_reports`, `read_report` | Saved reports, and one report's text with what its check found | Database |
+
+- **Size.** For `NVDA` a snapshot is about 15 KB of JSON and five years of statements about 9 KB, against some 90 KB for the web client's snapshot of the same company.
+- **One fetch per company.** The tools about one company share a snapshot for five minutes, so a snapshot, its history and its valuation cost one round of requests. `fetched_at` says when it was taken.
+- **Failures.** A tool answers with an error the agent can read: an unknown ticker, an argument out of range, a data source that did not answer, or the database being down, with the commands that start it. The tools that need no database work without Docker.
+- **Filing search.** The first search of a company downloads and indexes its filings, as the first report does. It needs the database: without one, every session would download them again.
+- **The company index** is not updated by this command. `finlens serve` updates it daily and `finlens refresh-companies` on request.
+- **Reports** are not written by any tool: that takes `finlens analyze`, `finlens compare` or the web app.
+
 ## Refresh and retention
 
-**Market data.** While `finlens serve` is running, the scheduler checks the market every day at 10:00 UTC (18:00 in Taipei). Set `MARKET_REFRESH_HOUR_UTC` to an integer from 0 through 23 to change the hour. The next startup catches up once if a check was missed. A failed scheduled update is retried after about 30 minutes. The schedule covers the company directory, classifications, market caps and screening metrics. It never generates a report.
+**Market data.** While `finlens serve` is running, the scheduler checks the market every day at 10:00 UTC (18:00 in Taipei). Set `MARKET_REFRESH_HOUR_UTC` to an integer from 0 through 23 to change the hour. The next startup catches up once if a check was missed. After a failed scheduled update the scheduler waits 30 minutes, then 1, 2, 4, 8 and 16 hours, and from then on a day, until an update succeeds; a restart forgets the count and tries at once. The schedule covers the company directory, classifications, market caps and screening metrics. It never generates a report.
 
 Use `POST /api/companies/refresh` or `uv run finlens refresh-companies` for an immediate check. The API returns HTTP 202 and a `Location` to poll. An import downloads about 1.7 GB into temporary storage, reads from the filings themselves the 10-K balance sheets that the data sets cannot settle (639 companies in under 3 minutes on 2026-12-15), and publishes one snapshot in PostgreSQL. If both directories match, the SEC confirms its archive is unchanged and the index was computed by the installed code, only `checked_at` advances. A change to the code in `domain/` or in the SEC parsers, comments aside, makes the next check recompute the index, and `finlens serve` runs that check at startup. The snapshot's `as_of_date` remains the collection date. In spring most 10-Ks are newer than the latest data set, so reading the filings can take up to 20 minutes (estimated from that run; running analyses share the limit of 8 requests per second). A second request in the same process joins active work. A competing process receives a `busy` outcome.
 
-**Single company.** Call `POST /api/companies/NVDA/snapshot` to update charts and indicators from SEC, Yahoo and the configured rate source. This leaves the screener and report archive untouched. Concurrent requests for the same symbol share one fetch. Display `errors` and `worker_notes` alongside partial data. A quote outage leaves available SEC financials visible. The Yahoo adapter pauses new requests for 60 seconds after a timeout or explicit rate limit. When a valuation is available, send `dcf_results.NVDA.inputs` to `POST /api/valuation/dcf` for local recalculation.
+**Single company.** Call `POST /api/companies/NVDA/snapshot` to update charts and indicators from SEC, Yahoo and the configured rate source. An SEC request that times out, loses its connection or is answered with 429 or a 5xx status is sent up to three times, waiting as long as SEC's `Retry-After` asks, at most 30 seconds, or else 1 and then 2 seconds. This leaves the screener and report archive untouched. Concurrent requests for the same symbol share one fetch. Display `errors` and `worker_notes` alongside partial data. A quote outage leaves available SEC financials visible. The Yahoo adapter pauses new requests for 60 seconds after a timeout or explicit rate limit. When a valuation is available, send `dcf_results.NVDA.inputs` to `POST /api/valuation/dcf` for local recalculation.
 
-**Reports.** New analysis and manual regeneration can incur model charges. Use this sequence for report pages.
+**Reports.** New analysis and manual regeneration can incur model charges. Before any model call, a request that names a ticker missing from the company index is refused with HTTP 422, and one that arrives while the database is down or not initialised with HTTP 503. A report that is not ready for saving within `REPORT_TIME_LIMIT_SECONDS` (900 by default) fails with a message that says so; the command line has no such limit. When none of the companies has any data, the writer model is not called and the report is saved as flagged, with the failing sources named. Use this sequence for report pages.
 
 1. Start a new analysis with `POST /api/analyze?background=true` or `POST /api/compare?background=true`. Both default to waiting for a result. A background request returns HTTP 202, a `run_id` and a status URL in `Location`.
 2. Subscribe to `GET /api/runs/{run_id}/stream` or poll the status URL. Streaming a running job delivers its traces from the beginning. Closing the stream leaves the job running. After a page reload, `GET /api/runs/active` returns jobs in progress. A saved report can be reopened, replayed and exported without model calls.

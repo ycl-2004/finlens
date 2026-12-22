@@ -18,7 +18,7 @@ Settings are read from `.env`; [`.env.example`](../.env.example) lists all of th
 | `SEC_USER_AGENT` | All SEC calls | SEC requires an app name and a contact email, for example `FinLens you@example.com` |
 | `LLM_API_KEY` | `analyze`, `compare`, `eval`, API analysis routes | Defaults to DeepSeek (`deepseek-flash`) through its OpenAI-compatible API; any compatible endpoint works via `LLM_BASE_URL` |
 | [Node.js](https://nodejs.org) 24, or 22 from 22.22 on, with npm | The web client | Only to build or change `web/`; the CLI and the API do without |
-| Docker | `db-init`, `refresh-companies`, `ingest`, `analyze`, `compare`, `serve` | `snapshot` and `eval` run without the database |
+| Docker | `db-init`, `refresh-companies`, `ingest`, `analyze`, `compare`, `serve` | `snapshot` and `eval` run without the database; so do the tools of `mcp` that read live data |
 | `FRED_API_KEY` (optional) | 10-year Treasury rate for the DCF | Without it, FinLens uses a fixed 4.25% rate and labels it as a fallback in the output |
 
 Embeddings run locally with `BAAI/bge-small-en-v1.5` (384 dimensions), so no embedding API key is needed. `fastembed` downloads the model once into `~/.cache/fastembed`.
@@ -45,6 +45,12 @@ npm ci
 npm run typecheck
 npm test
 npm run build
+```
+
+A second CI job starts PostgreSQL with pgvector and runs `tests/integration`, without the tests that reach outside services (`test_live_providers.py`) or download the embedding model (`test_local_embeddings_pgvector.py`). Locally the same tests need the database of `docker compose up -d --wait`; they work in a database of their own, `finlens_integration_test`, and are skipped while PostgreSQL does not answer:
+
+```bash
+uv run pytest tests/integration --ignore=tests/integration/test_live_providers.py
 ```
 
 ## Web client
@@ -84,6 +90,7 @@ src/finlens/
 ├── agents/            # LangGraph multi-agent orchestration + Verifier node
 ├── evals/             # Golden dataset builder, source check, 3-way ablation runner, adversarial verifier suite
 ├── api/               # FastAPI REST + SSE routes
+├── mcp/               # MCP server: the runtime as tools for an AI agent, over stdio
 └── cli/               # Typer CLI commands
 ```
 
@@ -91,7 +98,7 @@ src/finlens/
 
 - `domain/` never imports `providers`, `storage`, `rag`, `agents`, `api`, `cli`, or any network, database or LLM SDK (`httpx`, `requests`, `psycopg`, `yfinance`, `openai`, `langchain`, `langgraph`).
 - `providers/` and `storage/` may import `domain/` and `config.py`, never `agents/`, `api/` or `cli/`.
-- `api/` and `cli/` only compose; business logic lives in `domain/` or `agents/`.
+- `api/`, `cli/` and `mcp/` only compose; business logic lives in `domain/` or `agents/`.
 
 ### Numeric integrity
 
@@ -115,7 +122,7 @@ As of 2026-12-22:
 | Area | State | Evidence |
 | :--- | :--- | :--- |
 | CLI and REST/SSE API | Implemented | Offline unit tests; PostgreSQL integration tests; live `snapshot`, `ingest`, `analyze`, `compare` and API runs on 2026-12-15 |
-| Offline quality gate | Passing | GitHub Actions on every push to `main`: ruff, format check, mypy, pytest |
+| Quality gate | Passing | GitHub Actions on every push to `main`: ruff, format check, mypy, pytest, the web client's checks, and the integration tests on PostgreSQL with pgvector |
 | Benchmark | Run 2026-12-22 | [`evals/results/latest_ablation.md`](../evals/results/latest_ablation.md) |
 | Benchmark source check | Run 2026-12-22 | [`evals/results/source_check.md`](../evals/results/source_check.md) |
 | SEC coverage | Counted 2026-12-22 | [SEC data coverage](data-coverage.md) |
@@ -123,4 +130,5 @@ As of 2026-12-22:
 | Market and report updates | Implemented | Live market import and single-company snapshot, simulated scheduled checks and PostgreSQL report refresh with replayed model responses |
 | Company charts, filing browser and forecasts | Implemented | NVDA live snapshot, prices and consensus, PostgreSQL filing search, offline valuation and verification tests |
 | Web UI | Company screener (with 16-metric numeric filters and thin-base outlier presets), company page (overview charts with daily zoom/keyboard inspection, DCF forecasts, the local filing browser and its reports), reports pages (start, live progress, reader with sources and figures, history) and status page | 74 Vitest unit tests; unit test of the API serving a built client; every page opened at 1440 and 390 pixels in headless Chrome on the 7,935-company index on 2026-12-22, with no error and nothing wider than the screen; the screener and the company page driven in Chromium (`ego-browser`) on live NVDA data on 2026-12-19; the forecasts of NVDA, KO, TSLA, JPM and AMZN driven in headless Chrome on live data, with every value per share equal to the API's, on 2026-12-19; six real reports started from the page and read in headless Chrome on 2026-12-22 (`KO` and its rewrite, `V` against `MA`, `JPM`, `NVDA` against `AMD` and `AVGO`, `TSLA`), all verified, in 83 to 153 seconds, indexing included, and for about $0.013 to $0.042 each at DeepSeek's peak prices, estimated from the logged token counts; a seventh stopped midway |
+| MCP server and draft check | Implemented | 14 offline unit tests on the benchmark's frozen figures; stdio sessions with the installed command on 2026-12-22: a screen, saved reports and filing excerpts read from the local database, and on live `NVDA` data the snapshot (77 figures), statement history, prices, DCF cases, filing search and draft checks, which passed a correct English text, a Chinese one and a cited excerpt and reported a wrong figure, an excerpt that does not exist and an earlier year's figure whose year was not named; `POST /api/drafts/check` on live `NVDA` and `AMD` data; the verifier replayed on the 321 recorded calls of the published benchmark run with no result changed |
 | Packaged release | None | Run from source |

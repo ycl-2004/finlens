@@ -178,6 +178,7 @@ Two limits matter when you read these numbers. The first setup has no access to 
 | `finlens eval` | Run the benchmark: about 20 minutes and $1.50 of model usage, or $3 in DeepSeek's peak hours |
 | `finlens check-sources` | Compare the benchmark data with the printed filings and rewrite `evals/results/source_check.md` |
 | `finlens openapi FILE` | Write the API contract as OpenAPI JSON |
+| `finlens mcp` | Serve the figures, the filing search and the draft check to an AI agent over MCP; no model call |
 
 Put `uv run` in front of each command and run it from the repository root. What the web app shows is also available over REST, with live progress as Server-Sent Events:
 
@@ -190,6 +191,16 @@ curl -X POST "http://127.0.0.1:8000/api/companies/NVDA/snapshot"
 ```
 
 The [API reference](docs/api.md) covers every route; the running server has interactive documentation at `/docs`.
+
+### Use it from an AI agent
+
+`finlens mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server: an agent such as Claude Code starts it and calls its ten tools to look up a company's figures, statement history, prices and DCF, to screen the company index, to search filings and to read saved reports. No tool calls a language model, so none costs anything. Register it once, with the path of this repository:
+
+```bash
+claude mcp add --transport stdio finlens -- uv run --directory /path/to/finlens finlens mcp
+```
+
+The tool `verify_draft` checks a text the agent wrote itself: every dollar amount, percentage and multiple has to equal a figure FinLens computed for that company, and every cited filing excerpt has to exist. The same check is `POST /api/drafts/check` for a program that speaks HTTP instead. [Tools, results and limits →](docs/api.md#mcp-server)
 
 ## Data and privacy
 
@@ -250,7 +261,7 @@ English, whatever language you ask in, because the verifier reads English text.
 | Document | Contents |
 | :--- | :--- |
 | [Architecture](docs/architecture.md) | Layers, report workflow, verification rules, market updates |
-| [API reference](docs/api.md) | Routes, screening queries, forecasting, refresh and retention |
+| [API reference](docs/api.md) | Routes, screening queries, forecasting, the draft check, the MCP server, refresh and retention |
 | [Benchmark](docs/benchmark.md) | Method, results, source check, how to run it |
 | [Data coverage](docs/data-coverage.md) | What SEC data gives for which companies, candidate sources |
 | [Known limitations](docs/limitations.md) | What is approximate, unchecked or missing |
@@ -268,6 +279,7 @@ src/finlens/
 ├── agents/       # LangGraph workflow, report runs, market updates
 ├── evals/        # Benchmark, source check, planted-error tests
 ├── api/          # FastAPI
+├── mcp/          # MCP server for AI agents
 └── cli/          # Command line
 web/              # React client
 tests/            # Offline unit tests, PostgreSQL integration tests
@@ -294,7 +306,7 @@ All planned pages of the web app are in place. The next step is using it for rea
 - **The verifier checks numbers and citations, not judgment.** Read a report's conclusions critically.
 - **Prices are unofficial.** They come from Yahoo Finance through `yfinance`, which can change or limit requests without notice.
 - **The DCF is simplified.** Financial companies, which include payment networks such as Visa, get none, and neither do companies with negative free cash flow or without debt or cash figures.
-- **Screening data is a daily snapshot.** It updates while `finlens serve` is running.
+- **Screening data is a daily snapshot.** It updates while `finlens serve` is running, or with `finlens refresh-companies`.
 
 The [full list](docs/limitations.md) explains the edge cases in debt, capex, revenue, stock splits and the text check.
 
