@@ -2132,17 +2132,6 @@
             ],
             "title": "Eps Diluted"
           },
-          "depreciation_and_amortization": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Depreciation And Amortization"
-          },
           "cost_of_revenue": {
             "anyOf": [
               {
@@ -2215,6 +2204,17 @@
             },
             "type": "object",
             "title": "Source Tags"
+          },
+          "depreciation_and_amortization": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Depreciation And Amortization"
           }
         },
         "additionalProperties": false,
@@ -4333,17 +4333,6 @@
             ],
             "title": "Eps Diluted"
           },
-          "depreciation_and_amortization": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Depreciation And Amortization"
-          },
           "cost_of_revenue": {
             "anyOf": [
               {
@@ -4538,6 +4527,10 @@
             "type": "number",
             "title": "Avg Cost Usd"
           },
+          "is_peak_price": {
+            "type": "boolean",
+            "title": "Is Peak Price"
+          },
           "typical_seconds": {
             "type": "integer",
             "title": "Typical Seconds"
@@ -4556,6 +4549,7 @@
         "type": "object",
         "required": [
           "avg_cost_usd",
+          "is_peak_price",
           "typical_seconds",
           "slow_seconds",
           "measured_on"

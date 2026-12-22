@@ -12,6 +12,7 @@ import numpy as np
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict
 
+from finlens.agents.llm_client import deepseek_price_factor
 from finlens.api.deps import AppRuntime
 from finlens.domain.schemas import LLMCallRecord
 
@@ -87,7 +88,8 @@ class ReportEstimate(BaseModel):
     """What a report cost and how long it took in the latest benchmark, to show before one starts."""
 
     model_config = ConfigDict(extra="forbid")
-    avg_cost_usd: float
+    avg_cost_usd: float  # at the price of this moment
+    is_peak_price: bool  # DeepSeek charges double right now
     typical_seconds: int  # half of the reports finished within this
     slow_seconds: int  # 95% of them did
     measured_on: date
@@ -98,9 +100,12 @@ async def report_estimate() -> ReportEstimate:
     """Average cost and duration of the benchmark's verified reports. Indexing filings is extra."""
     report = _latest_ablation()
     full = next(s for s in report["summaries"] if s["ablation_mode"] == "full_verified")
+    measured_at = datetime.fromisoformat(report["generated_at"])
+    then, now = deepseek_price_factor(measured_at), deepseek_price_factor(datetime.now(UTC))
     return ReportEstimate(
-        avg_cost_usd=full["avg_cost_usd"],
+        avg_cost_usd=round(full["avg_cost_usd"] / then * now, 6),
+        is_peak_price=now > 1,
         typical_seconds=round(full["p50_latency_ms"] / 1000),
         slow_seconds=round(full["p95_latency_ms"] / 1000),
-        measured_on=datetime.fromisoformat(report["generated_at"]).date(),
+        measured_on=measured_at.date(),
     )

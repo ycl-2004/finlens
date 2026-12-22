@@ -707,8 +707,6 @@ export interface components {
             diluted_shares?: number | null;
             /** Eps Diluted */
             eps_diluted?: number | null;
-            /** Depreciation And Amortization */
-            depreciation_and_amortization?: number | null;
             /** Cost Of Revenue */
             cost_of_revenue?: number | null;
             /** Interest Expense */
@@ -725,6 +723,8 @@ export interface components {
             source_tags?: {
                 [key: string]: string;
             };
+            /** Depreciation And Amortization */
+            depreciation_and_amortization?: number | null;
         };
         /** CatalogState */
         CatalogState: {
@@ -1417,8 +1417,6 @@ export interface components {
             diluted_shares?: number | null;
             /** Eps Diluted */
             eps_diluted?: number | null;
-            /** Depreciation And Amortization */
-            depreciation_and_amortization?: number | null;
             /** Cost Of Revenue */
             cost_of_revenue?: number | null;
             /** Interest Expense */
@@ -1472,6 +1470,8 @@ export interface components {
         ReportEstimate: {
             /** Avg Cost Usd */
             avg_cost_usd: number;
+            /** Is Peak Price */
+            is_peak_price: boolean;
             /** Typical Seconds */
             typical_seconds: number;
             /** Slow Seconds */

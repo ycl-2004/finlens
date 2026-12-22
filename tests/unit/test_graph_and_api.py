@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -786,16 +786,23 @@ def test_every_field_of_a_new_report_reaches_the_reader() -> None:
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("peak_now", [False, True])
 def test_the_price_of_a_report_comes_from_the_latest_benchmark(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, peak_now: bool
 ) -> None:
     from finlens.api.routes import llmops
 
     client = TestClient(create_app(runtime=_bare_runtime(None)), base_url="http://localhost")
     published = client.get("/api/llmops/evals").json()
     full = next(s for s in published["summaries"] if s["ablation_mode"] == "full_verified")
+    measured_at = datetime.fromisoformat(published["generated_at"])
+    # Measured off-peak, and shown at the price of the moment
+    monkeypatch.setattr(
+        llmops, "deepseek_price_factor", lambda at: 1 if at == measured_at or not peak_now else 2
+    )
     assert client.get("/api/llmops/report-estimate").json() == {
-        "avg_cost_usd": full["avg_cost_usd"],
+        "avg_cost_usd": pytest.approx(full["avg_cost_usd"] * (2 if peak_now else 1)),
+        "is_peak_price": peak_now,
         "typical_seconds": round(full["p50_latency_ms"] / 1000),
         "slow_seconds": round(full["p95_latency_ms"] / 1000),
         "measured_on": published["generated_at"][:10],
@@ -1076,8 +1083,19 @@ async def test_verifier_skipped_mode_planner_fallback_and_quant_risk_errors() ->
 async def test_llm_client_cost_json_extraction_error_logging_and_lru_eviction() -> None:
     from finlens.agents.llm_client import estimate_llm_cost_usd, extract_json_object
 
-    assert estimate_llm_cost_usd("deepseek-flash", 1_000_000, 1_000_000) == pytest.approx(0.42)
-    assert estimate_llm_cost_usd("unknown-model", 1_000_000, 1_000_000) == pytest.approx(1.30)
+    million = 1_000_000
+    tuesday, saturday = datetime(2026, 12, 22, tzinfo=UTC), datetime(2026, 12, 26, tzinfo=UTC)
+    for hour, factor in ((0, 1), (1, 2), (3, 2), (4, 1), (6, 2), (9, 2), (10, 1)):
+        at = tuesday.replace(hour=hour, minute=59)
+        cost = estimate_llm_cost_usd("deepseek-flash", million, million, at=at)
+        assert cost == pytest.approx(0.75 * factor), hour
+    at = saturday.replace(hour=2)
+    assert estimate_llm_cost_usd("deepseek-flash", million, 0, at=at) == pytest.approx(0.15)
+    cached = estimate_llm_cost_usd("deepseek-flash", million, 0, at=at, cached_tokens=900_000)
+    assert cached == pytest.approx(0.0177)
+    # Only DeepSeek has peak hours
+    at = tuesday.replace(hour=2)
+    assert estimate_llm_cost_usd("unknown-model", million, million, at=at) == pytest.approx(1.30)
 
     assert extract_json_object('Here you go:\n```json\n{"a": 1}\n```') == '{"a": 1}'
     assert extract_json_object('```\n{"b": 2}\n```') == '{"b": 2}'

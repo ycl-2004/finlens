@@ -21,26 +21,43 @@ from finlens.storage.llmops_repo import LLMOpsRepository
 T = TypeVar("T", bound=BaseModel)
 ModelTier = Literal["fast", "strong"]
 
-# Approximate per-1M token pricing (USD): (input_per_1m, output_per_1m)
+# USD per 1M tokens: (input, output)
 _MODEL_PRICING_PER_1M: dict[str, tuple[float, float]] = {
-    "deepseek-flash": (0.14, 0.28),
-    "deepseek-v4-pro": (0.55, 2.19),
+    # Off-peak, from https://api-docs.deepseek.com/quick_start/pricing on 2026-12-22
+    "deepseek-flash": (0.15, 0.60),
+    "deepseek-v4-pro": (0.66, 1.98),
     "gpt-4o-mini": (0.15, 0.60),
     "gpt-4o": (2.50, 10.00),
     "qwen-flash": (0.05, 0.20),
     "qwen-plus": (0.40, 1.20),
 }
+_CACHED_INPUT_PER_1M = {"deepseek-flash": 0.003, "deepseek-v4-pro": 0.022}
+_PEAK_HOURS_UTC = (range(1, 4), range(6, 10))
 
 
-def estimate_llm_cost_usd(model: str, prompt_tokens: int, completion_tokens: int) -> float:
-    """Estimate USD call cost from model pricing table."""
-    low = model.lower()
-    in_rate, out_rate = (0.30, 1.00)
-    for prefix, rates in _MODEL_PRICING_PER_1M.items():
-        if prefix in low:
-            in_rate, out_rate = rates
-            break
-    return round((prompt_tokens * in_rate + completion_tokens * out_rate) / 1_000_000.0, 6)
+def deepseek_price_factor(at: datetime) -> int:
+    """2 in DeepSeek's peak hours, else 1.
+
+    Chinese public holidays are off-peak all day, which is not known here: on those days the
+    estimate is too high.
+    """
+    at = at.astimezone(UTC)
+    return 2 if at.weekday() < 5 and any(at.hour in hours for hours in _PEAK_HOURS_UTC) else 1
+
+
+def estimate_llm_cost_usd(
+    model: str, prompt_tokens: int, completion_tokens: int, *, at: datetime, cached_tokens: int = 0
+) -> float:
+    """What a call made at `at` costs by the published prices. `cached_tokens` are in the prompt."""
+    known = next((name for name in _MODEL_PRICING_PER_1M if name in model.lower()), "")
+    in_rate, out_rate = _MODEL_PRICING_PER_1M.get(known, (0.30, 1.00))
+    cost = (
+        (prompt_tokens - cached_tokens) * in_rate
+        + cached_tokens * _CACHED_INPUT_PER_1M.get(known, in_rate)
+        + completion_tokens * out_rate
+    )
+    factor = deepseek_price_factor(at) if known in _CACHED_INPUT_PER_1M else 1
+    return round(cost * factor / 1_000_000.0, 6)
 
 
 def extract_json_object(raw_text: str) -> str:
@@ -162,7 +179,7 @@ class OpenAICompatLLMClient:
             kwargs["temperature"] = 0.1
             kwargs["response_format"] = {"type": "json_object"}
 
-        t0 = time.perf_counter()
+        t0, called_at = time.perf_counter(), datetime.now(UTC)
         try:
             resp = await self._get_client().chat.completions.create(**kwargs)
             latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
@@ -170,6 +187,8 @@ class OpenAICompatLLMClient:
             usage = resp.usage
             p_tok = int(usage.prompt_tokens) if usage and usage.prompt_tokens else 0
             c_tok = int(usage.completion_tokens) if usage and usage.completion_tokens else 0
+            # DeepSeek's own field: the part of the prompt it had in its cache
+            cached = int(getattr(usage, "prompt_cache_hit_tokens", None) or 0)
             await self._record_call(
                 LLMCallRecord(
                     run_id=run_id,
@@ -180,7 +199,9 @@ class OpenAICompatLLMClient:
                     prompt_tokens=p_tok,
                     completion_tokens=c_tok,
                     latency_ms=latency_ms,
-                    estimated_cost_usd=estimate_llm_cost_usd(model, p_tok, c_tok),
+                    estimated_cost_usd=estimate_llm_cost_usd(
+                        model, p_tok, c_tok, at=called_at, cached_tokens=min(cached, p_tok)
+                    ),
                     status="ok",
                     created_at=datetime.now(UTC),
                 )
