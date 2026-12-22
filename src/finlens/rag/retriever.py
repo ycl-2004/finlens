@@ -228,6 +228,7 @@ class HybridFilingRetriever:
         bm25_hits: list[FilingChunk] = []
 
         used_db = False
+        failure: Exception | None = None
         if self._repo is not None:
             try:
                 vector_hits = self._repo.search_vector(
@@ -243,11 +244,11 @@ class HybridFilingRetriever:
                     top_k=max(top_k * 3, 15),
                 )
                 used_db = bool(vector_hits or bm25_hits)
-            except Exception:
+            except Exception as exc:
                 logger.warning(
                     "Filing search in PostgreSQL failed; using the in-memory index", exc_info=True
                 )
-                used_db = False
+                used_db, failure = False, exc
 
         if not used_db:
             with self._lock:
@@ -258,6 +259,9 @@ class HybridFilingRetriever:
                 if (not norm_ticker or c.ticker.upper() == norm_ticker)
                 and (not norm_forms or c.filing_type in norm_forms)
             ]
+            if failure is not None and not filtered_pairs:
+                # Nothing found and nothing searched are different answers
+                raise failure
             if filtered_pairs:
                 q_arr = np.asarray(query_vec, dtype=np.float64)
                 q_norm = float(np.linalg.norm(q_arr))

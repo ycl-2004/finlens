@@ -292,6 +292,26 @@ class _RecordingDb:
         yield _RecordingConn(self.sql_log)
 
 
+class _BrokenDb:
+    @contextmanager
+    def connection(self) -> Iterator[_RecordingConn]:
+        raise ConnectionError("the database is down")
+        yield
+
+
+@pytest.mark.unit
+def test_a_failed_filing_search_is_not_an_empty_answer() -> None:
+    retriever = HybridFilingRetriever(
+        embedder=DeterministicHashEmbedder(dimension=64),
+        filing_repo=FilingRepository(cast(DatabaseManager, _BrokenDb())),
+    )
+    with pytest.raises(ConnectionError, match="database is down"):
+        retriever.retrieve("export control", ticker="NVDA")
+    # Excerpts kept in memory still answer
+    retriever.index_chunks([_chunk("NVDA:10-K:2025-02-26:Item1A:000", "NVDA", date(2025, 2, 26))])
+    assert len(retriever.retrieve("export control", ticker="NVDA")) == 1
+
+
 @pytest.mark.unit
 def test_ticker_filtered_vector_search_ranks_within_ticker_not_global_hnsw() -> None:
     db = _RecordingDb()

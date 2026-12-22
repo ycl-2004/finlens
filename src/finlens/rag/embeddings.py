@@ -7,6 +7,7 @@ import math
 import re
 import threading
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Protocol
 
 import numpy as np
@@ -82,7 +83,11 @@ class LocalFastEmbedProvider:
                 if self._model is None:
                     from fastembed import TextEmbedding
 
-                    self._model = TextEmbedding(model_name=self._model_name)
+                    # The library's default is the temp folder, which the system empties
+                    self._model = TextEmbedding(
+                        model_name=self._model_name,
+                        cache_dir=str(Path.home() / ".cache" / "fastembed"),
+                    )
         return self._model
 
     def embed_texts(self, texts: Sequence[str]) -> list[list[float]]:
