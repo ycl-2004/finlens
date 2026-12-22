@@ -50,7 +50,8 @@ This step needs [uv](https://docs.astral.sh/uv/), which also installs Python 3.1
 ```bash
 git clone https://github.com/ycl-2004/finlens.git
 cd finlens
-cp .env.example .env              # then put your own email in SEC_USER_AGENT, which the SEC asks for
+cp .env.example .env
+# The SEC asks for a contact: put your email in SEC_USER_AGENT in .env
 uv run finlens snapshot NVDA
 ```
 
