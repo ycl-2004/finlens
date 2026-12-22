@@ -15,6 +15,9 @@ from openai import OpenAI
 from finlens.config import Settings
 
 _WORD_RE = re.compile(r"[a-z0-9]+")
+# Excerpts per call of the local model. Each batch is padded to its longest text, so memory grows
+# with the batch: fastembed's default of 256 took 5 GB for filing text and ran at half the speed.
+_LOCAL_BATCH_SIZE = 8
 
 
 class EmbeddingProvider(Protocol):
@@ -87,7 +90,9 @@ class LocalFastEmbedProvider:
             return []
         model = self._get_model()
         # fastembed TextEmbedding.embed yields numpy arrays
-        raw_vecs = list(model.embed(list(texts)))  # type: ignore[attr-defined]
+        raw_vecs = list(
+            model.embed(list(texts), batch_size=_LOCAL_BATCH_SIZE)  # type: ignore[attr-defined]
+        )
         return [[float(x) for x in v.tolist()] for v in raw_vecs]
 
     def embed_query(self, query: str) -> list[float]:
