@@ -162,6 +162,9 @@ test("a citation opens the excerpt it names; one that was never retrieved is mar
   expect(sources.getByText(/Cited for: Export controls limit sales\./)).toBeTruthy();
   expect(sources.getByText(RISK)).toBeTruthy();
 
+  // The citation keeps the focus, so that Tab goes on from there
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Source 2" }));
+
   const invented = screen.getByRole("button", { name: /Source 3, not among/ });
   expect((invented as HTMLButtonElement).disabled).toBe(true);
 });
