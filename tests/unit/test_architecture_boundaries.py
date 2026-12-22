@@ -1,4 +1,4 @@
-"""Enforce the import boundaries in README.md, "Layout and dependency direction"."""
+"""Enforce the import boundaries in docs/development.md, "Layout and dependency direction"."""
 
 from __future__ import annotations
 
