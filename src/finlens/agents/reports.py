@@ -44,10 +44,20 @@ class ReportJob:
     task: asyncio.Task[None] | None = None
     changed: asyncio.Event = field(default_factory=asyncio.Event)
     traces: list[dict[str, Any]] = field(default_factory=list)
+    deadline: asyncio.Timeout | None = None
 
     @property
     def active(self) -> bool:
         return self.status.state in ("running", "saving")
+
+    def start_saving(self) -> None:
+        """Enter publication, which neither a cancel request nor the time limit interrupts.
+
+        A save cut short could still reach the database behind a job that says it failed.
+        """
+        self.status.state = "saving"
+        if self.deadline is not None:
+            self.deadline.reschedule(None)
 
     def record(self, event: dict[str, Any]) -> None:
         self.status.completed_steps.append(event["node"])
@@ -80,6 +90,7 @@ class ReportJobs:
         *,
         refresh_id: str | None,
         key: str | None,
+        time_limit_s: float | None = None,
     ) -> ReportJob:
         # Check all retained keys before coalescing with any active request.
         if key:
@@ -105,13 +116,20 @@ class ReportJobs:
         job = ReportJob(spec, info, {key} if key else set())
         self.recent[run_id] = job
         self.recent.move_to_end(run_id)
-        job.task = asyncio.create_task(self._run(job, execute))
+        job.task = asyncio.create_task(self._run(job, execute, time_limit_s))
         return job
 
-    async def _run(self, job: ReportJob, execute: Callable[[ReportJob], Awaitable[None]]) -> None:
+    async def _run(
+        self,
+        job: ReportJob,
+        execute: Callable[[ReportJob], Awaitable[None]],
+        time_limit_s: float | None,
+    ) -> None:
         status = job.status
         try:
-            await execute(job)
+            async with asyncio.timeout(time_limit_s) as deadline:
+                job.deadline = deadline
+                await execute(job)
             status.state = "completed"
         except asyncio.CancelledError:
             status.state = "cancelled"
@@ -121,11 +139,18 @@ class ReportJobs:
         except Exception as exc:
             logger.exception("Report %s failed", status.run_id)
             status.state = "failed"
-            status.error = (
-                "LLM_API_KEY is required for report generation."
-                if isinstance(exc, ValueError) and "LLM_API_KEY" in str(exc)
-                else "Report generation failed. Check the configured providers and archive."
-            )
+            # A provider's own TimeoutError is not this job running out of time
+            if job.deadline is not None and job.deadline.expired():
+                status.error = (
+                    f"Report generation reached its time limit of {time_limit_s:g} seconds "
+                    "and was stopped."
+                )
+            elif isinstance(exc, ValueError) and "LLM_API_KEY" in str(exc):
+                status.error = "LLM_API_KEY is required for report generation."
+            else:
+                status.error = (
+                    "Report generation failed. Check the configured providers and archive."
+                )
         finally:
             status.finished_at = datetime.now(UTC)
             job.changed.set()

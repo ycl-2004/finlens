@@ -5,14 +5,17 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager, suppress
+from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
+import psycopg
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, ConfigDict
 
 from finlens import __version__
 from finlens.api.deps import AppRuntime, build_runtime
@@ -31,6 +34,41 @@ _ORIGINS = [
 # The names a browser on this machine uses for the API. A page on another domain that points
 # its DNS at this machine sends that domain as Host and is refused before any route runs.
 LOCAL_HOSTS = ("localhost", "127.0.0.1", "[::1]")
+
+
+class Health(BaseModel):
+    """That the process answers, and what a report needs. No setting's value is given."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal["ok"]
+    version: str
+    database_reachable: bool
+    company_index_published: bool
+    company_index_checked_at: datetime | None
+    model_key_configured: bool
+    sec_user_agent_placeholder: bool
+
+
+async def _health(services: AppRuntime) -> Health:
+    reachable, index = False, None
+    if services.company_repo is not None:
+        try:
+            index = await asyncio.to_thread(services.company_repo.state)
+            reachable = True
+        except psycopg.errors.UndefinedTable:
+            reachable = True  # the server answers; `finlens db-init` has not run
+        except psycopg.Error:
+            pass  # unreachable is the answer
+    return Health(
+        status="ok",
+        version=__version__,
+        database_reachable=reachable,
+        company_index_published=index is not None and index.companies > 0,
+        company_index_checked_at=index.checked_at if index else None,
+        model_key_configured=services.settings.model_key_configured,
+        sec_user_agent_placeholder=services.settings.sec_user_agent_is_placeholder,
+    )
 
 
 def _check_origin(request: Request) -> None:
@@ -127,8 +165,8 @@ def create_app(
     app.include_router(llmops_router)
 
     @app.get("/health")
-    async def health() -> dict[str, str]:
-        return {"status": "ok", "version": __version__}
+    async def health() -> Health:
+        return await _health(services)
 
     if web_dist is not None and (web_dist / "index.html").is_file():
         _serve_web(app, web_dist)  # last: its catch-all route must not shadow the ones above

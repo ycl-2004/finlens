@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
+import logging
 import time
 from collections import deque
 from collections.abc import Callable
@@ -17,6 +17,8 @@ from pydantic import BaseModel
 from finlens.config import Settings
 from finlens.domain.schemas import LLMCallRecord
 from finlens.storage.llmops_repo import LLMOpsRepository
+
+logger = logging.getLogger(__name__)
 
 T = TypeVar("T", bound=BaseModel)
 ModelTier = Literal["fast", "strong"]
@@ -116,12 +118,15 @@ class OpenAICompatLLMClient:
 
     def _get_client(self) -> AsyncOpenAI:
         if self._client is None:
-            if not self._settings.llm_api_key.strip():
+            if not self._settings.model_key_configured:
                 raise ValueError("LLM_API_KEY is required for live LLM calls.")
             self._client = AsyncOpenAI(
                 api_key=self._settings.llm_api_key.strip(),
                 base_url=self._settings.llm_base_url.strip(),
                 timeout=90.0,
+                # One retry rides out a dropped connection, a 429 or a 5xx. Each further one can
+                # add a whole timeout on a hanging provider, and the call may be billed again.
+                max_retries=1,
             )
         return self._client
 
@@ -137,8 +142,21 @@ class OpenAICompatLLMClient:
     async def _record_call(self, record: LLMCallRecord) -> None:
         self._records.append(record)
         if self._repo is not None:
-            with contextlib.suppress(Exception):
-                await asyncio.to_thread(self._repo.log_call, record)
+            # Shielded: a report that is stopped or out of time still logs what it asked for
+            await asyncio.shield(asyncio.to_thread(self._write_log, self._repo, record))
+
+    @staticmethod
+    def _write_log(repo: LLMOpsRepository, record: LLMCallRecord) -> None:
+        # The call log is telemetry: failing to write it must not fail the report
+        try:
+            repo.log_call(record)
+        except Exception as exc:
+            logger.warning(
+                "The %s call of run %s was not written to llm_call_logs: %s",
+                record.node_name,
+                record.run_id,
+                exc,
+            )
 
     async def _invoke(
         self,
@@ -180,52 +198,53 @@ class OpenAICompatLLMClient:
             kwargs["response_format"] = {"type": "json_object"}
 
         t0, called_at = time.perf_counter(), datetime.now(UTC)
+
+        def record(
+            status: Literal["ok", "error"],
+            *,
+            prompt: int = 0,
+            completion: int = 0,
+            cached: int = 0,
+            error: str | None = None,
+        ) -> LLMCallRecord:
+            return LLMCallRecord(
+                run_id=run_id,
+                node_name=node_name,
+                provider="deepseek" if is_deepseek else "openai_compat",
+                model=model,
+                tier=tier,
+                prompt_tokens=prompt,
+                completion_tokens=completion,
+                latency_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+                estimated_cost_usd=estimate_llm_cost_usd(
+                    model, prompt, completion, at=called_at, cached_tokens=cached
+                ),
+                status=status,
+                error_message=error,
+                created_at=datetime.now(UTC),
+            )
+
         try:
             resp = await self._get_client().chat.completions.create(**kwargs)
-            latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
             content = resp.choices[0].message.content or ""
             usage = resp.usage
             p_tok = int(usage.prompt_tokens) if usage and usage.prompt_tokens else 0
             c_tok = int(usage.completion_tokens) if usage and usage.completion_tokens else 0
             # DeepSeek's own field: the part of the prompt it had in its cache
             cached = int(getattr(usage, "prompt_cache_hit_tokens", None) or 0)
+        except asyncio.CancelledError:
+            # The provider may still bill it; what it used is not known
             await self._record_call(
-                LLMCallRecord(
-                    run_id=run_id,
-                    node_name=node_name,
-                    provider="deepseek" if is_deepseek else "openai_compat",
-                    model=model,
-                    tier=tier,
-                    prompt_tokens=p_tok,
-                    completion_tokens=c_tok,
-                    latency_ms=latency_ms,
-                    estimated_cost_usd=estimate_llm_cost_usd(
-                        model, p_tok, c_tok, at=called_at, cached_tokens=min(cached, p_tok)
-                    ),
-                    status="ok",
-                    created_at=datetime.now(UTC),
-                )
-            )
-            return content
-        except Exception as exc:
-            latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-            await self._record_call(
-                LLMCallRecord(
-                    run_id=run_id,
-                    node_name=node_name,
-                    provider="deepseek" if is_deepseek else "openai_compat",
-                    model=model,
-                    tier=tier,
-                    prompt_tokens=0,
-                    completion_tokens=0,
-                    latency_ms=latency_ms,
-                    estimated_cost_usd=0.0,
-                    status="error",
-                    error_message=str(exc)[:300],
-                    created_at=datetime.now(UTC),
-                )
+                record("error", error="Cancelled before an answer: stopped, or out of time.")
             )
             raise
+        except Exception as exc:
+            await self._record_call(record("error", error=str(exc)[:300]))
+            raise
+        await self._record_call(
+            record("ok", prompt=p_tok, completion=c_tok, cached=min(cached, p_tok))
+        )
+        return content
 
     async def complete_json(
         self,

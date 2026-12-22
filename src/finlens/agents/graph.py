@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 import uuid
 from collections.abc import AsyncIterator
 from typing import Any, cast
@@ -16,8 +17,9 @@ from finlens.agents.nodes.planner import run_planner_node
 from finlens.agents.nodes.quant_risk import run_quant_risk_node
 from finlens.agents.nodes.synthesizer import run_synthesizer_node
 from finlens.agents.nodes.verifier import run_verifier_node
-from finlens.agents.state import FinLensState
-from finlens.domain.schemas import AnalysisPlan
+from finlens.agents.state import FinLensState, data_tool_errors
+from finlens.domain.schemas import AnalysisPlan, NodeTraceEvent
+from finlens.domain.verifier import covered
 from finlens.providers.protocols import FinancialDataProvider, MacroProvider, MarketDataProvider
 from finlens.providers.sec_filings import SecFilingTextProvider
 from finlens.rag.retriever import HybridFilingRetriever
@@ -28,6 +30,45 @@ def _route_after_verifier(state: FinLensState) -> str:
     if verification is not None and verification.status == "needs_revision":
         return "revise"
     return "done"
+
+
+def _no_company_data(state: FinLensState) -> bool:
+    """True when no company asked about has a figure of its own, as the verifier counts them."""
+    metrics = state.get("ground_truth_metrics") or {}
+    return covered(metrics).isdisjoint(t.upper() for t in state["plan"].tickers)
+
+
+def _no_data_draft(state: FinLensState) -> dict[str, object]:
+    """The text of a report that has nothing to analyse, in place of a paid model call."""
+    t0 = time.perf_counter()
+    tickers = ", ".join(state["plan"].tickers)
+    # "fundamentals(NVDA): reason" names its source before the colon; the reasons stay in `errors`
+    sources = list(dict.fromkeys(e.split(":", 1)[0] for e in data_tool_errors(state)))
+    summary = f"No company data could be loaded for {tickers}, so no analysis was written."
+    failed = (
+        f"Failing sources: {', '.join(sources)}."
+        if sources
+        else "No source reported an error, but none returned a figure."
+    )
+    advice = (
+        "The writer model was not called. Check the ticker and the data sources, then generate "
+        "the report again."
+    )
+    return {
+        "executive_summary": summary,
+        "report_markdown": "\n\n".join(["## No data", summary, failed, advice]),
+        "numeric_claims": [],
+        "citation_claims": [],
+        "trace_events": [
+            NodeTraceEvent(
+                node="synthesizer",
+                status="completed",
+                latency_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+                summary="No company data: the writer model was not called",
+                details={"model_called": False, "failed_sources": sources},
+            )
+        ],
+    }
 
 
 class FinLensOrchestrator:
@@ -97,9 +138,15 @@ class FinLensOrchestrator:
             )
 
         async def synthesizer_node(state: FinLensState) -> dict[str, object]:
+            if _no_company_data(state):
+                return _no_data_draft(state)
             return await run_synthesizer_node(state, llm_client=self._llm)
 
         async def verifier_node(state: FinLensState) -> dict[str, object]:
+            if _no_company_data(state):
+                # Flagged even when no check was asked for: there is nothing to rely on. Excerpts
+                # are left out, or the check would send the fixed text back for citing none.
+                state = {**state, "enable_verifier": True, "retrieved_chunks": []}
             return await run_verifier_node(state, max_revisions=self._max_revisions)
 
         builder.add_node("planner", planner_node)

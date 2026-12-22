@@ -1160,6 +1160,29 @@ export interface components {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
         };
+        /**
+         * Health
+         * @description That the process answers, and what a report needs. No setting's value is given.
+         */
+        Health: {
+            /**
+             * Status
+             * @constant
+             */
+            status: "ok";
+            /** Version */
+            version: string;
+            /** Database Reachable */
+            database_reachable: boolean;
+            /** Company Index Published */
+            company_index_published: boolean;
+            /** Company Index Checked At */
+            company_index_checked_at: string | null;
+            /** Model Key Configured */
+            model_key_configured: boolean;
+            /** Sec User Agent Placeholder */
+            sec_user_agent_placeholder: boolean;
+        };
         /** LiveSnapshot */
         LiveSnapshot: {
             /** Ticker */
@@ -2668,9 +2691,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: string;
-                    };
+                    "application/json": components["schemas"]["Health"];
                 };
             };
         };

@@ -126,6 +126,31 @@ class AppRuntime:
             return False
         return True
 
+    async def check_paid_request(self, tickers: list[str]) -> None:
+        """Refuse, before any model call, a report that could not be kept or names no listed company.
+
+        The lookup of the tickers is also the check that the database answers.
+        """
+        if self.company_repo is None:
+            return
+        try:
+            # A listed symbol has an entry, with or without an annual period
+            _, listed = await asyncio.to_thread(self.company_repo.annual_periods, tickers)
+        except CatalogUnavailableError:
+            return  # no index to check against yet: SEC decides when the report runs
+        except psycopg.Error as exc:
+            logger.warning("Report not started, the database check failed: %s", exc)
+            raise HTTPException(
+                503,
+                "Database unavailable or not initialised (finlens db-init), so the report could "
+                "not be saved. Nothing was started.",
+            ) from exc
+        unknown = [ticker for ticker in tickers if ticker not in listed]
+        if unknown:
+            raise HTTPException(
+                422, f"Not in the company index: {', '.join(unknown)}. Nothing was started."
+            )
+
     async def refresh_base(self, run_id: str) -> dict[str, Any] | None:
         """Check the durable copy before starting a potentially billable refresh."""
         repo = self.run_repo
@@ -173,14 +198,18 @@ class AppRuntime:
             payload["started_at"] = (
                 job.status.started_at.isoformat() if job.status.started_at else None
             )
-            job.status.state = "saving"
+            job.start_saving()
             if prior is None:
                 job.status.archived = await self.save_run(payload)
             else:
                 job.status.archived = await self._replace_report(prior, payload)
 
         return self.jobs.start(
-            spec, execute, refresh_id=prior["run_id"] if prior else None, key=key
+            spec,
+            execute,
+            refresh_id=prior["run_id"] if prior else None,
+            key=key,
+            time_limit_s=self.settings.report_time_limit_seconds,
         )
 
     async def _replace_report(self, prior: dict[str, Any], payload: dict[str, Any]) -> bool:

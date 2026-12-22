@@ -137,6 +137,7 @@ async def _submit(
     stream: bool = False,
     prior: dict[str, Any] | None = None,
 ) -> Response:
+    await runtime.check_paid_request(spec.tickers)
     try:
         job = runtime.launch_report(spec, prior=prior, key=key, stream=stream or background)
     except ReportConflictError as exc:

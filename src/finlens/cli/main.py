@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from collections.abc import Callable, Coroutine
 from pathlib import Path
 from typing import Annotated, Any
@@ -15,7 +16,7 @@ from pydantic import ValidationError
 from rich.console import Console
 from rich.table import Table
 
-from finlens.config import get_settings
+from finlens.config import configure_logging, get_settings
 from finlens.domain.history import ReportRequest
 from finlens.domain.ratios import compute_financial_ratios, compute_ttm_and_quarterly_metrics
 from finlens.domain.risk import compute_risk_metrics
@@ -36,6 +37,7 @@ app = typer.Typer(
     no_args_is_help=True,
 )
 console = Console()
+logger = logging.getLogger(__name__)
 
 
 @app.command("db-init")
@@ -351,8 +353,14 @@ def serve(
 
     from finlens.api.app import create_app
 
+    settings = get_settings()
+    configure_logging(settings.log_level)
+    for warning in settings.setup_warnings():
+        logger.warning(warning)
+
     application = create_app(schedule_market=True, extra_hosts=[host], web_dist=web_dist)
-    uvicorn.run(application, host=host, port=port)
+    # Without a log config of its own, uvicorn's lines go through the handler set up above
+    uvicorn.run(application, host=host, port=port, log_config=None)
 
 
 @app.command("openapi")
