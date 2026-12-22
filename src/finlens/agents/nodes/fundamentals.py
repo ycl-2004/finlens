@@ -27,6 +27,7 @@ from finlens.domain.valuation import (
     compute_valuation_multiples,
     derive_dcf_inputs,
     forecast_seed,
+    quote_metrics,
 )
 from finlens.providers.protocols import FinancialDataProvider, MacroProvider, MarketDataProvider
 
@@ -85,6 +86,10 @@ async def _analyze_one_ticker_fundamentals(
         if ttm_summary.quarters_included:
             notes.append(f"TTM quarters: {', '.join(ttm_summary.quarters_included)}")
         notes.extend(ttm_summary.warnings)
+
+    if snapshot is not None:
+        for k, mv in quote_metrics(snapshot).items():
+            metrics[f"{canonical_tk}:{k}"] = mv
 
     ratios = None
     if annuals:
@@ -163,6 +168,9 @@ async def _analyze_one_ticker_fundamentals(
                 f"growth={plan.inputs.fcf_growth_rate * 100:.1f}%, Rf={rf.rate * 100:.2f}%)"
             )
 
+    # Quarters that stop before the latest fiscal year are no "last eight quarters"
+    if annuals and quarters and quarters[-1].period_end < annuals[-1].period_end:
+        quarters = []
     return (
         metrics,
         dcf_res,

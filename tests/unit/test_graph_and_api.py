@@ -553,6 +553,52 @@ async def test_fundamentals_wacc_discloses_default_beta_when_spy_missing() -> No
     assert "default beta of 1.1" in str(seed_without_spy.notes)
 
 
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("has_annuals", "quarter_end", "charted"),
+    [
+        (False, None, 0),  # XOM: the quote stands without a statement
+        (True, date(2024, 9, 30), 0),  # quarters that stop before the latest 10-K
+        (True, date(2025, 4, 27), 1),
+    ],
+)
+async def test_a_company_page_shows_the_quote_and_only_current_quarters(
+    has_annuals: bool, quarter_end: date | None, charted: int
+) -> None:
+    from finlens.agents.nodes.fundamentals import _analyze_one_ticker_fundamentals
+
+    class _Sec(_FakeSecProvider):
+        async def fetch_all_statements(
+            self, ticker: str, *, years: int = 5, quarters: int = 8
+        ) -> tuple[
+            CompanyIdentity, list[AnnualFinancialStatement], list[QuarterlyFinancialStatement]
+        ]:
+            identity, annuals, rows = await super().fetch_all_statements(ticker)
+            if quarter_end:
+                quarter = QuarterlyFinancialStatement(
+                    ticker="NVDA",
+                    cik=identity.cik,
+                    fiscal_year=2026,
+                    fiscal_quarter="Q1",
+                    period_end=quarter_end,
+                    filed_date=quarter_end,
+                    revenue=44e9,
+                )
+                rows = [quarter]
+            return identity, annuals if has_annuals else [], rows
+
+    metrics, _, _, history, _ = await _analyze_one_ticker_fundamentals(
+        "NVDA",
+        sec_provider=_Sec(),
+        market_provider=_FakeMarketProvider(),
+        macro_provider=_FakeMacroProvider(),
+        spy_bars=[],
+    )
+    assert metrics["NVDA:current_price_usd"].value == 134.4
+    assert metrics["NVDA:market_cap_usd"].value == 3_300_000_000_000.0
+    assert len(history.quarterly) == charted
+
+
 class _FakeRunRepo:
     def __init__(self, *, fail: bool = False) -> None:
         self.fail = fail

@@ -269,7 +269,7 @@ def compute_financial_ratios(statements: list[AnnualFinancialStatement]) -> Rati
             "operating_income + abs(depreciation_and_amortization)",
             "",
         )
-        ebitda_margin = _safe_div(ebitda, latest.revenue)
+        ebitda_margin = _safe_div(ebitda, positive_rev)
         if ebitda_margin is not None:
             record(
                 "ebitda_margin_pct",
@@ -651,14 +651,14 @@ def compute_ttm_and_quarterly_metrics(
             "(ttm_net_income / ttm_revenue) * 100",
             "Missing net_income or non-positive revenue in the last 4 quarters; TTM net margin omitted.",
         )
-        ttm_fcfm = _safe_div(ttm_fcf, ttm_rev)
+        ttm_fcfm = _safe_div(ttm_fcf, positive_ttm_rev)
         add_metric(
             "ttm_fcf_margin_pct",
             None if ttm_fcfm is None else ttm_fcfm * 100.0,
             "pct",
             ttm_period,
             "(ttm_free_cash_flow / ttm_revenue) * 100",
-            "Missing FCF or revenue in one of the last 4 quarters; TTM FCF margin omitted.",
+            "Missing FCF or non-positive revenue in the last 4 quarters; TTM FCF margin omitted.",
         )
 
     return TTMSummary(

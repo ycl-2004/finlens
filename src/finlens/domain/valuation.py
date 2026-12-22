@@ -453,6 +453,30 @@ def market_cap_metric(
     )
 
 
+def quote_metrics(
+    market: MarketSnapshot, market_source: Literal["yfinance", "nasdaq"] = "yfinance"
+) -> dict[str, MetricValue]:
+    """The price and the market cap of the quote itself: they need no financial statement."""
+    metrics: dict[str, MetricValue] = {}
+    if market.current_price is not None:
+        metrics["current_price_usd"] = MetricValue(
+            name="current_price_usd",
+            value=round(market.current_price, 2),
+            unit="USD",
+            period="SPOT",
+            provenance=Provenance(
+                source=market_source,
+                identifier=f"{market_source}:{market.ticker}:current_price:{market.as_of_date.isoformat()}",
+                as_of_date=market.as_of_date,
+            ),
+        )
+    if market.market_cap is not None and market.market_cap > 0.0:
+        metrics["market_cap_usd"] = market_cap_metric(
+            market, market.market_cap, market_source, None
+        )
+    return metrics
+
+
 def compute_valuation_multiples(
     statement: AnnualFinancialStatement,
     market: MarketSnapshot,
@@ -462,13 +486,12 @@ def compute_valuation_multiples(
     market_source: Literal["yfinance", "nasdaq"] = "yfinance",
 ) -> dict[str, MetricValue]:
     """Compute FY & TTM valuation multiples, yields, and EV/Sales/FCF/P-B ratios."""
-    metrics: dict[str, MetricValue] = {}
+    metrics = quote_metrics(market, market_source)
     period = f"FY{statement.fiscal_year}"
 
     market_cap = (
         market.market_cap if market.market_cap is not None and market.market_cap > 0.0 else None
     )
-    market_cap_formula: str | None = None
     if (
         market_cap is None
         and market.current_price is not None
@@ -477,24 +500,8 @@ def compute_valuation_multiples(
         and statement.diluted_shares > 0.0
     ):
         market_cap = market.current_price * statement.diluted_shares
-        market_cap_formula = "current_price * diluted_shares"
-
-    if market.current_price is not None:
-        metrics["current_price_usd"] = MetricValue(
-            name="current_price_usd",
-            value=round(market.current_price, 2),
-            unit="USD",
-            period="SPOT",
-            provenance=Provenance(
-                source=market_source,
-                identifier=f"{market_source}:{statement.ticker}:current_price:{market.as_of_date.isoformat()}",
-                as_of_date=market.as_of_date,
-            ),
-        )
-    if market_cap is not None:
-        mcap_source: ProvenanceSource = market_source if market_cap_formula is None else "computed"
         metrics["market_cap_usd"] = market_cap_metric(
-            market, market_cap, mcap_source, market_cap_formula
+            market, market_cap, "computed", "current_price * diluted_shares"
         )
 
     if market_cap is not None and statement.net_income is not None and statement.net_income > 0.0:
