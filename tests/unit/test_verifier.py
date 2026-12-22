@@ -249,6 +249,10 @@ def test_prose_display_rounding_matches_ledger_to_the_last_printed_digit(
         # A drawdown nearby says nothing about the direction of a return
         ("It returned 52.22% to the DCF value after a drawdown of 37.73%.", 1),
         ("The value grew 52.22% despite lower demand.", 1),  # a rise stated on the figure
+        # unless the figure has a direction of its own
+        ("It lost 52.22% with a drawdown of 37.73%.", 0),
+        ("It was a negative 52.22% with a drawdown of 37.73%.", 0),
+        ("The DCF implies a 52.22% shortfall to the current price.", 0),
     ],
 )
 def test_prose_states_negative_metrics_as_magnitude_with_a_decline_word(
@@ -584,6 +588,7 @@ def _peer_findings(prose: str, chunks: Sequence[FilingChunk] = ()) -> Verificati
         ("AMD's volatility versus SPY was 42.35%.", 1),  # NVDA's
         ("AMD's volatility relative to the broader market was 42.35%.", 1),
         ("AMD's volatility was 71.07% versus 42.35%.", 0),  # the other company, unnamed
+        ("AMD's volatility of 71.07% compares with the market leader's 42.35%.", 0),
         # Written without spaces around the ticker and the figure
         ("AMD的波动率为71.07%。NVDA的波动率为42.35%。", 0),
         ("AMD的波动率为42.35%。NVDA的波动率为71.07%。", 2),
@@ -603,6 +608,11 @@ def test_a_figure_belongs_to_the_company_its_words_name(prose: str, unbacked: in
         ("[AMZN:10-Q:2026-10-30:Item1:000, AMZN:10-Q:2026-10-30:Item9:001]", 1),
         ("(AMZN:10-K:2026-10-30:Item1:000)", 1),
         ("[amzn:10-k:2026-10-30:Item1:000]", 1),
+        # Punctuation and Markdown around an id are no part of it
+        ("**AMZN:10-Q:2026-10-30:Item1:000**: strong", 0),
+        ("[`AMZN:10-Q:2026-10-30:Item1:000`]", 0),
+        ("[AMZN:10-Q:2026-10-30:Item1:000, 001]", 1),  # cut short, so nobody can look it up
+        ("[AMZN:10-Q:2026-10-30:Item1:000, Item9:001]", 1),
     ],
 )
 def test_every_chunk_id_in_the_prose_has_to_be_a_retrieved_one(

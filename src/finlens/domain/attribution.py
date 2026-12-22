@@ -30,7 +30,8 @@ _BESIDE = {"above", "below"}
 _CONTRAST_RE = re.compile(_CONTRAST, re.IGNORECASE)
 # A yardstick that is no company: "AMD's volatility versus SPY was 71.07%" is still about AMD
 _YARDSTICK_RE = re.compile(
-    r"\s*(?:(?:the|its|a)\s+)?(?:(?:broader|overall|wider)\s+)?(?:SPY|S&P|market|index|benchmark)\b",
+    r"\s*(?:(?:the|its|a)\s+)?(?:(?:broader|overall|wider)\s+)?(?:SPY|S&P|market|index|benchmark)\b"
+    r"(?![-\s]+(?:lead|peer))",  # "the market leader's 74.92%" is a company's
     re.IGNORECASE,
 )
 _OVERTAKE_RE = re.compile(_OVERTAKE, re.IGNORECASE)

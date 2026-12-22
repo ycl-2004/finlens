@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from typing import Literal, NamedTuple
 
 from finlens.domain.attribution import issuer_passages
@@ -23,10 +23,15 @@ _USD_SCALE: dict[MetricUnit, float] = {
     "USD_B": 1_000_000_000.0,
 }
 
-# SEC chunk ids inside prose, e.g. [NVDA:10-K:2026-02-25:Item1A:000], also several in one bracket
+# SEC chunk ids inside prose, e.g. [NVDA:10-K:2026-02-25:Item1A:000], also several in one bracket.
+# Quotation marks and Markdown around an id are no part of it.
 _INLINE_CHUNK_RE = re.compile(
-    r"(?<![A-Za-z0-9.\-])([A-Z0-9.\-]+:(?:10-K|10-Q|8-K|FAKE):[^\s\[\](),;|]+)", re.IGNORECASE
+    r"(?<![A-Za-z0-9.\-])([A-Z0-9.\-]+:(?:10-K|10-Q|8-K|FAKE):[^\s\[\](),;|*`'\u2019]+)",
+    re.IGNORECASE,
 )
+_BRACKET_RE = re.compile(r"\[([^\[\]\n]*)\]")
+# A chunk number whose id is cut short: "[NVDA:10-K:2026-02-25:Item1A:000, 001]"
+_LOOSE_CHUNK_NUMBER_RE = re.compile(r"(?:^|[\s:,;])\d{3}(?=$|[\s,;])")
 
 # Financial figures in prose: dollar amounts ($215.94B, $120.0M, $68.85), percentages (71.07%), multiples (26.32x)
 # How prose and filings mark a percentage ("12%", "12 percent") and a multiple ("2.5x", or U+00D7 in place of the x)
@@ -106,7 +111,8 @@ class ProseFigure(NamedTuple):
 # Direction words that let prose state a negative metric as a magnitude ("52.22% below")
 _DECLINE_CUES = (
     r"below|beneath|under|lower|down|downside|drawdowns?|declines?|declined|decreases?|decreased"
-    r"|loss|losses|lose|loses|losing|lost|fell|drops?|dropped|negative|shortfall|c?var|net[- ]cash"
+    r"|loss|losses|lose|loses|losing|lost|fell|drops?|dropped|negative|(?:expected )?shortfall"
+    r"|c?var|net[- ]cash"
     r"|value[- ]at[- ]risk"
     r"|outflows?|discounts?|gap|deficits?"
 )
@@ -124,7 +130,7 @@ _SHARE_METRIC_RE = re.compile(r"_to_")
 _SENTENCE_END_RE = re.compile(r"(?:(?<!\bvs)\.|[;!?])(?=\s)|\n", re.IGNORECASE)
 # A fall stated on the figure itself: "fell 17.79%", "a decline of 17.79%", "17.79% downside"
 _FALL_BEFORE_RE = re.compile(
-    r"\b(?:fell|dropped|declined|decreased|shrank|contracted|down|lost"
+    r"\b(?:fell|dropped|declined|decreased|shrank|contracted|down|lost|negative"
     r"|(?:decline|decrease|drop|fall|contraction)\s+of)\s+(?:by\s+)?"
     r"(?:(?:about|roughly|approximately|nearly|around)\s+)?(?:an?\s+)?$",
     re.IGNORECASE,
@@ -145,7 +151,7 @@ _CHANGE_METRIC_RE = re.compile(
 )
 # Words for a loss that is measured, not for a direction: "a 19.73% return with a drawdown of
 # 34.11%" does not say that the return was negative
-_RISK_CUE_RE = re.compile(r"drawdowns?|c?var|value[- ]at[- ]risk|shortfall", re.IGNORECASE)
+_RISK_CUE_RE = re.compile(r"drawdowns?|c?var|value[- ]at[- ]risk|expected shortfall", re.IGNORECASE)
 # A year is no amount: "2026" heading a column "(In millions)" is not $2,026 million
 _YEAR_RE = re.compile(r"(?:19|20)\d\d")
 
@@ -289,7 +295,8 @@ def _negative_readings(
     cue = _decline_cue(text, fig)
     if cue is None:
         return [mv for mv in ledger_values if _LOSS_METRIC_RE.match(mv.name)]
-    if _RISK_CUE_RE.fullmatch(cue):
+    # "Revenue fell 17.79% while VaR was 3.20%": the figure has a direction of its own
+    if _RISK_CUE_RE.fullmatch(cue) and not _fall_stated_on_figure(text, fig):
         return [mv for mv in ledger_values if not _CHANGE_METRIC_RE.search(mv.name)]
     return list(ledger_values)
 
@@ -437,6 +444,18 @@ def _figure_matches_ledger_or_chunks(
 
     # 2. The same number at the same scale in the retrieved SEC filing text
     return _figure_in_filings(fig, chunks)
+
+
+def _inline_citation_findings(prose: str, valid_chunk_ids: Collection[str]) -> Iterator[str]:
+    """What is wrong with the chunk ids written into the prose."""
+    for m in _INLINE_CHUNK_RE.finditer(prose):
+        inline_id = m.group(1).rstrip(".:_")
+        if inline_id not in valid_chunk_ids:
+            yield f"Fabricated inline prose citation '[{inline_id}]' not in retrieved chunks."
+    for bracket in _BRACKET_RE.finditer(prose):
+        rest, ids = _INLINE_CHUNK_RE.subn("", bracket.group(1))
+        if ids and _LOOSE_CHUNK_NUMBER_RE.search(rest):
+            yield f"Shortened citation '{bracket.group(0)}': write the full id of every excerpt."
 
 
 def _metric_lookup(ground_truth_metrics: Mapping[str, MetricValue]) -> dict[str, MetricValue]:
@@ -707,13 +726,9 @@ def verify_report_claims(
                 f"for statement '{cite.statement[:80]}'."
             )
 
-    if full_prose:
-        for m in _INLINE_CHUNK_RE.finditer(full_prose):
-            inline_id = m.group(1)
-            if inline_id not in valid_chunk_ids:
-                msg = f"Fabricated inline prose citation '[{inline_id}]' not in retrieved chunks."
-                if msg not in unverified_citations:
-                    unverified_citations.append(msg)
+    for msg in _inline_citation_findings(full_prose, valid_chunk_ids):
+        if msg not in unverified_citations:
+            unverified_citations.append(msg)
 
     if require_claims_when_evidence_present and retrieved_chunks and not citation_claims:
         unverified_citations.append(
