@@ -273,6 +273,7 @@ def test_debt_lines_add_up_what_the_sheet_prints(rows: Sequence[Row], total: flo
                 ("~Users", "Cash reserved for users", 2.0),
                 ("~Margin", "Cash and cash equivalent margin deposits", 76.0),
                 ("~Loans", "Held for investment (net of allowances)", 7.0),
+                ("Accrued", "Accrued investment income", 0.4),
             ],
             5.0,
         ),

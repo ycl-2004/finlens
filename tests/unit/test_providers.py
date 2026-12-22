@@ -7,6 +7,7 @@ import json
 import time
 from datetime import date, timedelta
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
@@ -830,6 +831,16 @@ def _annuals(**tags: float) -> list[AnnualFinancialStatement]:
             8.8,
             "Depreciation+AmortizationOfIntangibleAssets",
         ),
+        # A combined tag holds the rest beside depreciation, ACN
+        (
+            {
+                "OtherDepreciationAndAmortization": 0.1,
+                "Depreciation": 5.8,
+                "AmortizationOfIntangibleAssets": 6.6,
+            },
+            12.4,
+            "Depreciation+AmortizationOfIntangibleAssets",
+        ),
         # The combined tag is too small to contain it, AMD
         (
             {"DepreciationDepletionAndAmortization": 0.75, "AmortizationOfIntangibleAssets": 2.25},
@@ -928,6 +939,46 @@ def test_a_year_that_ends_in_january_has_the_number_the_company_gives_it(
         ticker="ZZZ", cik="0000000001", payload=payload, annual_statements=annuals
     )
     assert (first.fiscal_year, first.fiscal_quarter) == (expected[-1] + 1, "Q1")
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("annual_labels", "quarter_lag", "newest"),
+    [
+        ((2022, 2023, 2023, 2024, 2026), 0, 2026),  # CRWD: divided, and its 10-Qs say 2026
+        ((2021, 2022, 2023, 2023, 2023), 1, 2025),  # CNM: divided, and its 10-Qs say 2025
+        ((2021, 2022, 2023, 2024, 2026), 0, 2025),  # DLTH: one wrong label, and wrong 10-Qs
+        ((2022, 2023, 2024, 2025, 2026), 1, 2026),  # CRVL: only its 10-Qs are behind
+    ],
+)
+def test_divided_labels_of_the_annual_reports_are_settled_by_the_quarterly_ones(
+    annual_labels: tuple[int, ...], quarter_lag: int, newest: int
+) -> None:
+    def assets(end: str, form: str, label: int, filed: str) -> dict[str, Any]:
+        return {"end": end, "val": 100.0, "fy": label, "form": form, "filed": filed}
+
+    years = range(2022, 2027)
+    facts = [
+        assets(f"{year}-01-31", "10-K", label, f"{year}-03-20")
+        for year, label in zip(years, annual_labels, strict=True)
+    ] + [
+        assets(f"{year - 1}-{end}", "10-Q", year - quarter_lag, f"{year - 1}-{filed}")
+        for year in years
+        for end, filed in (("04-30", "06-01"), ("07-31", "09-01"), ("10-31", "12-01"))
+    ]
+    revenue = [
+        {
+            **assets(f"{year}-01-31", "10-K", year, f"{year}-03-20"),
+            "start": f"{year - 1}-02-01",
+            "fp": "FY",
+        }
+        for year in years
+    ]
+    gaap = {"Assets": {"units": {"USD": facts}}, "Revenues": {"units": {"USD": revenue}}}
+    annuals = parse_companyfacts_to_annual_statements(
+        ticker="ZZZ", cik="0000000001", payload={"facts": {"us-gaap": gaap}}
+    )
+    assert annuals[-1].fiscal_year == newest
 
 
 @pytest.mark.unit

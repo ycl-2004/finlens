@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import itertools
 import logging
 import math
 import re
@@ -237,19 +238,35 @@ def _fiscal_label_shift(us_gaap: dict[str, Any]) -> int:
 
     `HD` calls the year to 2026-02-01 fiscal 2025, `NVDA` the one to 2026-01-25 fiscal 2026. SEC
     repeats the company's own label in `fy`, but there it is the label of the filing: only the
-    first 10-K that reports a date speaks of that year. Single labels are wrong at some companies
-    (`CRM`), so the last five years decide together.
+    first report of a date speaks of its year. Single labels are wrong at some companies, so the
+    10-Ks of the last five years decide together. Where they are divided (`CRWD`, `CNM`), the
+    10-Qs do, which alone would not be enough: some carry the calendar year (`CRVL`).
     """
-    first_reports: dict[date, tuple[str, int]] = {}
+    first_reports: dict[str, dict[date, tuple[str, int]]] = {"10-K": {}, "10-Q": {}}
     for item in us_gaap.get(TOTAL_ASSETS_TAG, {}).get("units", {}).get("USD", []):
         end, label = _parse_iso_date(item.get("end")), item.get("fy")
-        if item.get("form") != "10-K" or end is None or not isinstance(label, int):
+        reports = first_reports.get(str(item.get("form")))
+        if reports is None or end is None or not isinstance(label, int):
             continue
         report = (str(item.get("filed")), label)
-        first_reports[end] = min(first_reports.get(end, report), report)
-    recent = sorted(first_reports)[-5:]
-    behind = sum(first_reports[end][1] == _fiscal_period_anchor(end)[0] - 1 for end in recent)
-    return -1 if behind * 2 > len(recent) else 0
+        reports[end] = min(reports.get(end, report), report)
+    annual, quarterly = first_reports["10-K"], first_reports["10-Q"]
+    years = list(itertools.pairwise([date.min, *sorted(annual)][-6:]))
+    if not years:
+        return 0
+
+    def is_behind(label: int, year_end: date) -> bool:
+        return label == _fiscal_period_anchor(year_end)[0] - 1
+
+    votes = [is_behind(annual[year_end][1], year_end) for _, year_end in years]
+    if min(votes.count(True), votes.count(False)) > 1 or votes.count(True) * 2 == len(votes):
+        votes = [
+            is_behind(label, year_end)
+            for last_year_end, year_end in years
+            for end, (_, label) in quarterly.items()
+            if last_year_end < end < year_end
+        ]
+    return -1 if votes.count(True) * 2 > len(votes) else 0
 
 
 _PERIODIC_FORMS = ANNUAL_FORMS | {"10-Q", "10-Q/A"}
@@ -509,26 +526,32 @@ _DEPRECIATION_AND_AMORTIZATION_TAGS = (
     "DepreciationAmortizationAndAccretionNet",
     "OtherDepreciationAndAmortization",
 )
+_DEPRECIATION_TAG = "Depreciation"
 
 
 def _depreciation_by_date(us_gaap: dict[str, Any]) -> dict[date, tuple[float, str]]:
     """Depreciation and amortization of each full year, and the tags it adds up.
 
-    Several of the combined tags can hold a part, such as the one of property alone (`CRM`), so the
-    largest counts. Amortization of acquired intangibles comes on top where the figure is of
-    depreciation alone (`AVGO`) or is too small to contain it (`AMD`).
+    Several of the combined tags can hold a part, such as the one of property alone (`CRM`) or the
+    rest beside `Depreciation` (`ACN`), so the largest counts. Amortization of acquired intangibles
+    comes on top where the figure is of depreciation alone (`AVGO`) or is too small to contain it
+    (`AMD`).
     """
-    combined = {tag: _full_year_values(us_gaap, tag) for tag in _DEPRECIATION_AND_AMORTIZATION_TAGS}
-    depreciation = _full_year_values(us_gaap, "Depreciation")
+    tags = (*_DEPRECIATION_AND_AMORTIZATION_TAGS, _DEPRECIATION_TAG)
+    by_tag = {tag: _full_year_values(us_gaap, tag) for tag in tags}
     intangibles = _full_year_values(us_gaap, "AmortizationOfIntangibleAssets")
     assets = _full_year_values(us_gaap, TOTAL_ASSETS_TAG, is_flow=False)
     found = {}
-    for end in depreciation.keys() | set().union(*combined.values()):
-        filed = [(values[end], tag) for tag, values in combined.items() if end in values]
-        value, source = max(filed, default=(depreciation.get(end, 0.0), "Depreciation"))
+    for end in set().union(*by_tag.values()):
+        # Where two tags give the same amount, the first one listed names it
+        value, source = max(
+            ((values[end], tag) for tag, values in by_tag.items() if end in values),
+            key=lambda filed: filed[0],
+        )
         # Amortization of more than all assets is filed in the wrong scale (`EDSA`)
         is_plausible = intangibles.get(end, 0.0) <= assets.get(end, math.inf)
-        if end in intangibles and is_plausible and (not filed or intangibles[end] > value):
+        is_missing = source == _DEPRECIATION_TAG or intangibles.get(end, 0.0) > value
+        if end in intangibles and is_plausible and is_missing:
             value, source = value + intangibles[end], f"{source}+AmortizationOfIntangibleAssets"
         found[end] = value, source
     return found

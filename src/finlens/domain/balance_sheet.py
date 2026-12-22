@@ -92,7 +92,7 @@ _NOT_CASH = re.compile(
     r"|collateral|pledged|receivables?|insurance|due from|funds held|held for (sale|investment)"
     r"|discontinued|borrowed|repurchase|resale|financing|loans?|leases?|affiliates?|related part"
     r"|equity method|joint venture|unconsolidated|real estate|long.term|non.?current|derivative"
-    r"|digital|crypto|prepaid",
+    r"|digital|crypto|prepaid|accrued",
     re.IGNORECASE,
 )
 
