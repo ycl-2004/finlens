@@ -11,6 +11,9 @@ from finlens.domain.schemas import MetricValue, PriceBar, Provenance, RiskMetric
 
 TRADING_DAYS_PER_YEAR = 252
 Z_SCORE_95 = 1.6448536269514722
+# A shorter history is not scaled up to a year (the GIPS performance standards forbid it): 20 days
+# after a listing give returns in the tens of thousands of percent. One year of bars holds 249-251.
+MIN_DAYS_TO_ANNUALIZE = 240
 
 
 def _simple_returns(closes: list[float]) -> list[float]:
@@ -47,7 +50,12 @@ def compute_risk_metrics(
 
     # Compounded annualized return + arithmetic annualized return (for standard Sharpe)
     total_growth = ordered[-1].adj_close / ordered[0].adj_close
-    ann_return = float((total_growth ** (TRADING_DAYS_PER_YEAR / len(raw_returns))) - 1.0)
+    full_year = len(raw_returns) >= MIN_DAYS_TO_ANNUALIZE
+    ann_return = (
+        float((total_growth ** (TRADING_DAYS_PER_YEAR / len(raw_returns))) - 1.0)
+        if full_year
+        else None
+    )
     arith_ann_return = float(mean_daily * TRADING_DAYS_PER_YEAR)
     ann_vol = float(std_daily * math.sqrt(TRADING_DAYS_PER_YEAR))
 
@@ -68,7 +76,12 @@ def compute_risk_metrics(
     # Sharpe ratio (standard arithmetic excess return over volatility) & Sortino / Calmar
     sharpe: float | None = None
     sortino: float | None = None
-    if ann_vol > 0.0:
+    if not full_year:
+        warnings.append(
+            f"Only {len(raw_returns)} trading days of prices; annualized return and the Sharpe, "
+            "Sortino and Calmar ratios need about a year."
+        )
+    elif ann_vol > 0.0:
         sharpe = float((arith_ann_return - risk_free_rate) / ann_vol)
         # Downside deviation is the root-mean-square shortfall below the daily risk-free rate over
         # all observations; the spread of the losing days alone is near zero for steady small losses
@@ -82,7 +95,7 @@ def compute_risk_metrics(
         warnings.append("Zero daily return variance; Sharpe and Sortino ratios omitted.")
 
     calmar: float | None = None
-    if max_drawdown < 0.0:
+    if ann_return is not None and max_drawdown < 0.0:
         calmar = float(ann_return / abs(max_drawdown))
 
     # Technical positioning (52W high/low distance, 50D & 200D SMA)
@@ -127,18 +140,6 @@ def compute_risk_metrics(
 
     period = f"{len(raw_returns)}D"
     metrics: dict[str, MetricValue] = {
-        "annualized_return_pct": MetricValue(
-            name="annualized_return_pct",
-            value=round(ann_return * 100.0, 2),
-            unit="pct",
-            period=period,
-            provenance=Provenance(
-                source="computed",
-                identifier=f"computed:{ticker}:ann_return:{as_of_date.isoformat()}",
-                as_of_date=as_of_date,
-                formula="((P_end / P_start) ** (252 / N) - 1) * 100",
-            ),
-        ),
         "annualized_volatility_pct": MetricValue(
             name="annualized_volatility_pct",
             value=round(ann_vol * 100.0, 2),
@@ -189,6 +190,19 @@ def compute_risk_metrics(
         ),
     }
 
+    if ann_return is not None:
+        metrics["annualized_return_pct"] = MetricValue(
+            name="annualized_return_pct",
+            value=round(ann_return * 100.0, 2),
+            unit="pct",
+            period=period,
+            provenance=Provenance(
+                source="computed",
+                identifier=f"computed:{ticker}:ann_return:{as_of_date.isoformat()}",
+                as_of_date=as_of_date,
+                formula="((P_end / P_start) ** (252 / N) - 1) * 100",
+            ),
+        )
     if beta is not None:
         metrics["beta"] = MetricValue(
             name="beta",
@@ -326,7 +340,7 @@ def compute_risk_metrics(
         benchmark=benchmark_name,
         as_of_date=as_of_date,
         observations=len(raw_returns),
-        annualized_return=round(ann_return, 6),
+        annualized_return=None if ann_return is None else round(ann_return, 6),
         annualized_volatility=round(ann_vol, 6),
         var_95_historical=round(var_95_hist, 6),
         var_95_parametric=round(var_95_param, 6),

@@ -31,7 +31,7 @@ def _bars_from_closes(closes: list[float], start: date = date(2025, 1, 2)) -> li
 @pytest.mark.unit
 def test_risk_metrics_drawdown_beta_var_and_sharpe() -> None:
     # Stock returns are exactly 2x benchmark returns -> Beta should be ~2.0
-    bench_returns = [0.01, -0.02, 0.015, -0.01, 0.02, -0.005, 0.01, -0.015, 0.02, 0.005]
+    bench_returns = [0.01, -0.02, 0.015, -0.01, 0.02, -0.005, 0.01, -0.015, 0.02, 0.005] * 25
     bench_closes = [100.0]
     stock_closes = [100.0]
     for r in bench_returns:
@@ -104,7 +104,7 @@ def test_risk_metrics_validation_unsorted_and_zero_volatility() -> None:
         compute_risk_metrics(ticker="BAD", bars=bad_bars)
 
     # Flat constant price -> zero volatility, Sharpe & Calmar omitted with warning
-    flat = compute_risk_metrics(ticker="FLAT", bars=_bars_from_closes([100.0] * 10))
+    flat = compute_risk_metrics(ticker="FLAT", bars=_bars_from_closes([100.0] * 250))
     assert flat.annualized_volatility == 0.0
     assert flat.max_drawdown == 0.0
     assert flat.sharpe_ratio is None
@@ -113,7 +113,7 @@ def test_risk_metrics_validation_unsorted_and_zero_volatility() -> None:
     assert any("Zero daily return variance" in w for w in flat.warnings)
 
     # Unsorted bars must produce identical results to chronologically sorted bars
-    closes = [100.0, 110.0, 105.0, 95.0, 108.0, 112.0]
+    closes = [100.0, 110.0, 105.0, 95.0, 108.0, 112.0] * 42
     bars = _bars_from_closes(closes)
     r_sorted = compute_risk_metrics(ticker="ORD", bars=bars)
     r_reversed = compute_risk_metrics(ticker="ORD", bars=list(reversed(bars)))
@@ -137,7 +137,7 @@ def test_risk_benchmark_edge_cases_and_200d_moving_averages() -> None:
     assert any("Zero benchmark variance" in w for w in r_flat_bench.warnings)
 
     # Negative-beta hedge asset (-1.5x benchmark returns) + 210 trading days for SMA50 & SMA200
-    bench_returns = [0.01 if i % 2 == 0 else -0.008 for i in range(210)]
+    bench_returns = [0.01 if i % 2 == 0 else -0.008 for i in range(250)]
     bench_closes = [100.0]
     stock_closes = [100.0]
     for r in bench_returns:
@@ -159,22 +159,22 @@ def test_risk_benchmark_edge_cases_and_200d_moving_averages() -> None:
 
 @pytest.mark.unit
 def test_sortino_uses_downside_deviation_over_all_observations() -> None:
-    returns = [0.01, -0.02, 0.03, -0.01]
+    returns = [0.01, -0.02, 0.03, -0.01] * 63
     closes = [100.0]
     for r in returns:
         closes.append(closes[-1] * (1.0 + r))
 
     risk = compute_risk_metrics(ticker="SORT", bars=_bars_from_closes(closes), risk_free_rate=0.0)
 
-    # Shortfalls below a 0% target: -0.02 and -0.01 over 4 observations
+    # Shortfalls below a 0% target: -0.02 and -0.01 in every 4 observations
     downside_vol = math.sqrt((0.02**2 + 0.01**2) / 4) * math.sqrt(252)
-    expected = (sum(returns) / 4 * 252) / downside_vol
+    expected = (sum(returns) / len(returns) * 252) / downside_vol
     assert expected == pytest.approx(3.5496, abs=1e-4)
     assert risk.metrics["sortino_ratio"].value == pytest.approx(expected, abs=1e-3)
 
     # No day below the target: omitted with a warning, never a division by zero
     rising = compute_risk_metrics(
-        ticker="UP", bars=_bars_from_closes([100.0, 101.0, 103.0, 104.0]), risk_free_rate=0.0
+        ticker="UP", bars=_bars_from_closes([100.0 + i for i in range(253)]), risk_free_rate=0.0
     )
     assert "sortino_ratio" not in rising.metrics
     assert any("Sortino ratio omitted" in w for w in rising.warnings)
@@ -191,3 +191,18 @@ def test_beta_pairs_returns_over_the_same_days_when_a_bar_is_missing() -> None:
     missing_bench_bar = compute_risk_metrics(ticker="GAP", bars=full, benchmark_bars=with_gap)
     assert missing_stock_bar.beta == pytest.approx(1.0, abs=1e-9)
     assert missing_bench_bar.beta == pytest.approx(1.0, abs=1e-9)
+
+
+@pytest.mark.unit
+def test_less_than_a_year_of_prices_is_not_annualized() -> None:
+    # A 60% rise in 20 days would read as a yearly return of over 36,000%
+    closes = [100.0 + 3.0 * i - (5.0 if i % 4 == 2 else 0.0) for i in range(21)]
+    risk = compute_risk_metrics(ticker="NEW", bars=_bars_from_closes(closes))
+
+    assert risk.annualized_return is None
+    for ratio in ("annualized_return_pct", "sharpe_ratio", "sortino_ratio", "calmar_ratio"):
+        assert ratio not in risk.metrics
+    assert "Only 20 trading days of prices" in " ".join(risk.warnings)
+    # What describes the days themselves stays
+    assert risk.metrics["max_drawdown_pct"].value < 0.0
+    assert risk.metrics["annualized_volatility_pct"].period == "20D"

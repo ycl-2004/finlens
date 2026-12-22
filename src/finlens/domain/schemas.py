@@ -371,7 +371,7 @@ class RiskMetrics(BaseModel):
     benchmark: str = "SPY"
     as_of_date: date
     observations: int = Field(ge=2)
-    annualized_return: float
+    annualized_return: float | None = None
     annualized_volatility: float
     var_95_historical: float
     var_95_parametric: float
