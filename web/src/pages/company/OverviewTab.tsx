@@ -58,7 +58,7 @@ export function OverviewTab({ ticker, snapshot, yahooOutage, view, onView }: Pro
 
   const notes =
     dataNotes.length > 0 ? (
-      <article className="min-w-0 rounded-lg border border-line bg-surface px-4 py-3 lg:col-span-12">
+      <article className="min-w-0 rounded-lg border border-line bg-surface px-4 py-3">
         <h2 className="mb-1.5 text-[13.5px] font-semibold">Notes from the data layer</h2>
         <ul className="list-disc space-y-1 pl-4 text-[12px] text-muted">
           {dataNotes.map((note, idx) => (
@@ -149,7 +149,7 @@ export function OverviewTab({ ticker, snapshot, yahooOutage, view, onView }: Pro
           onRetry={() => void consensusQuery.refetch()}
         />
 
-        {annual.length > 0 ? notes : null}
+        {annual.length > 0 && notes ? <div className="min-w-0 lg:col-span-12">{notes}</div> : null}
       </div>
     </>
   );

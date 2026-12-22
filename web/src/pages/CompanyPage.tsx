@@ -49,8 +49,8 @@ function OtherSecurity({ ticker, main }: { ticker: string; main: components["sch
   if (!main || main.ticker === ticker || !main.tickers.includes(ticker)) return null;
   return (
     <Notice>
-      {ticker} is not the main ticker of {main.company_name}. If it is a preferred share, a note or a warrant, the
-      market cap, the multiples and the DCF below do not apply to it.{" "}
+      {ticker} is another ticker of {main.company_name}, not the main one. If it is a preferred share, a note or a
+      warrant, the market cap, the multiples and the DCF below do not apply to it.{" "}
       <Link className="font-medium underline" to={`/companies/${encodeURIComponent(main.ticker)}`}>
         Open {main.ticker}
       </Link>
@@ -80,7 +80,9 @@ function Workspace({ symbol }: { symbol: string }) {
   });
 
   const data = snapshot.data;
-  const ticker = data?.ticker ?? detail.data?.ticker ?? symbol;
+  // The index answers for the whole company under its main ticker, also when asked for another one
+  const listed = detail.data?.tickers.includes(symbol) ? symbol : detail.data?.ticker;
+  const ticker = data?.ticker ?? listed ?? symbol;
   const yahooOutage =
     data !== undefined &&
     (data.price_series[ticker] ?? []).length === 0 &&

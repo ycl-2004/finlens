@@ -16,6 +16,8 @@ const panelId = (name: string) => `${name}-panel`;
 /** A row of tabs, one Tab stop: the arrow keys, Home and End move between them. */
 export function Tabs<Id extends string>({ name, label, tabs, active, onPick }: Props<Id>) {
   const onKeyDown = (event: KeyboardEvent) => {
+    // Alt+Left and Cmd+Left are the browser's Back
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     const now = tabs.findIndex(([id]) => id === active);
     const last = tabs.length - 1;
     const next = { ArrowRight: now === last ? 0 : now + 1, ArrowLeft: now === 0 ? last : now - 1, Home: 0, End: last }[

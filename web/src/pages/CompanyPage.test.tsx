@@ -265,9 +265,19 @@ test("another security of a company points to its main ticker", async () => {
         ? { ...SNAPSHOT, ticker: "NVDA-PA" }
         : fullApi(url, request);
   showPage(<CompanyPage />, api, "/companies/nvda-pa", "/companies/:ticker");
-  expect((await screen.findByRole("alert")).textContent).toContain("NVDA-PA is not the main ticker of NVIDIA CORP");
+  expect((await screen.findByRole("alert")).textContent).toContain("NVDA-PA is another ticker of NVIDIA CORP");
   expect(screen.getByRole("link", { name: "Open NVDA" }).getAttribute("href")).toBe("/companies/NVDA");
   expect(screen.getByText("Other tickers: NVDA")).toBeTruthy();
+});
+
+test("another security keeps its own name while its figures are not there", async () => {
+  const api: Api = (url) =>
+    url.pathname === "/api/companies/NVDA-PA"
+      ? { ...DETAIL, tickers: ["NVDA", "NVDA-PA"], matched_ticker: "NVDA-PA" }
+      : refused(503, "SEC is down");
+  showPage(<CompanyPage />, api, "/companies/NVDA-PA", "/companies/:ticker");
+  expect(await screen.findByText(/NVDA-PA is another ticker of NVIDIA CORP/)).toBeTruthy();
+  expect(screen.getByRole("heading", { level: 1 }).textContent).toContain("NVDA-PA");
 });
 
 test("an address that is no ticker says so instead of leaving the page blank", async () => {

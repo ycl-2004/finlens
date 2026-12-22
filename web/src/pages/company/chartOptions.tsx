@@ -138,7 +138,7 @@ export function buildMoneyBarOption(
       data: categories,
       ...axisCommon,
       splitLine: { show: false },
-      axisLabel: { ...axisCommon.axisLabel, interval: 0 },
+      axisLabel: { ...axisCommon.axisLabel, interval: 0, hideOverlap: true },
     },
     yAxis: {
       type: "value",
@@ -167,7 +167,8 @@ export function buildMarginOption(categories: string[], rows: readonly Statement
     textStyle: { fontFamily: FONT },
     grid: { left: 4, right: 8, top: 30, bottom: 4, containLabel: true },
     // The newest value stands in the legend: beside the line ends, near margins print over each other
-    legend: { ...legendStyle, formatter: (name: string) => `${name} ${newest.get(name)}` },
+    // and one row, because a second would cover the plot of a narrow card
+    legend: { ...legendStyle, type: "scroll", formatter: (name: string) => `${name} ${newest.get(name)}` },
     tooltip: axisTooltip("line", (value) => pct(value)),
     xAxis: {
       type: "category",
@@ -175,7 +176,7 @@ export function buildMarginOption(categories: string[], rows: readonly Statement
       boundaryGap: false,
       ...axisCommon,
       splitLine: { show: false },
-      axisLabel: { ...axisCommon.axisLabel, interval: 0 },
+      axisLabel: { ...axisCommon.axisLabel, interval: 0, hideOverlap: true },
     },
     yAxis: {
       type: "value",

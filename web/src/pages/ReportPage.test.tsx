@@ -148,6 +148,12 @@ test("a report written without part of its data says so above the text", async (
   expect(alert.textContent).toContain("Yahoo Finance rate limited");
 });
 
+test("a rewrite that failed is not missing data", async () => {
+  show(archive({ run: { ...RUN, errors: ["synthesizer(attempt 2): Request timed out."] } }).api);
+  await screen.findByText("Verified");
+  expect(screen.queryByText(/Part of the data was missing/)).toBeNull();
+});
+
 test("HTML, web links and images that the model wrote are not followed or loaded", async () => {
   show(archive().api);
   const text = (await screen.findByText(/onerror=alert/)).closest("article")!;

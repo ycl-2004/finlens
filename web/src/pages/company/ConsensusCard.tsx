@@ -36,7 +36,7 @@ export function ConsensusCard({ consensus, loading, error, skippedForOutage, onR
   const nonUsdCurrency = currencies.find((c) => c.toUpperCase() !== "USD");
 
   return (
-    <article className="min-w-0 rounded-lg border border-line bg-surface px-4 pt-3.5 pb-2.5 lg:col-span-4">
+    <article className="min-w-0 rounded-lg border border-line bg-surface px-4 pt-3.5 pb-2.5 lg:col-span-12 xl:col-span-4">
       <header className="mb-2 flex items-baseline justify-between gap-2.5">
         <h2 className="text-[13.5px] font-semibold">
           <Term k="card_estimates" side="top">

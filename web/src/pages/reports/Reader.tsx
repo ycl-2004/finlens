@@ -30,8 +30,9 @@ export function Reader({ run, report }: Props) {
   const known = useMemo(() => new Set(chunks.map((chunk) => chunk.chunk_id)), [chunks]);
   const numbers = useMemo(() => numberSources(report.executive_summary, report.report_markdown), [report]);
   const claims = report.numeric_claims ?? [];
-  const errors = run.errors ?? [];
-  const notes = [...errors, ...(run.worker_notes ?? [])];
+  // A failed rewrite by the writer is listed there too, but no data is missing for it (`data_tool_errors`)
+  const errors = (run.errors ?? []).filter((error) => !error.startsWith("synthesizer("));
+  const notes = [...(run.errors ?? []), ...(run.worker_notes ?? [])];
   const text = { numbers, known, selected, onSource: setSelected };
   // Some memos open with the summary itself; it is then not shown twice
   const summaryInMemo = report.report_markdown.includes(report.executive_summary.trim());

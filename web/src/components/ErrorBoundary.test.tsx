@@ -4,12 +4,12 @@ import { expect, test, vi } from "vitest";
 
 import { ErrorBoundary } from "./ErrorBoundary";
 
-test("a page that fails to draw leaves a message in its place, and can be tried again", async () => {
+test("a page that fails to draw leaves a message in its place, and can be loaded again", async () => {
   vi.spyOn(console, "error").mockImplementation(() => {});
-  let broken = true;
+  const reload = vi.fn();
+  vi.stubGlobal("location", { reload });
   const Page = () => {
-    if (broken) throw new Error("no such row");
-    return <p>The page</p>;
+    throw new Error("no such row");
   };
   render(
     <ErrorBoundary>
@@ -18,7 +18,7 @@ test("a page that fails to draw leaves a message in its place, and can be tried 
   );
   expect(screen.getByRole("alert").textContent).toContain("no such row");
 
-  broken = false;
-  await userEvent.click(screen.getByRole("button", { name: "Try again" }));
-  expect(screen.getByText("The page")).toBeTruthy();
+  await userEvent.click(screen.getByRole("button", { name: "Reload" }));
+  expect(reload).toHaveBeenCalledOnce();
+  vi.unstubAllGlobals();
 });

@@ -38,3 +38,11 @@ test("the arrow keys move between tabs, which are one stop for the Tab key", asy
   await user.keyboard("{ArrowLeft}");
   expect(screen.getByRole("tabpanel", { name: "Three" })).toBeTruthy();
 });
+
+test("the browser's own shortcuts pass through", async () => {
+  const user = userEvent.setup();
+  render(<Page />);
+  await user.tab();
+  await user.keyboard("{Alt>}{ArrowLeft}{/Alt}{Meta>}{ArrowLeft}{/Meta}");
+  expect(screen.getByRole("tabpanel", { name: "One" })).toBeTruthy();
+});
