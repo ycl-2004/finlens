@@ -34,6 +34,13 @@ _TURNS = {"while", "whereas", "but"}
 _RESPECTIVELY = re.compile(r"\brespectively\b", re.IGNORECASE)
 # A company written by name just before its ticker in brackets: "Visa (V)"
 _NAME_BEFORE = re.compile(r"[A-Z][\w&.'-]*\s*$")
+# A figure that ends right before a bracket: "22.63% (V)", "2.12% (CVaR 3.14%) for MA"
+_FIGURE_BEFORE = re.compile(
+    r"(?<![\w.,])[-\u2013\u2212+]?\$?\d[\d.,]*"
+    r"(?:\s?(?:%|x|\u00d7|[KMBT]n?|percent|percentage points|points|pp"
+    r"|thousand|million|billion|trillion))?[\s*]*$",
+    re.IGNORECASE,
+)
 
 
 class Passage(NamedTuple):
@@ -91,6 +98,22 @@ def issuer_passages(text: str, tickers: Sequence[str]) -> Iterator[Passage]:
         rest = [tk for tk in tickers if tk != owner]
         return rest[0] if owner and len(rest) == 1 else None
 
+    # The company after a bracket that stands between it and its figure: ") for MA"
+    after_bracket = re.compile(rf"\s*(?:for|at)\s+(?P<ticker>{ticker})")
+
+    def give_figure(passages: list[Passage], index: int, company: str) -> bool:
+        """Give `company` the figure that ends `passages[index]`, unless its words name one."""
+        passage = passages[index]
+        figure = _FIGURE_BEFORE.search(passage.text)
+        if not figure or named(passage.text):
+            return False
+        split = passage.start + figure.start()
+        passages[index : index + 1] = [
+            passage._replace(end=split),
+            Passage(company, passage.context, split, passage.end),
+        ]
+        return True
+
     def walk(
         sentence: str, inherited: str | None, subject: str | None
     ) -> tuple[list[Passage], str | None, str | None]:
@@ -107,6 +130,7 @@ def issuer_passages(text: str, tickers: Sequence[str]) -> Iterator[Passage]:
         aside: str | None = None
         implied = contrasted = lingering = False
         outside: list[tuple[str | None, str | None, bool, bool, bool]] = []  # around brackets
+        brackets: list[int] = []  # the first passage inside each open bracket
         opening: str | None = None
         opened = False
         first_aside: str | None = None
@@ -130,8 +154,17 @@ def issuer_passages(text: str, tickers: Sequence[str]) -> Iterator[Passage]:
             if word == "(":
                 outside.append((subject, aside, implied, contrasted, lingering))
                 closes = match.group().strip() if match else ""
+                ticker_first = clause.strip() in symbols
+                # "22.63% (V)": the bracket says whose figure stands before it
+                labels_figure = (
+                    ticker_first
+                    and closes == ")"
+                    and give_figure(passages, len(passages) - 1, names[0])
+                )
+                brackets.append(len(passages))
                 if (
-                    clause.strip() in symbols
+                    ticker_first
+                    and not labels_figure
                     and closes in {")", ","}
                     and _NAME_BEFORE.search(sentence, 0, start - 1)
                 ):
@@ -155,6 +188,17 @@ def issuer_passages(text: str, tickers: Sequence[str]) -> Iterator[Passage]:
             elif word == ")" and outside:
                 # The words after the brackets go on where the words before them stopped
                 subject, aside, implied, contrasted, lingering = outside.pop()
+                first = brackets.pop()
+                label = after_bracket.match(clause)
+                if label and first:
+                    # "2.12% (CVaR 3.14%) for MA": both figures are about MA
+                    company = symbols[label.group("ticker")]
+                    if not any(named(passage.text) for passage in passages[first:]):
+                        passages[first:] = [
+                            passage._replace(owner=company, alternative=None)
+                            for passage in passages[first:]
+                        ]
+                    give_figure(passages, first - 1, company)
             elif _CONTRAST_RE.fullmatch(breaker) or word in _BESIDE:
                 aside, implied, contrasted, lingering = other(subject), True, True, False
             elif _OVERTAKE_RE.fullmatch(breaker) and len(names) == 1:

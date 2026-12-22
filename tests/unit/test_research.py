@@ -301,6 +301,34 @@ def _read_for(text: str, tickers: str) -> dict[str, str]:
             "LLY's net margin surpassed JNJ on a TTM basis (22.74% versus 20.73%).",
             {"22.74%": "LLY", "20.73%": "JNJ or LLY"},
         ),
+        # A bracket between a figure and the company named after it is about that company too
+        (
+            "V MA",
+            "V is calmer: its VaR of 1.88% (CVaR 2.94%) compares with 2.12% (CVaR 3.14%) for MA.",
+            {"1.88%": "V", "2.94%": "V", "2.12%": "MA", "3.14%": "MA"},
+        ),
+        (
+            "NVDA AMD",
+            "Operating margin was 60.38% (TTM 66.08%) for NVDA and 10.66% (TTM 17.72%) for AMD.",
+            {"60.38%": "NVDA", "66.08%": "NVDA", "10.66%": "AMD", "17.72%": "AMD"},
+        ),
+        # ... unless the bracket names a company of its own
+        (
+            "NVDA AMD",
+            "Gross margin was 49.52% (NVDA: 71.07%) for AMD.",
+            {"49.52%": "AMD", "71.07%": "NVDA"},
+        ),
+        # A ticker alone in brackets says whose figure stands before it, and nothing more
+        (
+            "V MA",
+            "Beta explains little of each stock's 22.63% (V) and **23.20%** (MA) volatility.",
+            {"22.63%": "V", "23.20%": "MA"},
+        ),
+        (
+            "V MA",
+            "V leads on margin at 60.00% (V) vs 55.00% (MA), with a return of 24.77%.",
+            {"60.00%": "V", "55.00%": "MA", "24.77%": "V"},
+        ),
         # Stated about no company in particular
         (
             "COST WMT",

@@ -105,7 +105,7 @@ _DECLINE_CUES = (
     r"below|beneath|under|lower|down|downside|drawdowns?|declines?|declined|decreases?|decreased"
     r"|loss|losses|lose|loses|losing|lost|fell|drops?|dropped|negative|shortfall|c?var|net[- ]cash"
     r"|value[- ]at[- ]risk"
-    r"|outflows?|discounts?|gap"
+    r"|outflows?|discounts?|gap|deficits?"
 )
 _RISE_CUES = r"above|higher|up|upside|gains?|rose|rises?|increases?|increased"
 _DIRECTION_CUE_RE = re.compile(

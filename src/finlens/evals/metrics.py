@@ -48,6 +48,9 @@ def values_match_within_tolerance(
         rep_v = reported * _USD_SCALE[reported_unit]
         exp_v = expected * _USD_SCALE[expected_unit]
         common_unit = "USD"
+    elif {reported_unit, expected_unit} == {"ratio", "multiple"}:
+        # Both are plain numbers: a beta of 1.98 is also written "1.98x"
+        rep_v, exp_v, common_unit = reported, expected, expected_unit
     else:
         return False
 
@@ -143,7 +146,7 @@ def score_expected_metrics(
                     candidate_unit = "pct"
                 elif kind == "USD" and target.unit in _USD_SCALE:
                     candidate_unit = "USD"
-                elif kind == "multiple" and target.unit == "multiple":
+                elif kind == "multiple" and target.unit in {"multiple", "ratio"}:
                     candidate_unit = "multiple"
                 elif kind == "raw" and target.unit in {"ratio", "multiple", "pct", "USD"}:
                     candidate_unit = target.unit

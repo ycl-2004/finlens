@@ -95,6 +95,27 @@ def test_tolerance_and_prose_fallback_scoring() -> None:
         expected_targets=targets[:1], numeric_claims=[], report_markdown="Revenue was $115.94bn."
     ) == (0, 1)
 
+    # A plain ratio may be written as a multiple, in the text and in a claim
+    beta = ExpectedMetricTarget(
+        metric_key="NVDA:beta", expected_value=2.45, unit="ratio", provenance_id="computed:beta"
+    )
+    claim = NumericClaim(
+        claim_text="Beta",
+        metric_name="beta",
+        reported_value=2.45,
+        unit="multiple",
+        source_metric_id="NVDA:beta",
+    )
+    for claims, prose, found in (
+        ([], "Beta of 2.45x versus SPY.", 1),
+        ([], "Beta of 2.95x versus SPY.", 0),
+        ([], "Volatility of 2.45%.", 0),
+        ([claim], "", 1),
+    ):
+        assert score_expected_metrics(
+            expected_targets=[beta], numeric_claims=claims, report_markdown=prose
+        ) == (found, 1), prose
+
 
 @pytest.mark.unit
 def test_aggregate_and_render_markdown() -> None:

@@ -262,6 +262,7 @@ def test_prose_states_negative_metrics_as_magnitude_with_a_decline_word(
     [
         ("TTM free cash flow was an outflow of $46.89B.", 0),
         ("TTM free cash flow was -$46.89B.", 0),
+        ("Free cash flow turned into a TTM deficit of $46.89B.", 0),
         ("TTM free cash flow was $46.89B.", 1),  # no word says it is negative
         ("TTM free cash flow was an inflow of $46.89B.", 1),
         ("TTM free cash flow was an outflow of $56.89B.", 1),  # wrong amount
