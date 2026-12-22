@@ -38,6 +38,52 @@ jobs:
       - name: Offline unit & boundary tests
         run: uv run pytest tests/unit -v
 
+  database:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: finlens
+          POSTGRES_PASSWORD: finlens_dev
+          POSTGRES_DB: finlens
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U finlens -d finlens"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://finlens:finlens_dev@localhost:5432/finlens
+      # A database test that would be skipped fails the job
+      FINLENS_REQUIRE_TEST_DATABASE: "1"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+
+      - name: Set up Python 3.12
+        run: uv python install 3.12
+
+      - name: Sync dependencies
+        run: uv sync --extra dev
+
+      - name: Initialize the schema
+        run: uv run finlens db-init
+
+      # Left out: the tests that reach outside services (live providers, and the local embedding
+      # model, which is downloaded on first use)
+      - name: PostgreSQL integration tests
+        run: >-
+          uv run pytest tests/integration -v
+          --ignore=tests/integration/test_live_providers.py
+          --ignore=tests/integration/test_local_embeddings_pgvector.py
+
   web:
     runs-on: ubuntu-latest
     defaults:

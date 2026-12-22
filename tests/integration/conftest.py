@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Iterator
+from typing import NoReturn
 
 import psycopg
 import pytest
@@ -21,6 +22,13 @@ def _base_database_url() -> str:
     if env_url:
         return env_url
     return Settings().database_url
+
+
+def _without_database(reason: str) -> NoReturn:
+    """CI sets FINLENS_REQUIRE_TEST_DATABASE: there a skipped database test is a broken job."""
+    if os.getenv("FINLENS_REQUIRE_TEST_DATABASE"):
+        pytest.fail(reason)
+    pytest.skip(reason)
 
 
 def _replace_dbname(dsn: str, dbname: str) -> str:
@@ -48,7 +56,7 @@ def pg_test_database_url() -> Iterator[str]:
             if cur.fetchone() is None:
                 cur.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(TEST_DB_NAME)))
     except psycopg.Error as exc:
-        pytest.skip(
+        _without_database(
             f"PostgreSQL + pgvector is unreachable ({exc}). Start it with `docker compose up -d`."
         )
 
@@ -56,7 +64,9 @@ def pg_test_database_url() -> Iterator[str]:
     try:
         db.init_schema()
     except psycopg.Error as exc:
-        pytest.skip(f"PostgreSQL server lacks pgvector extension or schema init failed: {exc}")
+        _without_database(
+            f"PostgreSQL server lacks pgvector extension or schema init failed: {exc}"
+        )
 
     yield test_dsn
 
